@@ -340,6 +340,7 @@ First working version of SystemAudioRecorder - successfully captures and records
 - **Automatic File Naming** - Timestamp-based filenames (recording_YYYY-MM-DD_HH-MM-SS.wav)
 - **Desktop Integration** - One-click "Reveal in Finder" button
 - **Status Indicators** - Visual recording status with pulsing red dot animation
+- **Drag and drop** — Drag recordings from the main window or menu-bar popover and drop them somewhere. 
 
 ### 🔧 Technical Implementation
 
