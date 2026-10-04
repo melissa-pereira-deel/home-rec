@@ -140,15 +140,18 @@ struct MenuBarPopoverView: View {
                !viewModel.isRecording,
                !viewModel.installLocationBlocksRecording {
                 HStack {
-                    Image(systemName: "doc.fill")
-                        .foregroundColor(.secondary)
-                    Text(url.lastPathComponent)
-                        .font(.custom("Archivo", size: 12, relativeTo: .caption))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .foregroundColor(.secondary)
-
-                    Spacer()
+                    if let dragURL = viewModel.recordingDragURL {
+                        RecordedFileView(url: dragURL)
+                    } else {
+                        Image(systemName: "doc.fill")
+                            .foregroundColor(.secondary)
+                        Text(url.lastPathComponent)
+                            .font(.custom("Archivo", size: 12, relativeTo: .caption))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .foregroundColor(.secondary)
+                        Spacer()
+                    }
 
                     GlassPillButton(
                         "Reveal",

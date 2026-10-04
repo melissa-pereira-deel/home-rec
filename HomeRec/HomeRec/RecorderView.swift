@@ -166,6 +166,10 @@ struct RecorderView: View {
                 .frame(width: 220)
                 .keyboardShortcut("r", modifiers: .command)
 
+                if let url = viewModel.recordingDragURL {
+                    RecordedFileView(url: url)
+                }
+
                 // Reveal in Finder — contextual action, only after a recording.
                 if viewModel.lastRecordingURL != nil, !viewModel.isRecording {
                     // The outline this used to draw is gone on purpose: rank is

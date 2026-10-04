@@ -36,6 +36,8 @@ class RecorderViewModel: ObservableObject {
     /// a take's file has closed (BL-143). A take cut off mid-recording is left
     /// to Recovery, and the row keeps the last take that finished.
     @Published var lastRecordingURL: URL?
+    /// Only a successfully finalized take may be dragged into another app.
+    @Published private(set) var completedRecordingURL: URL?
     @Published var permissionStatus: PermissionStatus = .notDetermined
     @Published var waveformSamples: [Float] = Array(repeating: 0, count: 200)
     /// Display name of the current save location (folder name, or "Desktop").
@@ -64,6 +66,20 @@ class RecorderViewModel: ObservableObject {
 
     /// Whether a recording is actively capturing. Derived from `state`.
     var isRecording: Bool { state == .recording }
+
+    var recordingDragURL: URL? {
+        guard state.allowsCaptureSourceChange,
+              var url = completedRecordingURL else {
+            return nil
+        }
+        url.removeAllCachedResourceValues()
+        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isReadableKey]),
+              values.isRegularFile == true,
+              values.isReadable == true else {
+            return nil
+        }
+        return url
+    }
 
     /// A live read of session ownership for recovery, independent of UI state.
     ///
@@ -441,6 +457,7 @@ class RecorderViewModel: ObservableObject {
 
         guard !isQuitting else { return }
         transition(to: .starting)
+        completedRecordingURL = nil
 
         // Drain a failed take's teardown before asking for the file back.
         //
@@ -610,6 +627,9 @@ class RecorderViewModel: ObservableObject {
             outcome = .error(Self.recordingCloseError(error))
         }
         pendingFailure = nil
+        if outcome == .idle {
+            completedRecordingURL = lastRecordingURL
+        }
         // Persist before announcing the safe transition to Sparkle.
         lastRecordingStore?.save(lastRecordingURL)
         transition(to: outcome)
