@@ -224,6 +224,13 @@ below. A Debug build cannot answer it.
       the next relaunch. The unit tests use a mock recorder and their own
       settings domain, so only this run shows the app's real settings and the
       real file.
+- [ ] **Drag the last recording out of the popover** — record, stop, open the
+      popover and drag the file name from the last-recording row into Finder,
+      a DAW and a chat app (Messages): each receives a copy of the file that
+      plays, and the original stays in the save folder. Reveal still selects
+      the file. After ⌘Q and a relaunch the remembered row is shown but does
+      not start a drag. A unit test covers only the pasteboard contents; the
+      drag itself needs this run.
 
 ## Crash durability — one force-quit per format
 

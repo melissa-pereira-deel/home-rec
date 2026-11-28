@@ -1,28 +1,31 @@
 import SwiftUI
 import AppKit
 
-/// The saved file itself is the drag payload, so desktop apps can import it.
+/// The file name in the popover's last-recording row. When `dragURL` is set,
+/// the saved file itself is the drag payload, so Finder, a DAW or a chat app
+/// can take it. The row looks the same either way.
 struct RecordedFileView: View {
-    let url: URL
+    let fileName: String
+    let dragURL: URL?
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack {
             Image(systemName: "doc.fill")
-            Text(url.lastPathComponent)
+            Text(fileName)
                 .font(.custom("Archivo", size: 12, relativeTo: .caption))
                 .lineLimit(1)
                 .truncationMode(.middle)
-            Spacer(minLength: 0)
+            Spacer()
         }
         .foregroundColor(.secondary)
-        .padding(10)
-        .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 8))
         .contentShape(Rectangle())
         .overlay {
-            RecordedFileDragSource(url: url)
+            if let dragURL {
+                RecordedFileDragSource(url: dragURL)
+            }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Recorded file: \(url.lastPathComponent)")
+        .accessibilityLabel("Last recording: \(fileName)")
     }
 
     static func pasteboardItem(for url: URL) -> NSPasteboardItem {

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Drag a recording straight out of the menu-bar popover** — Once a take has finished saving, drag its name from the last-recording row into Finder, your DAW, or a chat, instead of revealing it in Finder first. Reveal works as before. Only the recording you made since opening Home Rec can be dragged; a recording remembered from before a relaunch is shown but not draggable yet.
+
 ### Changed
 
 - **One, deeper red** — The record and stop buttons, the waveform and the recording indicator are now the same, slightly darker red. Before, the "Recording" label and the menu-bar icon were a brighter red than the button beside them. The white label on the button is easier to read against the deeper colour.
@@ -340,7 +344,6 @@ First working version of SystemAudioRecorder - successfully captures and records
 - **Automatic File Naming** - Timestamp-based filenames (recording_YYYY-MM-DD_HH-MM-SS.wav)
 - **Desktop Integration** - One-click "Reveal in Finder" button
 - **Status Indicators** - Visual recording status with pulsing red dot animation
-- **Drag and drop** — Drag recordings from the main window or menu-bar popover and drop them somewhere. 
 
 ### 🔧 Technical Implementation
 

@@ -34,7 +34,7 @@ Home Rec is a lightweight macOS app that captures system audio output and saves 
 - **One dark, glass interface** — The window is a single sheet of glass over your desktop, with no title bar, and the brand, format and settings collected in a header. **Home Rec does not follow your Mac's light or dark setting: it is always dark.** That is deliberate and there is no light version planned. Your menu bar, the menu-bar icon, and the menus that drop out of it are untouched and still follow your system.
 - **Background recording** — Close the main window, keep recording from the menu bar. App stays alive until you Quit.
 - **Choose where recordings go** — Configurable save location (defaults to Desktop). Falls back gracefully if the chosen folder disappears.
-- **Drag recordings into your DAW** — After stopping, drag the saved file from the main window or menu bar popover into your DAW, Finder, or another app that accepts audio files.
+- **Drag recordings into your DAW** — After stopping, drag the saved file from the menu bar popover into your DAW, Finder, or another app that accepts audio files.
 - **Stream-failure recovery** — If macOS revokes capture mid-recording (permission flipped off, display sleep, another app grabs the device), Home Rec detects it, transitions to an error state, and **finalizes the partial WAV** so audio captured before the failure is preserved.
 - **Crash/quit-safe WAV** — The header is rewritten every ~0.7s so a force-quit or kernel panic still leaves a playable file.
 - **Recover Recordings** — If Home Rec was force-quit, crashed, or the Mac lost power mid-recording, the take is usually still on disk. Home Rec finds interrupted recordings, shows what it found, and repairs them so they play. It only lists files it can prove were interrupted, never the recording in progress, and repairs are written atomically — an interruption during recovery leaves you with either the original or a working file, never a broken one.
@@ -118,7 +118,7 @@ If you want to build it yourself:
 3. **Click "Start recording"** — use the main window or the menu bar popover. Recording starts immediately; the live timer and waveform confirm audio is flowing.
 4. **Play audio** from any app on your Mac — or talk, if you selected a microphone.
 5. **Click "Stop recording"** when done — from either the window or the menu bar.
-6. **Use your recording** — Once saving finishes, drag the file from the main window or menu bar popover and drop it somewhere else. The file is also in your chosen save location (defaults to Desktop) as `recording_YYYY-MM-DD_HH-MM-SS.wav` (or `.flac` / `.m4a`), with a "Reveal in Finder" button to locate it.
+6. **Use your recording** — Once saving finishes, drag the file from the menu bar popover and drop it somewhere else. The file is also in your chosen save location (defaults to Desktop) as `recording_YYYY-MM-DD_HH-MM-SS.wav` (or `.flac` / `.m4a`), with a "Reveal in Finder" button to locate it.
 
 > **Tip:** Close the main window and keep recording from the menu bar. The app stays alive as long as the icon is visible. Quit via the popover or ⌘Q.
 
