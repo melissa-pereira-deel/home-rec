@@ -52,7 +52,7 @@ struct SettingsPopover: View {
             // theme have to be applied here: neither is inherited from the view
             // that presented it.
             .background(GlassWindowGround())
-            .glassThemeAdaptingToContrast()
+            .homeRecTheme()
         }
     }
 

@@ -91,7 +91,7 @@ struct HomeRecApp: App {
                 // sits outside RecorderView's body, so the ~47×/sec waveform
                 // republish never drags the ground through a redraw.
                 .background(GlassWindowGround())
-                .glassThemeAdaptingToContrast()
+                .homeRecTheme()
         }
         .windowResizability(.contentSize)
         // No titlebar band: the glass runs to the window's top edge and the
