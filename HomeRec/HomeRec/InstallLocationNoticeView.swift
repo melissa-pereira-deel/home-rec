@@ -51,6 +51,6 @@ struct InstallLocationNoticeView: View {
         // sits inside a titled NSPanel, and a rounded card here would put a
         // second set of corners inside the panel's own square ones.
         .background(GlassWindowGround())
-        .glassThemeAdaptingToContrast()
+        .homeRecTheme()
     }
 }

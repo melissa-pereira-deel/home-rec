@@ -114,7 +114,7 @@ struct OnboardingView: View {
         // Same ground as every other surface. A sheet gets its own window, so it
         // needs the treatment applied here rather than inheriting the presenter's.
         .background(GlassWindowGround())
-        .glassThemeAdaptingToContrast()
+        .homeRecTheme()
     }
 }
 

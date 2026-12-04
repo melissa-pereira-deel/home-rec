@@ -28,15 +28,13 @@ struct MenuBarPopoverView: View {
             // Status row
             HStack(spacing: 8) {
                 if viewModel.isRecording {
-                    Circle()
-                        .fill(Color.red)
-                        .frame(width: 8, height: 8)
+                    LiveStatusDot(diameter: 8)
                 }
 
                 Text(viewModel.statusText)
                     .font(.custom("Archivo", size: 17, relativeTo: .headline))
                     .fontWeight(.medium)
-                    .foregroundColor(viewModel.isRecording ? .red : .primary)
+                    .liveStatusForeground(isLive: viewModel.isRecording)
                     // Wrap rather than truncate. At 17pt there are 248pt to work
                     // with here (280 less the 16pt padding), and the idle line
                     // "Play something, then hit record" is wider than that — it
@@ -171,6 +169,6 @@ struct MenuBarPopoverView: View {
         // does is *cover* that vibrancy, so the popover came out visibly darker
         // than the window it belongs to — the app looking like two apps.
         .background(GlassWindowGround())
-        .glassThemeAdaptingToContrast()
+        .homeRecTheme()
     }
 }

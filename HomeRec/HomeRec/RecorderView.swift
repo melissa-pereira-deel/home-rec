@@ -238,18 +238,18 @@ struct StatusBar: View {
     let duration: String
     let statusText: String
 
+    @Environment(\.glassTheme) private var theme
+
     var body: some View {
         VStack(spacing: 12) {
             // Recording Indicator
             HStack(spacing: 12) {
                 // Pulsing red dot
                 if isRecording {
-                    Circle()
-                        .fill(Color.red)
-                        .frame(width: 12, height: 12)
+                    LiveStatusDot(diameter: 12)
                         .overlay(
                             Circle()
-                                .stroke(Color.red.opacity(0.4), lineWidth: 4)
+                                .stroke(theme.colors.accent.opacity(0.4), lineWidth: 4)
                                 .scaleEffect(isRecording ? 1.5 : 1.0)
                                 .opacity(isRecording ? 0.0 : 1.0)
                                 .animation(.easeOut(duration: 1.0).repeatForever(autoreverses: false), value: isRecording)
@@ -259,7 +259,7 @@ struct StatusBar: View {
                 Text(statusText)
                     .font(.custom("Archivo", size: 18, relativeTo: .headline))
                     .fontWeight(.medium)
-                    .foregroundColor(isRecording ? .red : .primary)
+                    .liveStatusForeground(isLive: isRecording)
             }
 
             // Duration Display

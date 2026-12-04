@@ -27,7 +27,7 @@ struct RecoveryView: View {
         // selection and separators, and clearing its background to show the ground
         // through would cost those for no gain the user can see.
         .background(GlassWindowGround())
-        .glassThemeAdaptingToContrast()
+        .homeRecTheme()
         .onAppear { viewModel.refresh() }
         .alert("Couldn't do that", isPresented: Binding(
             get: { viewModel.errorMessage != nil },

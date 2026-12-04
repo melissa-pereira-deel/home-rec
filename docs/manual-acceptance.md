@@ -456,7 +456,7 @@ looking cheap.
 
 Two things it deliberately does **not** prove, which stay below: that the glass
 is legible over a real desktop (an offscreen window has nothing to blur), and
-that `glassThemeAdaptingToContrast()` actually fires (the harness injects the
+that `homeRecTheme()` actually fires (the harness injects the
 palette, because `colorSchemeContrast` is read-only and `NSAppearance` does not
 drive it — measured).
 
@@ -475,9 +475,11 @@ drive it — measured).
       captured app mid-take) · long-recording alert · recovery window with
       results **and** empty — text legible in every one
 - [ ] **Increase Contrast** on — the high-contrast palette actually engages
-      (the record pill's fill visibly darkens)
-      *(known deviation, documented in docs/design-system.md: white-on-accent
-      is ≈3.9:1 at standard contrast)*
+      (the record pill's fill visibly darkens, and the "Recording" label
+      turns to the lighter text red)
+- [ ] **While recording**, the menu-bar icon's red reads against both a light
+      and a dark menu bar *(it is the app's accent now, a fixed colour, where
+      it used to be the system's adaptive red)*
 - [ ] **Reduce Motion** on — hover/press scaling stops; nothing else breaks
 - [ ] Open and close the settings popover ~20× while hovering its controls —
       the pointer returns to an arrow every time

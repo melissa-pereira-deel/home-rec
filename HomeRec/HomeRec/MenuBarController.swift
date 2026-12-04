@@ -99,8 +99,9 @@ class MenuBarController: NSObject {
                     let image = NSImage(systemSymbolName: "record.circle.fill", accessibilityDescription: "Recording")
                     image?.isTemplate = false
                     button.image = image
-                    // Tint the button with red using a content tint color
-                    button.contentTintColor = .red
+                    // The app's accent, not `NSColor.red`: the system's red is a
+                    // different, brighter shade than everything else Home Rec draws.
+                    button.contentTintColor = LiveStatusTint.menuBar
                 } else {
                     let image = NSImage(systemSymbolName: "waveform", accessibilityDescription: "Home Rec")
                     image?.isTemplate = true

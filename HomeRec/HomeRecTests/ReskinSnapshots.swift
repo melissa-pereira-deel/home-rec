@@ -91,11 +91,11 @@ struct ReskinSnapshots {
         //
         // Injecting the theme is therefore the only lever that actually changes
         // anything here. The cost is that it proves the *palette* is legible,
-        // not that `glassThemeAdaptingToContrast()` fires — the wiring itself
+        // not that `homeRecTheme()` fires — the wiring itself
         // stays a human check with the real system setting.
         let root = view()
             .background(GlassFlatGround())
-            .glassTheme(contrast == .increased ? .highContrast : .standard)
+            .glassTheme(.homeRec(contrast: contrast))
 
         let hosting = NSHostingView(rootView: root)
         hosting.frame = CGRect(origin: .zero, size: size)
@@ -274,10 +274,10 @@ struct ReskinSnapshots {
 
     /// Standard palette only, unlike the main window.
     ///
-    /// `MenuBarPopoverView` calls `.glassThemeAdaptingToContrast()` on itself —
+    /// `MenuBarPopoverView` calls `.homeRecTheme()` on itself —
     /// it is hosted by AppKit, so that is the only place the injection can go —
-    /// which overrides anything set from outside and resolves back to
-    /// `.standard`. Emitting an "increased contrast" image here would show the
+    /// which overrides anything set from outside and resolves back to the
+    /// standard-contrast theme. Emitting an "increased contrast" image here would show the
     /// standard palette under a name that says otherwise, which is worse than
     /// not emitting one. Same for the sheets below.
     @Test("Menu-bar popover, every state", arguments: [ColorSchemeContrast.standard])

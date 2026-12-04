@@ -26,10 +26,12 @@ and is named without the `Glass` prefix's upstream meaning — see the vendoring
 doc for that convention.
 
 Theme plumbing: `GlassTheme` rides the SwiftUI environment (`\.glassTheme`,
-default `.standard`). Every surface root applies
-`.glassThemeAdaptingToContrast()`, which swaps the palette to `.highContrast`
-when macOS **Increase Contrast** is on. That modifier paints nothing — it is
-the theme injector, not a material.
+default `.standard`). Every surface root applies `.homeRecTheme()`
+(`Adapters/HomeRecTheme.swift`), which injects the app's theme and swaps to its
+increased-contrast variant when macOS **Increase Contrast** is on. That
+modifier paints nothing — it is the theme injector, not a material. Do not use
+the kit's own `.glassThemeAdaptingToContrast()`: it writes the kit's `.standard`
+into the environment and so discards the app's accent.
 
 **Dark-only, deliberately.** The system has no light palette and upstream says
 it never will. `NSApp.appearance = .darkAqua` is pinned in `AppDelegate` — one
@@ -60,9 +62,10 @@ to sample; this app's window has no inner panel, so the mesh just read as blue
 wallpaper. If the layout ever grows a real glass panel, the mesh earns its
 place back — that reasoning is recorded at the call site in `HomeRecApp.swift`.
 
-Related tokens, for reference (all in `Vendor/Tokens/GlassColors.swift`):
+Related tokens, for reference (in `Vendor/Tokens/GlassColors.swift`, except
+the accent, which the app sets in `Adapters/HomeRecTheme.swift`):
 `ground #0D1119` · `surfacePanel #1A1C22 @ 55%` · `surfaceCard #1C1C1E` ·
-accent `#F23A3A` (record/stop and failure, nothing else — "Open System
+accent `#CE3131` (record/stop and failure, nothing else — "Open System
 Settings" and "Reveal in Finder" wear the neutral fills precisely so the
 accent stays spent on one control at a time, which `RecordingState` guarantees
 by construction).
@@ -112,6 +115,10 @@ invalidations.
 
 ## The other adapters, briefly
 
+- **`HomeRecTheme`** — the app's accent red and the theme injector, described
+  above and under the recorded deviations. Also home to the live-status tint:
+  the status dot, the "Recording" label and the menu-bar icon all read the
+  accent from here, where they once used the system's red.
 - **`RecorderWaveformAdapter`** — signed samples → 0…1 bar magnitudes:
   peak-per-bucket (means flatten speech), then a **decibel** mapping with a
   −60 dBFS floor. The dB curve is not taste: the renderer floors bars at 2pt,
@@ -137,11 +144,17 @@ invalidations.
    that contrasts with the fill it surrounds.
 2. **Tint over blur** in `GlassWindowGround` — see above; adapter-side, not a
    patch.
-3. **White-on-accent measures ≈3.9:1**, under WCAG AA 1.4.3 for the pill
-   label. Inherited from upstream, documented there, and an improvement on the
-   ~3.5:1 the app shipped before; under Increase Contrast the fill becomes
-   `accentStrong` and measures 5.7:1. Disclosed here so the trade-off stays a
-   decision rather than becoming an oversight.
+3. **The accent is not the kit's.** Upstream ships `#F23A3A`, on which the
+   pill's white label measures ≈3.9:1 — under WCAG AA 1.4.3. The app overrides
+   the accent family through an injected theme (`Adapters/HomeRecTheme.swift`,
+   not a patch): accent `#CE3131`, where the label measures 5.1:1; pressed
+   `#A91C1C` (7.3:1), which is also the fill under Increase Contrast; disabled
+   is the accent at 45%. `HomeRecThemeTests` pins the values and the label's
+   contrast. The cost runs the other way and is accepted: as a mark on dark
+   glass the deeper red measures ≈3.3:1 against the kit red's ≈4.4:1, which
+   clears the 3:1 asked of indicators but not the 4.5:1 asked of text — so the
+   one accent-coloured *word*, the "Recording" status label, switches to
+   `textAccent` under Increase Contrast.
 
 ## Verifying any of this
 
