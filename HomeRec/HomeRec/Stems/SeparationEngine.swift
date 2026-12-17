@@ -115,6 +115,11 @@ nonisolated struct SeparationRequest: Sendable, Equatable {
     /// it (from pass A's peak) so the stems can be re-rendered without clipping
     /// while still summing to the same scaled mix. 1 means "as separated".
     var outputGain: Float = 1
+    /// The mix's identity as the caller captured it (`FileIdentity(atPath:)`).
+    /// When set, the engine compares it when it opens the mix and again
+    /// between passes, and fails with `.inputChanged` if the file was replaced
+    /// (renamed over, re-recorded) in the meantime. Nil skips the check.
+    var mixIdentity: FileIdentity? = nil
 }
 
 // MARK: - Blocks
@@ -225,8 +230,9 @@ nonisolated enum SeparationError: Error, Sendable, Equatable {
     /// A prediction returned NaN or infinity for the unit at this index.
     case nonFiniteOutput(segment: Int)
     case resamplingFailed
-    /// A second run was started while this engine was already running one, or
-    /// a run was pulled from two tasks at once.
+    /// A run was pulled while another run on the same engine was active, a
+    /// run was pulled from two tasks at once, or a second iterator was made
+    /// from one run. With one attempt at a time, each is an orchestration bug.
     case busy
 
     /// How the queue should treat a failure.
@@ -241,11 +247,14 @@ nonisolated enum SeparationError: Error, Sendable, Equatable {
 
     var disposition: Disposition {
         switch self {
-        case .inputChanged, .inferenceFailed, .nonFiniteOutput, .busy:
+        case .inputChanged, .inferenceFailed, .nonFiniteOutput:
             return .retryable
         case .inputUnreadable, .unsupportedInput, .silentInput, .resamplingFailed:
             return .skip
         case .modelUnavailable, .modelContractMismatch:
+            return .fatal
+        // Retrying would hide the bug that let two runs overlap.
+        case .busy:
             return .fatal
         }
     }
@@ -257,21 +266,24 @@ nonisolated enum SeparationError: Error, Sendable, Equatable {
 ///
 /// **Isolation.** Conformers are `Sendable` and may be actors. Every
 /// requirement is synchronous and nonisolated, so it can be called from any
-/// isolation, the main actor included, without awaiting: `separate` only
-/// builds a run and must not start any work. An actor conformer implements the
-/// requirements as `nonisolated` and does its work inside the run's `produce`
-/// closure, which awaits into the actor. Heavy work must not run on the main
-/// actor or block the cooperative pool.
+/// isolation, the main actor included, without awaiting. An actor conformer
+/// implements them as `nonisolated` and does its work inside the run's
+/// `produce` closure, which awaits into the actor. Heavy work must not run on
+/// the main actor or block the cooperative pool.
 ///
-/// **One run at a time.** An engine runs at most one separation at once. A
-/// run counts as active from `separate` until its `onTermination` fires. A
-/// second run started meanwhile fails with `SeparationError.busy` on its first
-/// pull, and the first run is not disturbed.
+/// **One run at a time.** `separate` never fails, never marks the engine busy
+/// and starts no work: it can't consult actor state, so it only builds a run.
+/// An engine is busy from a run's *first pull* until that run's
+/// `onTermination` has returned. A run whose first pull happens while another
+/// run is active throws `SeparationError.busy` and does not disturb the active
+/// one. Because a consumer only sees a run end after its `onTermination` has
+/// returned (see `SeparationRun`), a caller that runs passes back to back,
+/// `separate(B)` straight after pass A ended, never sees `.busy`.
 ///
 /// **Lifetime of a run.** See `SeparationRun`: nothing is computed until the
 /// first pull, each pull computes at most one unit of work, cancellation ends
-/// the run before the next unit, and the engine releases its reader and
-/// buffers in `onTermination`, however the run ends.
+/// the run before the next unit, and the engine releases its reader, buffers
+/// and model in `onTermination`, however the run ends.
 nonisolated protocol SeparationEngine: Sendable {
     /// The model this engine runs, recorded by the job so a persisted
     /// `outputGain` is only reused with the same model.
@@ -288,37 +300,46 @@ nonisolated protocol SeparationEngine: Sendable {
 
 // MARK: - Run
 
-/// A single-pass, pull-driven sequence of `SeparationEvent`s.
+/// A single-pass, single-consumer, pull-driven sequence of `SeparationEvent`s.
 ///
 /// Why not `AsyncThrowingStream(unfolding:)`: when the consuming task is
 /// cancelled *between* pulls, that stream finishes normally, so a writer would
 /// see a clean end after a partial set of blocks. It also gives the producer
-/// no signal when the consumer simply walks away. This type closes both gaps.
+/// no signal when the consumer walks away, and no way to finish its cleanup
+/// before the consumer moves on. This type closes all three gaps.
 ///
 /// **Contract for consumers.**
-/// - Consume from one task. Each `next()` asks the engine for at most one unit
-///   of work. Not calling `next()` holds the run where it is, with no work in
-///   flight: that is back-pressure, and it is also how a run is parked.
+/// - Only the first iterator made from a run may pull; `next()` on any later
+///   iterator throws `SeparationError.busy`. Pull from one task at a time:
+///   overlapping `next()` calls make the later one throw `.busy`.
+/// - Each `next()` asks the engine for at most one unit of work. Not calling
+///   `next()` holds the run where it is, with no work in flight: that is
+///   back-pressure, and it is also how a run is parked.
 /// - Cancelling the consuming task makes the current or next `next()` throw
 ///   `CancellationError`. A unit already in flight finishes first (a model
-///   prediction can't be interrupted) and its output is discarded. After
-///   that, the run is over: `produce` is never called again.
-/// - A run that ends without throwing has delivered every block. One that
-///   throws (`SeparationError` or `CancellationError`) has not, and the
-///   consumer must discard what it has written.
-/// - After the run ends, `next()` returns nil. Two overlapping `next()` calls
-///   (two consumers) make the second throw `SeparationError.busy`.
+///   prediction can't be interrupted) and its output is discarded. Any error
+///   the engine throws while the task is cancelled is reported as
+///   `CancellationError`, so a paused job never looks like a failed one.
+/// - **When a pull returns nil or throws, the engine's cleanup has
+///   completed**: `onTermination` has been awaited first. The engine is idle
+///   again and its memory released.
+/// - A run that ends with nil has delivered every block. One that throws has
+///   not, and the consumer must discard what it has written. The ending is
+///   sticky: every later pull repeats it (nil after a finish, the same error
+///   after a failure, `CancellationError` after a cancellation), so a retry on
+///   the same run can never look like a clean finish.
 ///
 /// **Contract for engines.**
 /// - `produce` returns the next event, or nil when the run is complete. It is
-///   only ever called by one pull at a time, and only while the run is live.
-///   It should check `Task.checkCancellation()` before starting each unit.
-/// - `onTermination` is called exactly once, when the run finishes, fails, is
-///   cancelled, or is dropped by the consumer without being finished (all
-///   copies of the sequence and its iterators released). It may run on any
-///   thread, synchronously, sometimes from a `deinit`, so it must not block:
-///   an actor engine hops with `Task { await self.endRun(id) }`. That is where
-///   readers are closed, buffers released and the "busy" mark cleared.
+///   only called by one pull at a time, and only while the run is live. It
+///   should call `Task.checkCancellation()` before starting each unit.
+/// - `onTermination` is called exactly once: when the run finishes, fails or
+///   is cancelled, it is awaited inside the consumer's final pull (so it may
+///   run in a cancelled task and must not depend on cancellation checks to
+///   complete). When the consumer drops the run without finishing it (every
+///   copy of the sequence and its iterators released), it runs in a detached
+///   task with `.abandoned`. That is where readers are closed, buffers and
+///   the model released, and the busy mark cleared.
 nonisolated struct SeparationRun: AsyncSequence, Sendable {
     typealias Element = SeparationEvent
     typealias Failure = any Error
@@ -331,7 +352,7 @@ nonisolated struct SeparationRun: AsyncSequence, Sendable {
         case failed(any Error)
         /// The consuming task was cancelled.
         case cancelled
-        /// Every reference to the run was released before it finished.
+        /// Every reference to the run was released before it ended.
         case abandoned
     }
 
@@ -339,52 +360,83 @@ nonisolated struct SeparationRun: AsyncSequence, Sendable {
 
     init(
         produce: @escaping @Sendable () async throws -> SeparationEvent?,
-        onTermination: @escaping @Sendable (Termination) -> Void = { _ in }
+        onTermination: @escaping @Sendable (Termination) async -> Void = { _ in }
     ) {
         core = Core(produce: produce, onTermination: onTermination)
     }
 
     func makeAsyncIterator() -> Iterator {
-        Iterator(core: core)
+        Iterator(core: core, isOwner: core.claimIterator())
     }
 
     struct Iterator: AsyncIteratorProtocol {
         fileprivate let core: Core
+        /// False for every iterator after the first: two iterators that take
+        /// turns would split the events between them, and one would see a
+        /// clean end over a partial set.
+        fileprivate let isOwner: Bool
 
         mutating func next() async throws -> SeparationEvent? {
-            try await core.pull()
+            guard isOwner else { throw SeparationError.busy }
+            return try await core.pull()
         }
     }
 
     /// Shared by the sequence and its iterators, so the run is single-pass
     /// and its `deinit` can tell when the consumer has walked away.
     fileprivate final class Core: Sendable {
+        typealias Produce = @Sendable () async throws -> SeparationEvent?
+        typealias OnTermination = @Sendable (Termination) async -> Void
+
+        /// What every pull after the end repeats.
+        private enum Ending: Sendable {
+            case finished
+            case failed(any Error)
+            case cancelled
+        }
+
         private enum Phase: Sendable {
-            case idle(@Sendable () async throws -> SeparationEvent?)
-            case pulling(@Sendable () async throws -> SeparationEvent?)
-            case ended
+            case idle(Produce)
+            /// One pull is in progress, including the await of
+            /// `onTermination`, so an overlapping pull can't observe the end
+            /// before the cleanup has completed.
+            case pulling(Produce)
+            case ended(Ending)
         }
 
         private struct State: Sendable {
             var phase: Phase
-            var onTermination: (@Sendable (Termination) -> Void)?
+            var onTermination: OnTermination?
+            var iteratorClaimed = false
         }
 
         private let state: OSAllocatedUnfairLock<State>
 
-        init(
-            produce: @escaping @Sendable () async throws -> SeparationEvent?,
-            onTermination: @escaping @Sendable (Termination) -> Void
-        ) {
+        init(produce: @escaping Produce, onTermination: @escaping OnTermination) {
             state = OSAllocatedUnfairLock(initialState: State(phase: .idle(produce), onTermination: onTermination))
         }
 
         deinit {
-            end(.abandoned)
+            // No pull can be in progress here: a pull holds a reference.
+            let callback = state.withLock { state -> OnTermination? in
+                defer { state.onTermination = nil }
+                return state.onTermination
+            }
+            if let callback {
+                Task.detached { await callback(.abandoned) }
+            }
+        }
+
+        /// True for the first caller only.
+        func claimIterator() -> Bool {
+            state.withLock { state in
+                defer { state.iteratorClaimed = true }
+                return !state.iteratorClaimed
+            }
         }
 
         func pull() async throws -> SeparationEvent? {
-            enum Start { case run(@Sendable () async throws -> SeparationEvent?), ended, overlapping }
+            enum Start { case run(Produce), ended(Ending), overlapping }
             let start: Start = state.withLock { state in
                 switch state.phase {
                 case .idle(let produce):
@@ -392,40 +444,37 @@ nonisolated struct SeparationRun: AsyncSequence, Sendable {
                     return .run(produce)
                 case .pulling:
                     return .overlapping
-                case .ended:
-                    return .ended
+                case .ended(let ending):
+                    return .ended(ending)
                 }
             }
-            let produce: @Sendable () async throws -> SeparationEvent?
+            let produce: Produce
             switch start {
-            case .ended: return nil
             case .overlapping: throw SeparationError.busy
+            case .ended(let ending): return try Self.repeat(ending)
             case .run(let body): produce = body
             }
 
             guard !Task.isCancelled else {
-                end(.cancelled)
-                throw CancellationError()
+                return try await end(.cancelled)
             }
             let event: SeparationEvent?
             do {
                 event = try await produce()
-            } catch is CancellationError {
-                end(.cancelled)
-                throw CancellationError()
             } catch {
-                end(.failed(error))
-                throw error
+                // Core ML, for one, may throw its own error when cancelled.
+                if error is CancellationError || Task.isCancelled {
+                    return try await end(.cancelled)
+                }
+                return try await end(.failed(error))
             }
             // A unit that completed after cancellation is discarded, so a
             // cancelled consumer never receives one more block it must undo.
             guard !Task.isCancelled else {
-                end(.cancelled)
-                throw CancellationError()
+                return try await end(.cancelled)
             }
             guard let event else {
-                end(.finished)
-                return nil
+                return try await end(.finished)
             }
             state.withLock { state in
                 if case .pulling(let body) = state.phase { state.phase = .idle(body) }
@@ -433,15 +482,32 @@ nonisolated struct SeparationRun: AsyncSequence, Sendable {
             return event
         }
 
-        /// Ends the run once; later calls (including the one from `deinit`)
-        /// are no-ops. The callback runs outside the lock so it may re-enter.
-        private func end(_ termination: Termination) {
-            let callback: (@Sendable (Termination) -> Void)? = state.withLock { state in
-                state.phase = .ended
+        /// Awaits the engine's cleanup, then records the ending and returns
+        /// nil or throws exactly as every later pull will. The lock is never
+        /// held across the await; the phase stays `.pulling` meanwhile, so the
+        /// callback runs once and nobody sees the end before it returns.
+        private func end(_ ending: Ending) async throws -> SeparationEvent? {
+            let callback = state.withLock { state -> OnTermination? in
                 defer { state.onTermination = nil }
                 return state.onTermination
             }
-            callback?(termination)
+            if let callback {
+                switch ending {
+                case .finished: await callback(.finished)
+                case .failed(let error): await callback(.failed(error))
+                case .cancelled: await callback(.cancelled)
+                }
+            }
+            state.withLock { $0.phase = .ended(ending) }
+            return try Self.repeat(ending)
+        }
+
+        private static func `repeat`(_ ending: Ending) throws -> SeparationEvent? {
+            switch ending {
+            case .finished: return nil
+            case .failed(let error): throw error
+            case .cancelled: throw CancellationError()
+            }
         }
     }
 }
