@@ -48,10 +48,13 @@ struct SeparationRunTests {
         }
     }
 
+    @MainActor
     @Test func nothingIsProducedBeforeTheFirstPull() async throws {
         let probe = Probe()
         let run = probe.makeRun(count: 3)
         var iterator = run.makeAsyncIterator()
+        // Gives any eagerly started producer task the chance to run.
+        await settle()
         #expect(probe.produced == 0)
         _ = try await iterator.next()
         #expect(probe.produced == 1)
