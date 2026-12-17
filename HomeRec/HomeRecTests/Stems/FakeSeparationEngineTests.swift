@@ -284,6 +284,145 @@ struct FakeSeparationEngineTests {
         #expect(engine.ended == Array(repeating: .finished, count: 5))
     }
 
+    @Test(.timeLimit(.minutes(1)))
+    func twoCleanupsHeldAtOnceAreBothReleased() async throws {
+        var script = FakeSeparationEngine.Script()
+        script.rejectsConcurrentRuns = false
+        script.blockFrames = 100
+        let engine = FakeSeparationEngine(script: script)
+        engine.holdCleanup()
+        let runs = [engine.separate(request(frames: 100)), engine.separate(request(frames: 100))]
+        let consumers = runs.map { run in Task { try await collect(run).blocks.count } }
+
+        await waitUntil("both cleanups to be held") { engine.cleanupsHeld == 2 }
+        engine.releaseCleanup()
+        for consumer in consumers { #expect(try await consumer.value == 1) }
+        #expect(engine.ended == [.finished, .finished])
+    }
+
+    // MARK: cancel()
+
+    private struct DiskFull: Error {}
+
+    /// The writer's loop, failing after its first block. Returns once it has
+    /// left the loop; with `cancelsRun` it first awaits `run.cancel()`, as the
+    /// contract requires.
+    private func writerFailingAfterFirstBlock(engine: FakeSeparationEngine, cancelsRun: Bool) async {
+        let run = engine.separate(request(frames: 10_000))
+        do {
+            for try await event in run {
+                if case .block = event { throw DiskFull() }
+            }
+        } catch {
+            if cancelsRun { await run.cancel() }
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func cancelAfterAPartialReadAwaitsCleanupAndFreesTheEngine() async throws {
+        var script = FakeSeparationEngine.Script()
+        script.blockFrames = 100
+        let engine = FakeSeparationEngine(script: script)
+        let run = engine.separate(request(frames: 1000))
+        var iterator = run.makeAsyncIterator()
+        _ = try await nextBlock(&iterator)
+
+        engine.holdCleanup()
+        let cancelReturned = OSAllocatedUnfairLock(initialState: false)
+        let canceller = Task {
+            await run.cancel()
+            cancelReturned.withLock { $0 = true }
+        }
+        await waitUntil("the cleanup to be held") { engine.isCleaningUp }
+        await settle()
+        #expect(!cancelReturned.withLock { $0 })
+
+        engine.releaseCleanup()
+        await canceller.value
+        #expect(engine.ended == [.cancelled])
+        #expect(engine.activeRuns == 0)
+        await #expect(throws: CancellationError.self) { try await iterator.next() }
+
+        let (blocks, _) = try await collect(engine.separate(request(frames: 100)))
+        #expect(blocks.count == 1)
+    }
+
+    /// The hole `cancel()` closes, kept as a negative test: a writer that
+    /// leaves its loop and just drops the run leaves cleanup to a detached
+    /// task, so a next run pulled before it ran is refused. Holding the
+    /// cleanup makes the interleaving deterministic.
+    @Test(.timeLimit(.minutes(1)))
+    func aWriterThatDropsTheRunWithoutCancellingCanLeaveTheEngineBusy() async throws {
+        let engine = FakeSeparationEngine()
+        engine.holdCleanup()
+        await writerFailingAfterFirstBlock(engine: engine, cancelsRun: false)
+        await waitUntil("the dropped run's cleanup to be held") { engine.isCleaningUp }
+
+        let next = Task { try await collect(engine.separate(request(frames: 100))) }
+        // The refused run's own cleanup is held too: two held at once.
+        await waitUntil("both cleanups to be held") { engine.cleanupsHeld == 2 }
+        engine.releaseCleanup()
+        await #expect(throws: SeparationError.busy) { _ = try await next.value }
+        let ended = engine.ended
+        #expect(ended.count == 2 && ended.contains(.abandoned) && ended.contains(.failed(.busy)))
+    }
+
+    @Test func aWriterThatCancelsTheRunLeavesTheEngineFreeForTheNext() async throws {
+        let engine = FakeSeparationEngine()
+        await writerFailingAfterFirstBlock(engine: engine, cancelsRun: true)
+        #expect(engine.activeRuns == 0)
+
+        let (blocks, _) = try await collect(engine.separate(request(frames: 100)))
+        #expect(blocks.count == 1)
+        #expect(engine.ended == [.cancelled, .finished])
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func cancelRacingAParkedPullStopsItAndReturnsAfterCleanup() async throws {
+        var script = FakeSeparationEngine.Script()
+        script.blockFrames = 100
+        let engine = FakeSeparationEngine(script: script)
+        engine.park(beforeBlock: 2)
+        let run = engine.separate(request(frames: 600))
+        let consumer = Task { try await collect(run) }
+        await waitUntil("the run to park before block 2") { engine.isParked }
+
+        await run.cancel()
+        #expect(engine.ended == [.cancelled])
+        #expect(engine.activeRuns == 0)
+        await #expect(throws: CancellationError.self) { try await consumer.value }
+        #expect(engine.unitsStarted == 2)
+        #expect(!engine.isParked)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func cancelRacingAnUninterruptibleUnitWaitsForItToFinish() async throws {
+        var script = FakeSeparationEngine.Script()
+        script.blockFrames = 100
+        let engine = FakeSeparationEngine(script: script)
+        engine.park(beforeBlock: 1, ignoresCancellation: true)
+        let run = engine.separate(request(frames: 600))
+        let consumer = Task { try await collect(run) }
+        await waitUntil("the run to park inside unit 1") { engine.isParked }
+
+        let cancelReturned = OSAllocatedUnfairLock(initialState: false)
+        let canceller = Task {
+            await run.cancel()
+            cancelReturned.withLock { $0 = true }
+        }
+        await settle()
+        #expect(engine.isParked)
+        #expect(!cancelReturned.withLock { $0 })
+
+        engine.release()
+        await canceller.value
+        #expect(engine.ended == [.cancelled])
+        await #expect(throws: CancellationError.self) { try await consumer.value }
+        // The unit ran to its end; its block was discarded.
+        #expect(engine.blocksProduced == 2)
+        #expect(engine.unitsStarted == 2)
+    }
+
     // MARK: Scripted failures
 
     @Test func anInjectedFailureSurfacesAtItsBlock() async throws {

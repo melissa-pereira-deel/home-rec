@@ -153,17 +153,23 @@ struct SeparationRunTests {
         #expect(probe.ended == ["cancelled"])
     }
 
-    @Test func aUnitThatCompletesAfterCancellationIsDiscardedAndEndsCancelled() async throws {
+    @MainActor
+    @Test(.timeLimit(.minutes(1)))
+    func aUnitThatCompletesAfterCancellationIsDiscardedAndEndsCancelled() async throws {
+        let gate = Gate()
         let probe = Probe()
+        // `Gate.wait` ignores cancellation, like a model prediction.
         let run = probe.makeRun { _ in
-            // The consumer is cancelled while this unit is in flight.
-            withUnsafeCurrentTask { $0?.cancel() }
+            await gate.wait()
             return .progress(.separating, fraction: 0.5)
         }
         let consumer = Task {
             var iterator = run.makeAsyncIterator()
             return try await iterator.next()
         }
+        await waitUntil("the unit to be in flight") { gate.isWaiting }
+        consumer.cancel()
+        gate.release()
         await #expect(throws: CancellationError.self) { try await consumer.value }
         #expect(probe.produced == 1)
         #expect(probe.ended == ["cancelled"])
@@ -178,16 +184,22 @@ struct SeparationRunTests {
 
     /// Core ML may throw its own error when cancelled. A paused job must not
     /// be reported to the queue as a failure it might retry or skip.
-    @Test func anotherErrorThrownWhileCancelledIsReportedAsCancellation() async throws {
+    @MainActor
+    @Test(.timeLimit(.minutes(1)))
+    func anotherErrorThrownWhileCancelledIsReportedAsCancellation() async throws {
+        let gate = Gate()
         let probe = Probe()
         let run = probe.makeRun { _ in
-            withUnsafeCurrentTask { $0?.cancel() }
+            await gate.wait()
             throw OtherError()
         }
         let consumer = Task {
             var iterator = run.makeAsyncIterator()
             return try await iterator.next()
         }
+        await waitUntil("the unit to be in flight") { gate.isWaiting }
+        consumer.cancel()
+        gate.release()
         await #expect(throws: CancellationError.self) { try await consumer.value }
         #expect(probe.ended == ["cancelled"])
     }
@@ -213,6 +225,65 @@ struct SeparationRunTests {
         case .cancelled: "cancelled"
         }
         #expect(await consumer.value == [expected])
+    }
+
+    // MARK: cancel()
+
+    @Test func cancelOnANeverPulledRunEndsItWithoutProducing() async throws {
+        let probe = Probe()
+        let run = probe.makeRun(count: 3)
+        await run.cancel()
+        // `cancel()` returned only after the cleanup completed.
+        #expect(probe.ended == ["cancelled"])
+        var iterator = run.makeAsyncIterator()
+        await #expect(throws: CancellationError.self) { try await iterator.next() }
+        #expect(probe.produced == 0)
+    }
+
+    @Test func cancelOnAFinishedRunChangesNothing() async throws {
+        let probe = Probe()
+        let run = probe.makeRun(count: 1)
+        var iterator = run.makeAsyncIterator()
+        while try await iterator.next() != nil {}
+        await run.cancel()
+        #expect(try await iterator.next() == nil)
+        #expect(probe.ended == ["finished"])
+    }
+
+    @Test func cancelOnAFailedRunKeepsTheFailure() async throws {
+        let probe = Probe()
+        let run = probe.makeRun(count: 3, failAt: 0)
+        var iterator = run.makeAsyncIterator()
+        _ = try? await iterator.next()
+        await run.cancel()
+        await #expect(throws: SeparationError.inferenceFailed(segment: 1)) { try await iterator.next() }
+        #expect(probe.ended == ["failed(inferenceFailed(segment: 1))"])
+    }
+
+    @Test func cancellingTwiceEndsTheRunOnce() async throws {
+        let probe = Probe()
+        let run = probe.makeRun(count: 3)
+        var iterator = run.makeAsyncIterator()
+        _ = try await iterator.next()
+        await run.cancel()
+        await run.cancel()
+        #expect(probe.ended == ["cancelled"])
+        await #expect(throws: CancellationError.self) { try await iterator.next() }
+    }
+
+    @Test func concurrentCancelsAllReturnAfterTheOneCleanup() async throws {
+        let probe = Probe()
+        let run = probe.makeRun(count: 3)
+        let seen = await withTaskGroup(of: [String].self) { group in
+            for _ in 0..<8 {
+                group.addTask {
+                    await run.cancel()
+                    return probe.ended
+                }
+            }
+            return await group.reduce(into: [[String]]()) { $0.append($1) }
+        }
+        #expect(seen.allSatisfy { $0 == ["cancelled"] })
     }
 
     // MARK: One consumer
@@ -305,6 +376,9 @@ struct SeparationRunTests {
                 let consumer = Task.detached { [iterator] in
                     var iterator = iterator
                     for _ in 0..<(index % 7) { _ = try? await iterator.next() }
+                }
+                if index % 4 == 1 {
+                    group.addTask { await run.cancel() }
                 }
                 group.addTask {
                     // An overlapping pull on a copy of the same iterator.
