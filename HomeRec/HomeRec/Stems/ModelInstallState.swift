@@ -1,0 +1,102 @@
+//
+//  ModelInstallState.swift
+//  HomeRec
+//
+//  The one install state the Settings row binds to and the stems queue gates
+//  on, the failures it can show, the interface the UI drives it through, and
+//  where an install's archive comes from.
+//
+
+import Combine
+import Foundation
+
+/// Where the separation model stands on this Mac.
+nonisolated enum ModelInstallState: Equatable, Sendable {
+    /// Nothing can be offered (an empty catalog, or every entry revoked) and
+    /// nothing usable is installed. The Settings row is hidden.
+    case unavailable
+    /// A model can be downloaded; the consent row shows its size from
+    /// `ModelCatalog.bundledDownloadBytes`, with no network.
+    case notInstalled
+    /// Bytes received of the archive's pinned size.
+    case downloading(received: Int64, total: Int64)
+    /// Extracting, compiling and warming up, including any wait for a take to
+    /// end first.
+    case preparing
+    /// Ready for separation. The only state in which stems are made.
+    case installed(version: String)
+    case failed(ModelInstallFailure)
+}
+
+/// Why an install failed, at the granularity the UI distinguishes.
+///
+/// A withdrawn download (the host answered 404 or 410) is reported as
+/// `.other`: it offers the same "Try again", and the distinction lives in the
+/// log line rather than in a state the UI would have to explain.
+nonisolated enum ModelInstallFailure: Equatable, Sendable {
+    case offline
+    case noSpace(requiredBytes: Int64)
+    case integrity
+    case other
+}
+
+/// What the stems UI needs from the model installer, and nothing more.
+///
+/// There is deliberately no way to remove a model from here: turning Stems
+/// off keeps the model, so turning it on again needs no second download.
+@MainActor
+protocol ModelInstalling: AnyObject {
+    /// The current state.
+    var state: ModelInstallState { get }
+
+    /// The current state followed by every change, without repeats.
+    /// Download progress arrives at most four times a second.
+    var statePublisher: AnyPublisher<ModelInstallState, Never> { get }
+
+    /// The model the consent row offers, or `nil` when the state is
+    /// `.unavailable`. Its `licence` is the text the row must show, and its
+    /// `archiveBytes` the size.
+    var offeredEntry: ModelEntry? { get }
+
+    /// The user pressed Download under `entry`'s terms.
+    ///
+    /// Records that acknowledgment (id, version, the terms hash shown, the
+    /// date) before anything else, then starts the download. Passing the
+    /// entry the row displayed, rather than re-reading the catalog, ties the
+    /// acknowledgment to the exact terms the user saw. Ignored unless the
+    /// state is `.notInstalled` or `.failed`, and unless `entry` is still
+    /// offered.
+    func startDownload(_ entry: ModelEntry)
+
+    /// Stops a download or preparation. The state returns to `.notInstalled`
+    /// at once, even if a compile in flight finishes later; its result is
+    /// discarded.
+    func cancel()
+}
+
+/// Where an install's archive comes from.
+nonisolated enum ModelInstallSource: Equatable, Sendable {
+    /// A catalog entry, downloaded. Holding a permit, not a bare entry, means
+    /// the installer cannot start a download the user has not consented to:
+    /// only the model store issues permits, and only for acknowledged terms.
+    case download(ModelDownloadPermit)
+
+    /// An archive already on this Mac, such as a locally converted model.
+    ///
+    /// It has no catalog entry: its id, version and contract come from the
+    /// model's own embedded metadata, read by the installer. No network is
+    /// involved and no acknowledgment is needed, because the person who
+    /// chose the file already holds it. It installs into the same
+    /// `<id>/<version>` layout as a downloaded model, and its receipt records
+    /// it as local, so it is never mistaken for the catalog's entry of the
+    /// same id and version.
+    case localArchive(URL)
+
+    /// How the receipt records this source.
+    var receiptSource: ModelReceipt.Source {
+        switch self {
+        case .download: .catalog
+        case .localArchive: .localArchive
+        }
+    }
+}

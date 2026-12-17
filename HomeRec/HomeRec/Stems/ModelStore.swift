@@ -1,0 +1,537 @@
+//
+//  ModelStore.swift
+//  HomeRec
+//
+//  Where installed separation models live on disk, what makes one usable, and
+//  the record of which model terms the user has acknowledged.
+//
+//  Layout, under an injected root (normally
+//  `~/Library/Application Support/Home Rec/Models/`):
+//
+//      <id>/<version>/model.mlpackage
+//      <id>/<version>/model.mlmodelc
+//      <id>/<version>/receipt.json     written last, inside staging
+//      .staging-<uuid>/                download, extraction and compile
+//      .trash-<uuid>/                  a replaced version, deleted after commit
+//      .acknowledgments.json           terms the user acknowledged, per id
+//
+//  Nothing is created on disk until an install begins (`makeStaging`, or the
+//  acknowledgment that immediately precedes a download). Constructing a store,
+//  listing installed models and launch maintenance on a missing root create
+//  nothing, so the feature leaves no trace while it is dark or unused.
+//
+//  The store holds no state in memory, so it is a `Sendable` value that any
+//  isolation domain can use. Its file work is synchronous and small (a
+//  directory listing, a few JSON files); callers on the main actor should
+//  still keep `commit` and `sweep` off it, as they move whole model folders.
+//
+
+import Foundation
+
+// MARK: - Receipt and installed model
+
+/// What an install wrote beside the model, read back to decide whether that
+/// model is usable.
+nonisolated struct ModelReceipt: Codable, Equatable, Sendable {
+    /// The receipt format this build writes and reads.
+    ///
+    /// Added fields do not change it: unknown keys are ignored when decoding,
+    /// so an older build still reads a newer receipt. It changes only when a
+    /// field changes meaning, and a receipt with any other value is treated
+    /// as unreadable (the model is not used) rather than misread.
+    static let currentSchema = 1
+
+    /// Where the installed archive came from.
+    nonisolated enum Source: String, Codable, Sendable {
+        case catalog
+        case localArchive
+
+        /// An unknown future source reads as local: usable if its contract is
+        /// supported, but never taken for a catalog entry.
+        init(from decoder: Decoder) throws {
+            let raw = try decoder.singleValueContainer().decode(String.self)
+            self = Source(rawValue: raw) ?? .localArchive
+        }
+    }
+
+    let schema: Int
+    let id: String
+    let version: String
+    let contract: String
+    /// The SHA-256 of the archive the model was installed from. For a catalog
+    /// download it equals the entry's pinned digest.
+    let archiveSHA256: String
+    let source: Source
+    /// The macOS build the model was compiled on.
+    let compiledOnOSBuild: String
+    /// The macOS build on which a load failure last triggered a recompile, so
+    /// a model is recompiled at most once per OS build.
+    var recompiledOnOSBuild: String?
+    let installedAt: Date
+
+    init(id: String, version: String, contract: String, archiveSHA256: String, source: Source,
+         compiledOnOSBuild: String, recompiledOnOSBuild: String? = nil, installedAt: Date,
+         schema: Int = ModelReceipt.currentSchema) {
+        self.schema = schema
+        self.id = id
+        self.version = version
+        self.contract = contract
+        self.archiveSHA256 = archiveSHA256
+        self.source = source
+        self.compiledOnOSBuild = compiledOnOSBuild
+        self.recompiledOnOSBuild = recompiledOnOSBuild
+        self.installedAt = installedAt
+    }
+}
+
+/// A model found valid in the store.
+nonisolated struct InstalledModel: Equatable, Sendable {
+    let receipt: ModelReceipt
+    /// `<root>/<id>/<version>`.
+    let directory: URL
+
+    var id: String { receipt.id }
+    var version: String { receipt.version }
+    var contract: String { receipt.contract }
+    var packageURL: URL { directory.appending(path: ModelStore.packageName, directoryHint: .isDirectory) }
+    var compiledURL: URL { directory.appending(path: ModelStore.compiledName, directoryHint: .isDirectory) }
+
+    /// `"<id>@<version>"`, the form logs and support reports use.
+    var reference: String { "\(id)@\(version)" }
+}
+
+// MARK: - Terms acknowledgment
+
+/// The user's acknowledgment of one model's terms, as they were shown.
+nonisolated struct ModelTermsAcknowledgment: Codable, Equatable, Sendable {
+    let modelID: String
+    /// The version on offer when the terms were acknowledged. Informational:
+    /// a new version under the same terms is not asked again.
+    let version: String
+    /// `ModelLicence.termsHash` of the terms shown.
+    let termsHash: String
+    let acknowledgedAt: Date
+}
+
+/// Why the store refused to issue a download permit.
+nonisolated enum ModelDownloadRefusal: Error, Equatable, Sendable {
+    /// The entry is not one the catalog offers (unknown, changed, or its
+    /// contract is not supported by this build).
+    case notOffered
+    /// The entry's id has been revoked.
+    case revoked
+    /// The user has not acknowledged these terms: never, or an earlier
+    /// wording with a different terms hash.
+    case termsNotAcknowledged
+}
+
+/// Proof that a catalog entry may be downloaded: it is offered, and the user
+/// acknowledged its current terms.
+///
+/// Only `ModelStore.downloadPermit(for:in:supported:)` can make one, and the
+/// downloader takes a permit rather than an entry, so "no download without
+/// consent to the current terms" holds by construction instead of by each
+/// caller remembering to check.
+nonisolated struct ModelDownloadPermit: Equatable, Sendable {
+    let entry: ModelEntry
+    let acknowledgment: ModelTermsAcknowledgment
+
+    fileprivate init(entry: ModelEntry, acknowledgment: ModelTermsAcknowledgment) {
+        self.entry = entry
+        self.acknowledgment = acknowledgment
+    }
+}
+
+/// Failures of the store's own operations.
+nonisolated enum ModelStoreError: Error, Equatable, Sendable {
+    /// An id or version that is not a safe single directory name.
+    case unsafeName(String)
+    /// `commit` was given something other than one of this store's staging
+    /// directories.
+    case notAStagingDirectory
+    /// `commit` was given a staging directory without a compiled model.
+    case missingCompiledModel
+}
+
+// MARK: - Store
+
+nonisolated struct ModelStore: Sendable {
+    static let packageName = "model.mlpackage"
+    static let compiledName = "model.mlmodelc"
+    static let receiptName = "receipt.json"
+    static let acknowledgmentsName = ".acknowledgments.json"
+    static let stagingPrefix = ".staging-"
+    static let trashPrefix = ".trash-"
+    static let partialSuffix = ".partial"
+
+    /// The models directory. Nothing is created here until an install begins.
+    let root: URL
+
+    private let moveItem: @Sendable (URL, URL) throws -> Void
+    private let now: @Sendable () -> Date
+
+    /// - Parameters:
+    ///   - root: the models directory; tests pass a temporary one.
+    ///   - moveItem: the rename used to commit, replaceable so a test can
+    ///     fail a commit at its last step.
+    ///   - now: the clock stamped on acknowledgments.
+    init(root: URL,
+         moveItem: @escaping @Sendable (URL, URL) throws -> Void = { try FileManager.default.moveItem(at: $0, to: $1) },
+         now: @escaping @Sendable () -> Date = { Date() }) {
+        self.root = root
+        self.moveItem = moveItem
+        self.now = now
+    }
+
+    /// `<applicationSupport>/Home Rec/Models`. Computes a path; creates nothing.
+    static func root(inApplicationSupport applicationSupport: URL) -> URL {
+        applicationSupport
+            .appending(path: "Home Rec", directoryHint: .isDirectory)
+            .appending(path: "Models", directoryHint: .isDirectory)
+    }
+
+    /// The user's models directory. Computes a path; creates nothing.
+    static var defaultRoot: URL { root(inApplicationSupport: .applicationSupportDirectory) }
+
+    /// Whether `name` can be used as one directory level: lowercase letters,
+    /// digits, `.`, `_` and `-`, starting with a letter or digit, at most 64
+    /// characters.
+    ///
+    /// Ids and versions become paths, and a locally installed model's come
+    /// from its own metadata, so anything that could climb out of the store
+    /// (`..`, `/`), hide from the sweep (a leading dot) or collide on a
+    /// case-insensitive volume is refused.
+    static func isSafePathComponent(_ name: String) -> Bool {
+        guard let first = name.utf8.first, name.utf8.count <= 64 else { return false }
+        let isLowerAlnum: (UInt8) -> Bool = { (97...122).contains($0) || (48...57).contains($0) }
+        guard isLowerAlnum(first) else { return false }
+        return name.utf8.allSatisfy { isLowerAlnum($0) || $0 == UInt8(ascii: ".") || $0 == UInt8(ascii: "_") || $0 == UInt8(ascii: "-") }
+    }
+
+    // MARK: Root
+
+    /// Creates the root if needed and excludes it from backups.
+    ///
+    /// Models are a re-downloadable cache of 100 MB or more; backing them up
+    /// would cost the user space and Time Machine time for nothing.
+    func prepareRoot() throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try applyBackupExclusion()
+    }
+
+    /// Launch-time upkeep: re-applies the backup exclusion and sweeps.
+    ///
+    /// The exclusion is re-applied every launch because a restore or a
+    /// migration to a new Mac can drop it. With no root, this does nothing
+    /// and creates nothing.
+    func performLaunchMaintenance(revoked: Set<String> = ModelCatalog.revokedModelIDs) throws {
+        guard rootExists else { return }
+        try applyBackupExclusion()
+        try sweep(revoked: revoked)
+    }
+
+    /// Deletes leftovers of interrupted work (staging, trash, partial
+    /// downloads) and every model whose id is revoked. Valid version
+    /// directories and the acknowledgments are never touched.
+    func sweep(revoked: Set<String>) throws {
+        guard rootExists else { return }
+        let fileManager = FileManager.default
+        for name in try fileManager.contentsOfDirectory(atPath: root.path) {
+            let isLeftover = name.hasPrefix(Self.stagingPrefix) || name.hasPrefix(Self.trashPrefix)
+                || name.hasSuffix(Self.partialSuffix)
+            if isLeftover || revoked.contains(name) {
+                try fileManager.removeItem(at: root.appending(path: name))
+            }
+        }
+    }
+
+    private var rootExists: Bool {
+        var isDirectory: ObjCBool = false
+        return FileManager.default.fileExists(atPath: root.path, isDirectory: &isDirectory) && isDirectory.boolValue
+    }
+
+    private func applyBackupExclusion() throws {
+        var url = root
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try url.setResourceValues(values)
+    }
+
+    // MARK: Installed models
+
+    /// Every usable installed model, the one to use first.
+    ///
+    /// A model is usable when its receipt reads, names the directory it sits
+    /// in, has a contract this build supports and an id that is not revoked,
+    /// and its compiled model exists. That includes an older version whose
+    /// contract is still supported, so an app update pinning a newer model
+    /// never forces a silent re-download.
+    ///
+    /// Order: the catalog's recommended model if installed exactly as pinned
+    /// (same id, version and archive digest), then other exact catalog
+    /// matches in catalog order, then everything else, newest install first.
+    func installedModels(in catalog: ModelCatalog, supported: Set<String> = ModelContract.supported) -> [InstalledModel] {
+        guard rootExists else { return [] }
+        let fileManager = FileManager.default
+        var found: [InstalledModel] = []
+        let ids = (try? fileManager.contentsOfDirectory(atPath: root.path)) ?? []
+        for id in ids where Self.isSafePathComponent(id) && !catalog.revokedModelIDs.contains(id) {
+            let idDirectory = root.appending(path: id, directoryHint: .isDirectory)
+            let versions = (try? fileManager.contentsOfDirectory(atPath: idDirectory.path)) ?? []
+            for version in versions where Self.isSafePathComponent(version) {
+                let directory = idDirectory.appending(path: version, directoryHint: .isDirectory)
+                if let model = validModel(at: directory, id: id, version: version, supported: supported) {
+                    found.append(model)
+                }
+            }
+        }
+        return found.sorted { lhs, rhs in
+            let l = catalogRank(lhs, in: catalog, supported: supported)
+            let r = catalogRank(rhs, in: catalog, supported: supported)
+            if l != r { return l < r }
+            if lhs.receipt.installedAt != rhs.receipt.installedAt {
+                return lhs.receipt.installedAt > rhs.receipt.installedAt
+            }
+            return lhs.reference < rhs.reference
+        }
+    }
+
+    /// The model separation should use, if any.
+    func activeModel(in catalog: ModelCatalog, supported: Set<String> = ModelContract.supported) -> InstalledModel? {
+        installedModels(in: catalog, supported: supported).first
+    }
+
+    /// Whether `model` is the catalog's entry installed exactly as pinned.
+    func isExactCatalogMatch(_ model: InstalledModel, in catalog: ModelCatalog,
+                             supported: Set<String> = ModelContract.supported) -> Bool {
+        guard model.receipt.source == .catalog,
+              let entry = catalog.entry(id: model.id, version: model.version, supported: supported) else { return false }
+        return entry.archiveSHA256 == model.receipt.archiveSHA256
+    }
+
+    private func catalogRank(_ model: InstalledModel, in catalog: ModelCatalog, supported: Set<String>) -> Int {
+        guard isExactCatalogMatch(model, in: catalog, supported: supported) else { return Int.max }
+        if catalog.recommended(supported: supported)?.id == model.id { return -1 }
+        return catalog.offerable(supported: supported).firstIndex { $0.id == model.id && $0.version == model.version } ?? Int.max - 1
+    }
+
+    private func validModel(at directory: URL, id: String, version: String, supported: Set<String>) -> InstalledModel? {
+        guard let receipt = Self.readReceipt(in: directory),
+              receipt.id == id, receipt.version == version,
+              supported.contains(receipt.contract) else { return nil }
+        let model = InstalledModel(receipt: receipt, directory: directory)
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: model.compiledURL.path, isDirectory: &isDirectory),
+              isDirectory.boolValue else { return nil }
+        return model
+    }
+
+    /// The receipt in `directory`, or `nil` if it is missing, unreadable or
+    /// of a schema this build does not know.
+    static func readReceipt(in directory: URL) -> ModelReceipt? {
+        guard let data = try? Data(contentsOf: directory.appending(path: receiptName)),
+              let receipt = try? makeDecoder().decode(ModelReceipt.self, from: data),
+              receipt.schema == ModelReceipt.currentSchema else { return nil }
+        return receipt
+    }
+
+    // MARK: Installing
+
+    /// A new, empty staging directory on the store's volume, so the final
+    /// rename into place is atomic. Creates the root on first use.
+    func makeStaging() throws -> URL {
+        try prepareRoot()
+        let staging = root.appending(path: Self.stagingPrefix + UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false)
+        return staging
+    }
+
+    /// Moves a complete staging directory into `<id>/<version>`.
+    ///
+    /// The receipt is written into staging last, and the directory then
+    /// appears under its final name in one rename, so a version directory
+    /// either does not exist or is complete: an interrupted commit leaves
+    /// only staging, which the next sweep deletes. An existing version is
+    /// first renamed aside to trash, and put back if the final rename fails.
+    @discardableResult
+    func commit(staging: URL, receipt: ModelReceipt) throws -> InstalledModel {
+        guard Self.isSafePathComponent(receipt.id) else { throw ModelStoreError.unsafeName(receipt.id) }
+        guard Self.isSafePathComponent(receipt.version) else { throw ModelStoreError.unsafeName(receipt.version) }
+        guard staging.deletingLastPathComponent().standardizedFileURL.path == root.standardizedFileURL.path,
+              staging.lastPathComponent.hasPrefix(Self.stagingPrefix) else { throw ModelStoreError.notAStagingDirectory }
+
+        let fileManager = FileManager.default
+        var isDirectory: ObjCBool = false
+        guard fileManager.fileExists(atPath: staging.appending(path: Self.compiledName).path, isDirectory: &isDirectory),
+              isDirectory.boolValue else { throw ModelStoreError.missingCompiledModel }
+
+        let encoder = Self.makeEncoder()
+        try encoder.encode(receipt).write(to: staging.appending(path: Self.receiptName), options: .atomic)
+
+        let idDirectory = root.appending(path: receipt.id, directoryHint: .isDirectory)
+        try fileManager.createDirectory(at: idDirectory, withIntermediateDirectories: true)
+        let target = idDirectory.appending(path: receipt.version, directoryHint: .isDirectory)
+
+        var trash: URL?
+        if fileManager.fileExists(atPath: target.path) {
+            let aside = root.appending(path: Self.trashPrefix + UUID().uuidString, directoryHint: .isDirectory)
+            try moveItem(target, aside)
+            trash = aside
+        }
+        do {
+            try moveItem(staging, target)
+        } catch {
+            if let trash { try? moveItem(trash, target) }
+            throw error
+        }
+        if let trash { try? fileManager.removeItem(at: trash) }
+        return InstalledModel(receipt: receipt, directory: target)
+    }
+
+    /// Garbage collection after a successful install: deletes every other
+    /// version of the same id.
+    ///
+    /// The caller must not run this while a separation job holds a model.
+    func removeOtherVersions(keeping model: InstalledModel) throws {
+        let idDirectory = model.directory.deletingLastPathComponent()
+        let fileManager = FileManager.default
+        for version in try fileManager.contentsOfDirectory(atPath: idDirectory.path) where version != model.version {
+            try fileManager.removeItem(at: idDirectory.appending(path: version))
+        }
+    }
+
+    /// Deletes one installed version, for a model that can no longer load.
+    func delete(_ model: InstalledModel) throws {
+        let fileManager = FileManager.default
+        try fileManager.removeItem(at: model.directory)
+        let idDirectory = model.directory.deletingLastPathComponent()
+        if (try? fileManager.contentsOfDirectory(atPath: idDirectory.path).isEmpty) == true {
+            try? fileManager.removeItem(at: idDirectory)
+        }
+    }
+
+    // MARK: Terms acknowledgment
+
+    /// The acknowledgment recorded for `modelID`, if any.
+    func acknowledgment(for modelID: String) -> ModelTermsAcknowledgment? {
+        loadAcknowledgments()[modelID]
+    }
+
+    /// Whether the consent row must ask about `entry`'s terms (again): never
+    /// acknowledged, or acknowledged under a different terms hash.
+    func mustAskForAcknowledgment(of entry: ModelEntry) -> Bool {
+        acknowledgment(for: entry.id)?.termsHash != entry.licence.termsHash
+    }
+
+    /// Records that the user acknowledged `entry`'s terms, now.
+    ///
+    /// Called when the user presses Download, so it is the first write of an
+    /// install and may create the root.
+    @discardableResult
+    func recordAcknowledgment(of entry: ModelEntry) throws -> ModelTermsAcknowledgment {
+        let acknowledgment = ModelTermsAcknowledgment(
+            modelID: entry.id, version: entry.version,
+            termsHash: entry.licence.termsHash, acknowledgedAt: now()
+        )
+        var all = loadAcknowledgments()
+        all[entry.id] = acknowledgment
+        try prepareRoot()
+        let file = AcknowledgmentFile(schema: AcknowledgmentFile.currentSchema, acknowledgments: all)
+        try Self.makeEncoder().encode(file).write(to: acknowledgmentsURL, options: .atomic)
+        return acknowledgment
+    }
+
+    /// The precondition for any download: `entry` is offered by `catalog`
+    /// exactly as given, and its current terms are acknowledged.
+    func downloadPermit(for entry: ModelEntry, in catalog: ModelCatalog,
+                        supported: Set<String> = ModelContract.supported) throws -> ModelDownloadPermit {
+        if catalog.revokedModelIDs.contains(entry.id) { throw ModelDownloadRefusal.revoked }
+        guard catalog.entry(id: entry.id, version: entry.version, supported: supported) == entry else {
+            throw ModelDownloadRefusal.notOffered
+        }
+        guard let acknowledgment = acknowledgment(for: entry.id),
+              acknowledgment.termsHash == entry.licence.termsHash else {
+            throw ModelDownloadRefusal.termsNotAcknowledged
+        }
+        return ModelDownloadPermit(entry: entry, acknowledgment: acknowledgment)
+    }
+
+    private var acknowledgmentsURL: URL { root.appending(path: Self.acknowledgmentsName) }
+
+    /// Every readable acknowledgment, keyed by model id.
+    ///
+    /// A missing, corrupt or future-schema file reads as empty: the cost is
+    /// asking the user once more, never a crash, and never treating terms as
+    /// acknowledged on a guess. A single unreadable record is dropped alone.
+    private func loadAcknowledgments() -> [String: ModelTermsAcknowledgment] {
+        guard let data = try? Data(contentsOf: acknowledgmentsURL),
+              let file = try? Self.makeDecoder().decode(AcknowledgmentFile.self, from: data),
+              file.schema == AcknowledgmentFile.currentSchema else { return [:] }
+        var result: [String: ModelTermsAcknowledgment] = [:]
+        for (id, record) in file.acknowledgments {
+            if let value = record.value, value.modelID == id { result[id] = value }
+        }
+        return result
+    }
+
+    // MARK: Coding
+
+    static func makeEncoder() -> JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.dateEncodingStrategy = .iso8601
+        return encoder
+    }
+
+    static func makeDecoder() -> JSONDecoder {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return decoder
+    }
+}
+
+// MARK: - Acknowledgments file
+
+/// `.acknowledgments.json`: `{"schema": 1, "acknowledgments": {"<id>": {...}}}`.
+///
+/// Same schema rule as the receipt: added fields keep the number, unknown
+/// keys are ignored, any other number reads as empty.
+private nonisolated struct AcknowledgmentFile: Codable {
+    static let currentSchema = 1
+
+    let schema: Int
+    let acknowledgments: [String: Lossy<ModelTermsAcknowledgment>]
+
+    init(schema: Int, acknowledgments: [String: ModelTermsAcknowledgment]) {
+        self.schema = schema
+        self.acknowledgments = acknowledgments.mapValues { Lossy(value: $0) }
+    }
+
+    /// Reads `schema` first, so a future format whose records no longer
+    /// decode is still recognised as future rather than as corrupt.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        schema = try container.decode(Int.self, forKey: .schema)
+        guard schema == Self.currentSchema else {
+            acknowledgments = [:]
+            return
+        }
+        acknowledgments = try container.decodeIfPresent([String: Lossy<ModelTermsAcknowledgment>].self,
+                                                        forKey: .acknowledgments) ?? [:]
+    }
+}
+
+/// A value that decodes to `nil` instead of failing its container.
+private nonisolated struct Lossy<Value: Codable>: Codable {
+    let value: Value?
+
+    init(value: Value?) { self.value = value }
+
+    init(from decoder: Decoder) throws {
+        value = try? Value(from: decoder)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        try value.encode(to: encoder)
+    }
+}
