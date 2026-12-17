@@ -88,27 +88,34 @@ Two traps sit in front of that conclusion, and both cost time before it was reac
 Still useful for BL-130's microphone prompt and for testing the first-run funnel.
 The prompt fires once per grant decision, so a reset is the only way to see it twice.
 
+Debug builds have their own bundle ID, `com.mdebritto.HomeRec.debug` (BL-188), so
+this resets the Debug build's grant only and leaves the installed app's alone:
+
 ```bash
-tccutil reset ScreenCapture com.mdebritto.HomeRec
+tccutil reset ScreenCapture com.mdebritto.HomeRec.debug
 ```
 
 **Quit every copy of the app first, and make sure only one is running afterwards.**
 
 ```bash
-osascript -e 'quit app id "com.mdebritto.HomeRec"'; sleep 1; pkill -x HomeRec
+osascript -e 'quit app id "com.mdebritto.HomeRec.debug"'; sleep 1; pkill -x HomeRec
 open ~/Library/Developer/Xcode/DerivedData/HomeRec-*/Build/Products/Debug/HomeRec.app
 ps aux | grep "[H]omeRec/Contents/MacOS"     # confirm WHICH binary is running
 ```
 
 Three things that will mislead you if you skip that:
 
-- **One bundle ID, two signatures, one broken grant.** The installed
-  `/Applications/Home Rec.app` is signed **Developer ID**; a DerivedData build is
-  signed **Apple Development**. TCC keys a grant on bundle ID **plus designated
-  requirement**, and those two DRs are mutually exclusive — so the toggle in System
-  Settings can be on for one identity while the other is refused. Symptom: the
-  toggle is on, the app insists permission is missing, and toggling or re-adding
-  with "+" changes nothing. Observed twice (2026-06-04, 2026-07-26).
+- **Debug and shipped builds must never share a bundle ID.** TCC keys a grant on
+  bundle ID **plus designated requirement**. The installed `/Applications/Home Rec.app`
+  is signed **Developer ID** and a DerivedData build is signed **Apple Development**,
+  and those two requirements are mutually exclusive. While both used
+  `com.mdebritto.HomeRec`, a Debug build could re-register the Screen Recording
+  entry under its own signature, after which every shipped copy was refused while
+  the toggle in System Settings stayed on (observed 2026-06-04, 2026-07-26 and
+  2026-11-16). The Debug configuration now builds as `com.mdebritto.HomeRec.debug`
+  (BL-188), with its own grants, its own Settings row and its own defaults domain.
+  Release builds and `scripts/build-dmg.sh` are unchanged. **Do not point a Debug
+  build back at the shipped ID**, on the command line or in Xcode.
 - **`open` on an already-running bundle ID activates the running instance** rather
   than launching the binary you pointed at. Home Rec is a menu-bar app, so it is
   probably still running even with no window. This is how you end up testing the

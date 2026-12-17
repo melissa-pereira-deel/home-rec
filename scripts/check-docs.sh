@@ -102,6 +102,25 @@ else
   bad "Expected six identical numeric CURRENT_PROJECT_VERSION settings"
 fi
 
+# The shipped app and a Debug build must never share a bundle ID (BL-188). macOS
+# keys a privacy grant on the bundle ID plus the signature, so a Debug build with
+# the shipped ID can replace the shipped app's Screen Recording entry. The reverse
+# mistake is worse: a Release build carrying the Debug ID would ship as a different
+# app, and no installed copy would recognise it as its update. In the project file
+# a configuration's name comes at the END of its block, which is how this was once
+# edited the wrong way round.
+app_bundle_ids=$(awk '
+  /isa = XCBuildConfiguration;/ { id = ""; app = 0 }
+  /CODE_SIGN_ENTITLEMENTS = HomeRec.entitlements;/ { app = 1 }
+  $1 == "PRODUCT_BUNDLE_IDENTIFIER" { id = $3; sub(/;$/, "", id) }
+  $1 == "name" && app { n = $3; sub(/;$/, "", n); print n "=" id; app = 0 }
+' HomeRec/HomeRec.xcodeproj/project.pbxproj | sort | tr '\n' ' ')
+if [ "$app_bundle_ids" = "Debug=com.mdebritto.HomeRec.debug Release=com.mdebritto.HomeRec " ]; then
+  ok "Debug builds as com.mdebritto.HomeRec.debug; Release keeps the shipped bundle ID (BL-188)"
+else
+  bad "App bundle IDs must be Debug=com.mdebritto.HomeRec.debug and Release=com.mdebritto.HomeRec; found: ${app_bundle_ids:-none}"
+fi
+
 # The audio hot path must stay off the main actor. This is the class of bug that
 # was reintroduced into the very file written to fix it.
 unannotated=0
