@@ -36,13 +36,29 @@ enum StemsComposition {
     ///     stems storage will live under (`Home Rec/Models`, `Home Rec/Stems`).
     ///     Nothing is created or read there while disabled.
     ///   - fileManager: the file manager later components use for that storage.
-    /// - Returns: `nil` when disabled, with no side effects.
+    /// - Returns: `nil` when disabled, with no side effects: the file manager
+    ///   is not called at all, not even to read.
     static func make(
         isEnabled: Bool,
         applicationSupportDirectory: URL,
         fileManager: FileManager
     ) -> StemsComponents? {
         guard isEnabled else { return nil }
-        return StemsComponents()
+        return build(applicationSupportDirectory: applicationSupportDirectory, fileManager: fileManager)
+    }
+
+    /// The enabled path. Every component's construction, folder creation and
+    /// disk read goes here, after the guard in `make`, never before it.
+    private static func build(applicationSupportDirectory: URL, fileManager: FileManager) -> StemsComponents {
+        StemsComponents()
+    }
+
+    /// Application Support for this process, resolved without creating it.
+    ///
+    /// `urls(for:in:)` only computes the path, unlike `url(for:in:appropriateFor:create:)`,
+    /// so the launch call site can pass it to `make` and stay inert when disabled.
+    static func defaultApplicationSupportDirectory(fileManager: FileManager = .default) -> URL {
+        fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support", isDirectory: true)
     }
 }

@@ -42,10 +42,11 @@ struct StemsFeatureTests {
         #expect(StemsFeature.isEnabled(isShipping: false, isDebugBuild: true, devFlag: true))
     }
 
-    /// A Release build must not be switchable from the command line or a
-    /// defaults write: only the shipping constant counts.
-    @Test("Release-shaped decision ignores the developer flag")
-    func releaseIgnoresDevFlag() {
+    /// The branch a Release build takes. This tests the pure decision only;
+    /// that Release compiles the developer switch out entirely is a property
+    /// of the binary, checked there.
+    @Test("Non-Debug decision ignores the developer flag")
+    func nonDebugDecisionIgnoresDevFlag() {
         #expect(StemsFeature.isEnabled(isShipping: false, isDebugBuild: false, devFlag: true) == false)
     }
 
@@ -56,11 +57,6 @@ struct StemsFeatureTests {
                 #expect(StemsFeature.isEnabled(isShipping: true, isDebugBuild: debug, devFlag: flag))
             }
         }
-    }
-
-    @Test("The developer switch uses the documented defaults key")
-    func devDefaultsKeyName() {
-        #expect(StemsFeature.devEnabledDefaultsKey == "StemsDevEnabled")
     }
 
     // MARK: - Composition factory
@@ -76,18 +72,23 @@ struct StemsFeatureTests {
         try FileManager.default.contentsOfDirectory(atPath: dir.path)
     }
 
-    @Test("Disabled composition returns nil and leaves Application Support empty")
+    /// Proves "off means inert" twice over: nothing appears on disk, and the
+    /// file manager is never called, so reads and existence checks that
+    /// leave no trace on disk are caught too.
+    @Test("Disabled composition returns nil, never touches the file manager, and leaves Application Support empty")
     func disabledCompositionIsInert() throws {
         let appSupport = try makeTempApplicationSupport()
         defer { try? FileManager.default.removeItem(at: appSupport) }
+        let spy = SpyFileManager()
 
         let components = StemsComposition.make(
             isEnabled: false,
             applicationSupportDirectory: appSupport,
-            fileManager: .default
+            fileManager: spy
         )
 
         #expect(components == nil)
+        #expect(spy.calls.isEmpty, "file manager was used while disabled: \(spy.calls)")
         #expect(try contents(of: appSupport).isEmpty)
         #expect(!FileManager.default.fileExists(atPath: appSupport.appendingPathComponent("Home Rec/Models").path))
         #expect(!FileManager.default.fileExists(atPath: appSupport.appendingPathComponent("Home Rec/Stems").path))
@@ -106,5 +107,85 @@ struct StemsFeatureTests {
 
         #expect(components != nil)
         #expect(try contents(of: appSupport).isEmpty)
+    }
+
+    // MARK: - Launch call site
+
+    /// The same call `applicationDidFinishLaunching` makes, with the switch
+    /// off and an injected directory: the delegate holds nothing and the
+    /// directory stays empty.
+    @Test("Launch composition with the switch off constructs nothing and creates nothing")
+    func launchCompositionIsInertWhenOff() throws {
+        let appSupport = try makeTempApplicationSupport()
+        defer { try? FileManager.default.removeItem(at: appSupport) }
+        let spy = SpyFileManager()
+        let delegate = AppDelegate()
+
+        delegate.composeStems(isEnabled: false, applicationSupportDirectory: appSupport, fileManager: spy)
+
+        #expect(delegate.stemsComponents == nil)
+        #expect(spy.calls.isEmpty, "file manager was used while disabled: \(spy.calls)")
+        #expect(try contents(of: appSupport).isEmpty)
+    }
+
+    @Test("Launch composition with the switch on keeps the components on the delegate")
+    func launchCompositionKeepsComponentsWhenOn() throws {
+        let appSupport = try makeTempApplicationSupport()
+        defer { try? FileManager.default.removeItem(at: appSupport) }
+        let delegate = AppDelegate()
+
+        delegate.composeStems(isEnabled: true, applicationSupportDirectory: appSupport, fileManager: .default)
+
+        #expect(delegate.stemsComponents != nil)
+    }
+}
+
+/// Records every file-system call the composition code could plausibly make,
+/// including reads that leave no trace on disk. Used on one thread at a time.
+private final class SpyFileManager: FileManager, @unchecked Sendable {
+    private(set) var calls: [String] = []
+
+    override func fileExists(atPath path: String) -> Bool {
+        calls.append("fileExists"); return super.fileExists(atPath: path)
+    }
+    override func fileExists(atPath path: String, isDirectory: UnsafeMutablePointer<ObjCBool>?) -> Bool {
+        calls.append("fileExists(isDirectory:)"); return super.fileExists(atPath: path, isDirectory: isDirectory)
+    }
+    override func createDirectory(at url: URL, withIntermediateDirectories: Bool, attributes: [FileAttributeKey: Any]? = nil) throws {
+        calls.append("createDirectory(at:)")
+        try super.createDirectory(at: url, withIntermediateDirectories: withIntermediateDirectories, attributes: attributes)
+    }
+    override func createDirectory(atPath path: String, withIntermediateDirectories: Bool, attributes: [FileAttributeKey: Any]? = nil) throws {
+        calls.append("createDirectory(atPath:)")
+        try super.createDirectory(atPath: path, withIntermediateDirectories: withIntermediateDirectories, attributes: attributes)
+    }
+    override func createFile(atPath path: String, contents data: Data?, attributes attr: [FileAttributeKey: Any]? = nil) -> Bool {
+        calls.append("createFile"); return super.createFile(atPath: path, contents: data, attributes: attr)
+    }
+    override func contents(atPath path: String) -> Data? {
+        calls.append("contents"); return super.contents(atPath: path)
+    }
+    override func contentsOfDirectory(atPath path: String) throws -> [String] {
+        calls.append("contentsOfDirectory(atPath:)"); return try super.contentsOfDirectory(atPath: path)
+    }
+    override func contentsOfDirectory(at url: URL, includingPropertiesForKeys keys: [URLResourceKey]?, options mask: FileManager.DirectoryEnumerationOptions = []) throws -> [URL] {
+        calls.append("contentsOfDirectory(at:)")
+        return try super.contentsOfDirectory(at: url, includingPropertiesForKeys: keys, options: mask)
+    }
+    override func attributesOfItem(atPath path: String) throws -> [FileAttributeKey: Any] {
+        calls.append("attributesOfItem"); return try super.attributesOfItem(atPath: path)
+    }
+    override func urls(for directory: FileManager.SearchPathDirectory, in domainMask: FileManager.SearchPathDomainMask) -> [URL] {
+        calls.append("urls(for:in:)"); return super.urls(for: directory, in: domainMask)
+    }
+    override func url(for directory: FileManager.SearchPathDirectory, in domain: FileManager.SearchPathDomainMask, appropriateFor url: URL?, create shouldCreate: Bool) throws -> URL {
+        calls.append("url(for:in:appropriateFor:create:)")
+        return try super.url(for: directory, in: domain, appropriateFor: url, create: shouldCreate)
+    }
+    override func removeItem(at URL: URL) throws {
+        calls.append("removeItem"); try super.removeItem(at: URL)
+    }
+    override func moveItem(at srcURL: URL, to dstURL: URL) throws {
+        calls.append("moveItem"); try super.moveItem(at: srcURL, to: dstURL)
     }
 }

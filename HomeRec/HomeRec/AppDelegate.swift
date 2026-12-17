@@ -16,7 +16,30 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     /// (BL-174). Wired alongside `menuBarController`.
     var terminationCoordinator: TerminationCoordinator?
 
+    /// Every long-lived stems object, or `nil` while the feature is off.
+    ///
+    /// Created by the one call in `composeStems`, and nowhere else, so the
+    /// feature's "off means nothing exists" guarantee has a single place to hold.
+    private(set) var stemsComponents: StemsComponents?
+
+    /// The launch-time stems composition, separated from
+    /// `applicationDidFinishLaunching` so a test can run the same call with an
+    /// injected directory instead of launching a second app.
+    func composeStems(
+        isEnabled: Bool = StemsFeature.isEnabledForThisProcess,
+        applicationSupportDirectory: URL = StemsComposition.defaultApplicationSupportDirectory(),
+        fileManager: FileManager = .default
+    ) {
+        stemsComponents = StemsComposition.make(
+            isEnabled: isEnabled,
+            applicationSupportDirectory: applicationSupportDirectory,
+            fileManager: fileManager
+        )
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        composeStems()
+
         // The design system is dark-only by intent — it has no light palette and
         // is not getting one — so the app stops following the system setting.
         //
