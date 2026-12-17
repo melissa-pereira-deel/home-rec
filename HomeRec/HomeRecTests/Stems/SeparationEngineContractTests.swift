@@ -105,7 +105,7 @@ struct SeparationEngineContractTests {
             (.inferenceFailed(segment: 3), .retryable),
             (.nonFiniteOutput(segment: 3), .retryable),
             (.resamplingFailed, .skip),
-            (.busy, .retryable),
+            (.busy, .fatal),
         ]
         for (error, disposition) in expected {
             #expect(error.disposition == disposition, "\(error)")

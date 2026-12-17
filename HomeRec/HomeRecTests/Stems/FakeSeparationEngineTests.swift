@@ -5,11 +5,14 @@
 //  The fake is what the queue and writer tests stand on, so its promises are
 //  tested as if it were production code: exact-length contiguous blocks that
 //  sum back to the mix, back-pressure (an unconsumed run does no work),
-//  prompt cancellation, and each scripted failure surfacing as itself.
+//  prompt cancellation, the busy rule an actor engine can implement, cleanup
+//  completed before a consumer sees the end, and each scripted failure
+//  surfacing as itself.
 //
 
 import Testing
 import Foundation
+import os
 @testable import HomeRec
 
 @MainActor
@@ -25,18 +28,21 @@ struct FakeSeparationEngineTests {
         )
     }
 
-    private func collect(_ run: SeparationRun) async throws -> (blocks: [StemBlock], progress: [Double]) {
+    private func collect(_ run: SeparationRun) async throws -> (blocks: [StemBlock], progress: [SeparationEvent]) {
         var blocks: [StemBlock] = []
-        var progress: [Double] = []
+        var progress: [SeparationEvent] = []
         for try await event in run {
-            switch event {
-            case .block(let block): blocks.append(block)
-            case .progress(let phase, let fraction):
-                #expect(phase == .separating)
-                progress.append(fraction)
-            }
+            if case .block(let block) = event { blocks.append(block) } else { progress.append(event) }
         }
         return (blocks, progress)
+    }
+
+    /// Skips progress events, so tests can count units of work.
+    private func nextBlock(_ iterator: inout SeparationRun.Iterator) async throws -> StemBlock? {
+        while let event = try await iterator.next() {
+            if case .block(let block) = event { return block }
+        }
+        return nil
     }
 
     // MARK: Output
@@ -88,13 +94,14 @@ struct FakeSeparationEngineTests {
         #expect(block.samples[.other]?[0][10] == 0.1 * mix[0][10])
     }
 
-    @Test func progressRisesToOneOnlyAfterTheLastBlock() async throws {
+    @Test func progressStartsWithAnalysisAndRisesToOneOnlyAfterTheLastBlock() async throws {
         var script = FakeSeparationEngine.Script()
         script.blockFrames = 300
         let engine = FakeSeparationEngine(script: script)
         var events: [SeparationEvent] = []
         for try await event in engine.separate(request(frames: 1000)) { events.append(event) }
 
+        #expect(events.first == .progress(.analysing, fraction: 0))
         let fractions = events.compactMap { event -> Double? in
             if case .progress(_, let fraction) = event { return fraction } else { return nil }
         }
@@ -103,6 +110,17 @@ struct FakeSeparationEngineTests {
         #expect(fractions.last == 1.0)
         if case .block = events.last { Issue.record("the last event should be progress 1.0, after the last block") }
         #expect(fractions.dropLast().allSatisfy { $0 < 1 })
+    }
+
+    @Test func analysingProgressCanBeTurnedOff() async throws {
+        var script = FakeSeparationEngine.Script()
+        script.emitsAnalysingProgress = false
+        let engine = FakeSeparationEngine(script: script)
+        var iterator = engine.separate(request(frames: 10)).makeAsyncIterator()
+        guard case .block = try await iterator.next() else {
+            Issue.record("expected the first event to be a block")
+            return
+        }
     }
 
     @Test func injectedMixSourceIsUsed() async throws {
@@ -124,36 +142,35 @@ struct FakeSeparationEngineTests {
         var iterator = run.makeAsyncIterator()
         await settle()
         #expect(engine.blocksProduced == 0)
+        #expect(engine.activeRuns == 0)
 
-        _ = try await iterator.next()
+        _ = try await nextBlock(&iterator)
         #expect(engine.blocksProduced == 1)
     }
 
     @Test func aConsumerThatStopsPullingStopsProduction() async throws {
         var script = FakeSeparationEngine.Script()
         script.blockFrames = 100
-        script.emitsProgress = false
         let engine = FakeSeparationEngine(script: script)
         let run = engine.separate(request(frames: 10_000))
         var iterator = run.makeAsyncIterator()
-        _ = try await iterator.next()
-        _ = try await iterator.next()
+        _ = try await nextBlock(&iterator)
+        _ = try await nextBlock(&iterator)
 
         await settle()
         #expect(engine.blocksProduced == 2)
+        #expect(engine.unitsStarted == 2)
         withExtendedLifetime(iterator) {}
     }
 
     // MARK: Cancellation
 
     @Test func cancellingAfterTheFirstBlockEndsTheRunBeforeTheNext() async throws {
-        var script = FakeSeparationEngine.Script()
-        script.emitsProgress = false
-        let engine = FakeSeparationEngine(script: script)
+        let engine = FakeSeparationEngine()
         let run = engine.separate(request(frames: 48_000))
         let consumer = Task {
             var iterator = run.makeAsyncIterator()
-            _ = try await iterator.next()
+            _ = try await nextBlock(&iterator)
             withUnsafeCurrentTask { $0?.cancel() }
             _ = try await iterator.next()
         }
@@ -163,10 +180,10 @@ struct FakeSeparationEngineTests {
         #expect(engine.activeRuns == 0)
     }
 
-    @Test func aRunParkedAtTheGateWaitsThenContinuesWhenReleased() async throws {
+    @Test(.timeLimit(.minutes(1)))
+    func aRunParkedAtTheGateWaitsThenContinuesWhenReleased() async throws {
         var script = FakeSeparationEngine.Script()
         script.blockFrames = 100
-        script.emitsProgress = false
         let engine = FakeSeparationEngine(script: script)
         engine.park(beforeBlock: 3)
         let run = engine.separate(request(frames: 600))
@@ -174,6 +191,7 @@ struct FakeSeparationEngineTests {
 
         await waitUntil("the run to park before block 3") { engine.isParked }
         #expect(engine.blocksProduced == 3)
+        #expect(engine.unitsStarted == 3)
 
         engine.release()
         #expect(try await consumer.value == 6)
@@ -181,10 +199,10 @@ struct FakeSeparationEngineTests {
         #expect(!engine.isParked)
     }
 
-    @Test func cancellingAParkedRunEndsItWithoutProducingMore() async throws {
+    @Test(.timeLimit(.minutes(1)))
+    func cancellingAParkedRunEndsItWithoutStartingTheUnit() async throws {
         var script = FakeSeparationEngine.Script()
         script.blockFrames = 100
-        script.emitsProgress = false
         let engine = FakeSeparationEngine(script: script)
         engine.park(beforeBlock: 2)
         let run = engine.separate(request(frames: 600))
@@ -194,33 +212,76 @@ struct FakeSeparationEngineTests {
         consumer.cancel()
 
         await #expect(throws: CancellationError.self) { try await consumer.value }
+        #expect(engine.unitsStarted == 2)
         #expect(engine.blocksProduced == 2)
         #expect(!engine.isParked)
         #expect(engine.ended == [.cancelled])
     }
 
-    @Test func aSecondPullerOfTheSameRunIsRefusedWithoutDisturbingTheFirst() async throws {
+    /// Models a Core ML prediction: once started it runs to the end, and the
+    /// cancellation is noticed only afterwards.
+    @Test(.timeLimit(.minutes(1)))
+    func anUninterruptibleUnitFinishesBeforeCancellationIsNoticed() async throws {
         var script = FakeSeparationEngine.Script()
-        script.emitsProgress = false
+        script.blockFrames = 100
         let engine = FakeSeparationEngine(script: script)
-        engine.park(beforeBlock: 0)
-        let run = engine.separate(request(frames: 10))
-        let first = Task {
-            var iterator = run.makeAsyncIterator()
-            return try await iterator.next()
+        engine.park(beforeBlock: 1, ignoresCancellation: true)
+        let run = engine.separate(request(frames: 600))
+        let consumerEnded = OSAllocatedUnfairLock(initialState: false)
+        let consumer = Task {
+            defer { consumerEnded.withLock { $0 = true } }
+            return try await collect(run)
         }
-        await waitUntil("the first pull to park") { engine.isParked }
 
-        var second = run.makeAsyncIterator()
-        await #expect(throws: SeparationError.busy) { try await second.next() }
+        await waitUntil("the run to park inside unit 1") { engine.isParked }
+        #expect(engine.unitsStarted == 2)
+        consumer.cancel()
+        await settle()
+        #expect(engine.isParked)
+        #expect(!consumerEnded.withLock { $0 })
 
         engine.release()
-        let event = try await first.value
-        guard case .block(let block) = event else {
-            Issue.record("expected the parked pull to deliver its block, got \(String(describing: event))")
-            return
+        await #expect(throws: CancellationError.self) { try await consumer.value }
+        // The unit completed, its block was discarded, and nothing more started.
+        #expect(engine.blocksProduced == 2)
+        #expect(engine.unitsStarted == 2)
+        #expect(engine.ended == [.cancelled])
+    }
+
+    // MARK: Cleanup
+
+    @Test(.timeLimit(.minutes(1)))
+    func theConsumerSeesTheEndOnlyAfterTheEngineHasCleanedUp() async throws {
+        var script = FakeSeparationEngine.Script()
+        script.blockFrames = 100
+        let engine = FakeSeparationEngine(script: script)
+        engine.holdCleanup()
+        let run = engine.separate(request(frames: 300))
+        let consumerEnded = OSAllocatedUnfairLock(initialState: false)
+        let consumer = Task {
+            defer { consumerEnded.withLock { $0 = true } }
+            return try await collect(run).blocks.count
         }
-        #expect(block.frameCount == 10)
+
+        await waitUntil("the run's cleanup to start") { engine.isCleaningUp }
+        await settle()
+        #expect(!consumerEnded.withLock { $0 })
+        #expect(engine.activeRuns == 1)
+
+        engine.releaseCleanup()
+        #expect(try await consumer.value == 3)
+        #expect(engine.activeRuns == 0)
+        #expect(engine.ended == [.finished])
+    }
+
+    /// The writer's second pass starts as soon as the first returns nil. That
+    /// must never hit `.busy`, because the end is seen only after cleanup.
+    @Test func backToBackRunsAreNeverBusy() async throws {
+        let engine = FakeSeparationEngine()
+        for _ in 0..<5 {
+            #expect(try await collect(engine.separate(request(frames: 5000))).blocks.count == 2)
+        }
+        #expect(engine.ended == Array(repeating: .finished, count: 5))
     }
 
     // MARK: Scripted failures
@@ -238,16 +299,16 @@ struct FakeSeparationEngineTests {
         #expect(engine.ended == [.failed(.nonFiniteOutput(segment: 2))])
     }
 
-    @Test func silentInputFailsBeforeAnyBlock() async throws {
+    @Test func silentInputFailsAfterAnalysisAndBeforeAnyBlock() async throws {
         var script = FakeSeparationEngine.Script()
         script.silentInput = true
         let engine = FakeSeparationEngine(script: script)
+        var iterator = engine.separate(request(frames: 1000)).makeAsyncIterator()
 
-        await #expect(throws: SeparationError.silentInput) {
-            _ = try await collect(engine.separate(request(frames: 1000)))
-        }
+        #expect(try await iterator.next() == .progress(.analysing, fraction: 0))
+        await #expect(throws: SeparationError.silentInput) { try await iterator.next() }
         #expect(engine.blocksProduced == 0)
-        #expect(SeparationError.silentInput.disposition == .skip)
+        #expect(engine.unitsStarted == 0)
     }
 
     @Test func aBeforeBlockHookCanFailTheRun() async throws {
@@ -265,24 +326,53 @@ struct FakeSeparationEngineTests {
 
     // MARK: One run at a time
 
-    @Test func aSecondConcurrentRunIsBusyAndTheFirstIsUndisturbed() async throws {
+    @Test func separateNeverMarksTheEngineBusy() {
+        let engine = FakeSeparationEngine()
+        let runs = (0..<3).map { _ in engine.separate(request(frames: 100)) }
+        #expect(engine.runsStarted == 3)
+        #expect(engine.activeRuns == 0)
+        withExtendedLifetime(runs) {}
+    }
+
+    @Test func aRunFirstPulledWhileAnotherIsActiveIsBusyAndTheFirstIsUndisturbed() async throws {
         var script = FakeSeparationEngine.Script()
         script.blockFrames = 100
         let engine = FakeSeparationEngine(script: script)
         let first = engine.separate(request(frames: 300))
         let second = engine.separate(request(frames: 300))
 
+        var firstIterator = first.makeAsyncIterator()
+        _ = try await firstIterator.next()
+        #expect(engine.activeRuns == 1)
+
         await #expect(throws: SeparationError.busy) { _ = try await collect(second) }
-        #expect(try await collect(first).blocks.count == 3)
-        #expect(engine.runsStarted == 2)
-        #expect(engine.maxConcurrentActiveRuns == 1)
+        var blocks = 0
+        while try await nextBlock(&firstIterator) != nil { blocks += 1 }
+        #expect(blocks == 3)
         #expect(engine.ended == [.failed(.busy), .finished])
+        #expect(engine.activeRuns == 0)
+    }
+
+    @Test func overlappingRunsAreVisibleWhenNotRejected() async throws {
+        var script = FakeSeparationEngine.Script()
+        script.rejectsConcurrentRuns = false
+        let engine = FakeSeparationEngine(script: script)
+        var first = engine.separate(request(frames: 100)).makeAsyncIterator()
+        var second = engine.separate(request(frames: 100)).makeAsyncIterator()
+        _ = try await first.next()
+        _ = try await second.next()
+        #expect(engine.maxConcurrentActiveRuns == 2)
+        withExtendedLifetime((first, second)) {}
     }
 
     @Test func aRunDroppedUnconsumedFreesTheEngine() async throws {
         let engine = FakeSeparationEngine()
-        do { _ = engine.separate(request(frames: 100)) }
-        #expect(engine.ended == [.abandoned])
+        do {
+            var iterator = engine.separate(request(frames: 10_000)).makeAsyncIterator()
+            _ = try await nextBlock(&iterator)
+            withExtendedLifetime(iterator) { #expect(engine.activeRuns == 1) }
+        }
+        await waitUntil("the abandoned run's cleanup") { engine.ended == [.abandoned] }
         #expect(engine.activeRuns == 0)
 
         let (blocks, _) = try await collect(engine.separate(request(frames: 100)))
