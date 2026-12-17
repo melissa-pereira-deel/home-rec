@@ -207,22 +207,24 @@ nonisolated struct PowerSourceSignal: ConditionChangeSignal {
 }
 
 nonisolated final class NotifyTokenSubscription: ConditionChangeSubscription {
-    private let token: OSAllocatedUnfairLock<Int32>
+    private let token: Int32
+    private let cancelled = OSAllocatedUnfairLock(initialState: false)
 
     init(token: Int32) {
-        self.token = OSAllocatedUnfairLock(initialState: token)
+        self.token = token
     }
 
-    /// Whether the notify(3) registration is still live. For teardown tests.
+    /// Whether libnotify still holds the registration. Asks libnotify rather
+    /// than our own flag, so a test sees a `cancel()` that forgot to cancel.
     var isActive: Bool {
-        token.withLock { $0 != NOTIFY_TOKEN_INVALID && notify_is_valid_token($0) }
+        token != NOTIFY_TOKEN_INVALID && notify_is_valid_token(token)
     }
 
     func cancel() {
-        token.withLock { token in
-            guard token != NOTIFY_TOKEN_INVALID else { return }
+        cancelled.withLock { cancelled in
+            guard !cancelled, token != NOTIFY_TOKEN_INVALID else { return }
             notify_cancel(token)
-            token = NOTIFY_TOKEN_INVALID
+            cancelled = true
         }
     }
 }
