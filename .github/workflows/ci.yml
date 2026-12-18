@@ -80,6 +80,14 @@ jobs:
         # BLOCKING gate: full unit-test suite WITHOUT Thread Sanitizer. Covers all
         # correctness, including the AVAssetWriter-based encoder tests. No
         # TCC/Screen-Recording UI tests (can't run headless).
+        #
+        # The width caps how many Swift Testing tests run at once. Without it
+        # all ~950 start together, and on a runner with a handful of cores the
+        # CPU-bound audio tests then hold every concurrency thread for tens of
+        # seconds, so unrelated tests time out waiting for a turn. It changes
+        # how many run at a time, never which.
+        env:
+          TEST_RUNNER_SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: 4
         run: |
           set -o pipefail
           xcodebuild test \
@@ -124,6 +132,8 @@ jobs:
         env:
           # xcodebuild hands TEST_RUNNER_<NAME> to the test host as <NAME>.
           TEST_RUNNER_TSAN_OPTIONS: halt_on_error=0
+          # As in the functional step, where the reason is.
+          TEST_RUNNER_SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH: 4
         run: |
           set -o pipefail
           xcodebuild test \
