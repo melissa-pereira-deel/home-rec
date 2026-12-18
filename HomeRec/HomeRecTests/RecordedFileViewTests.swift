@@ -65,30 +65,67 @@ struct RecordedFileViewTests {
         #expect(RecordedFileView.pasteboardItem(for: drag) == nil)
     }
 
-    @Test("Only a click inside the Finder button reveals the file")
-    func clickOrDrag() throws {
-        let view = RecordedFileDragView(frame: NSRect(x: 0, y: 0, width: 120, height: 32))
-        var reveals = 0
-        view.reveal = { reveals += 1 }
-        func mouse(_ type: NSEvent.EventType, x: CGFloat) throws -> NSEvent {
+    @Test("Standard names and the 36-character boundary fit both surfaces", arguments: [false, true])
+    func nameLimits(compact: Bool) {
+        let label = RecordingFilename(compact: compact)
+        #expect(label.maxWidth == (compact ? 236 : 260))
+        let standard = "recording_2026-12-18_15-09-54.wav"
+        #expect(label.displayName(standard) == standard)
+        let exact = String(repeating: "i", count: 32) + ".wav"
+        #expect(label.displayName(exact) == exact)
+        let truncated = label.displayName("i" + exact)
+        #expect(truncated.count == 36)
+        #expect(truncated.contains("…"))
+        #expect(truncated.hasSuffix(".wav"))
+    }
+
+    @Test("Keep the time, extension and collision suffix visible", arguments: [false, true])
+    func filenameSuffix(compact: Bool) {
+        let label = RecordingFilename(compact: compact)
+        let name = "Studio rehearsal mix_2026-12-18_15-09-54.wav"
+        #expect(label.displayName(name) == "Studio rehearsal mix…15-09-54.wav")
+        for ext in ["wav", "flac", "m4a"] {
+            let tail = "15-09-54 (2)." + ext
+            let display = label.displayName("recording_2026-12-18_" + tail)
+            #expect(display.hasSuffix("…" + tail))
+            #expect(display.count <= 36)
+        }
+    }
+
+    @Test("Fit wide names early and keep graphemes intact", arguments: [false, true])
+    func wideCharacters(compact: Bool) {
+        let label = RecordingFilename(compact: compact)
+        for unit in ["W", "🎙️", "👩🏽‍🎤"] {
+            let original = String(repeating: unit, count: 31) + ".wav"
+            let display = label.displayName(original)
+            #expect(display.contains("…"))
+            #expect(display.hasSuffix(".wav"))
+            #expect(display.allSatisfy { String($0) == unit || "….wav".contains($0) })
+            let width = (display as NSString).size(withAttributes: [.font: label.font]).width
+            #expect(width <= label.maxWidth)
+        }
+    }
+
+    @Test("A click or a short mouse movement on the filename never completes a copy")
+    func filenameClick() throws {
+        let view = RecordedFileDragView(frame: NSRect(x: 0, y: 0, width: 120, height: 44))
+        var outcomes: [Bool] = []
+        view.didEndDrag = { outcomes.append($0) }
+        func mouse(_ type: NSEvent.EventType, _ x: CGFloat) throws -> NSEvent {
             try #require(NSEvent.mouseEvent(
                 with: type, location: NSPoint(x: x, y: 16), modifierFlags: [],
                 timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0,
                 clickCount: 1, pressure: 1
             ))
         }
-        view.mouseDown(with: try mouse(.leftMouseDown, x: 12))
-        view.mouseDragged(with: try mouse(.leftMouseDragged, x: 14))
-        view.mouseUp(with: try mouse(.leftMouseUp, x: 14))
-        #expect(reveals == 1)
-
-        // A non-exportable drag still consumes the gesture, even if released inside.
-        view.mouseDown(with: try mouse(.leftMouseDown, x: 12))
-        view.mouseDragged(with: try mouse(.leftMouseDragged, x: 15))
-        view.mouseUp(with: try mouse(.leftMouseUp, x: 12))
-        view.mouseDown(with: try mouse(.leftMouseDown, x: 12))
-        view.mouseUp(with: try mouse(.leftMouseUp, x: 135))
-        #expect(reveals == 1)
+        view.mouseDown(with: try mouse(.leftMouseDown, 10))
+        view.mouseDragged(with: try mouse(.leftMouseDragged, 12))
+        view.mouseUp(with: try mouse(.leftMouseUp, 12))
+        // A restored file has no drag identity, even beyond the gesture threshold.
+        view.mouseDown(with: try mouse(.leftMouseDown, 10))
+        view.mouseDragged(with: try mouse(.leftMouseDragged, 40))
+        view.mouseUp(with: try mouse(.leftMouseUp, 40))
+        #expect(outcomes.isEmpty)
     }
 
     @Test("Tooltip duration handles long recordings and unavailable metadata")

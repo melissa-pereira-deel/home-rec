@@ -2,7 +2,7 @@
 
 Choose by what activation does. **Save to** changes where the next recording goes.
 **Show in Finder** selects the last file. A user can record in Desktop, switch
-to Music, then drag the Desktop take into an editor. Keep both targets independent.
+to Music, then drag the Desktop take into an editor. Keep the destination, filename and Finder action independent.
 
 ## Choose a control and its icons
 
@@ -11,7 +11,8 @@ to Music, then drag the Desktop take into an editor. Keep both targets independe
 | Start or stop a take | `GlassPillButton` with `.primary` | Use one leading `record.circle` or `stop.circle.fill` to identify the transport state. Keep the verb. | Title, symbol, size, full width, loading, action |
 | Correct a problem, offer an alternative, or dismiss | `GlassPillButton` with `.primaryNeutral`, `.secondary`, or `.tertiary` respectively | Default to text. Omit icons for Open System Settings, installation recovery, and Dismiss. | Same pill props, with emphasis chosen by rank |
 | Choose a destination for future takes | `RecordingControls` destination menu | Fixed leading `folder` and trailing `chevron.down`. Each conveys a different fact. Hide the duplicate system indicator. | Surface and current folder from the model |
-| Reveal or export the last recording | `RecordedFileView` inside `RecordingControls` | **Text only.** No file, folder, chevron, ellipsis, or drag handle. The moving file preview appears during a drag only. | Surface, file URL, optional drag identity, reveal action |
+| Copy the last recording | `RecordedFileView` filename capsule | Text only. The system file icon appears during a drag. Omit handles and folder symbols. | Surface, file URL, optional drag identity |
+| Select the last file in Finder | `RecordedFileView` text button | Text only. No symbol, chevron, ellipsis, background or border. | Same surface and URL, reveal action |
 | A familiar utility in a tight header | `GlassIconButton` | One required SF Symbol and a required accessible name. Use for Settings or Close. | `systemImage`, `accessibilityLabel`, hint, symbol size, color role, action. Default 12 pt symbol in a 28 pt square. |
 | Quiet text action in Settings | `GlassNavLink` | Text only. | Title, accessibility hint, action. 24 pt plate in a 28 pt target. |
 | Select one recording format | `GlassChip` | Text only. Selection carries the state. | Title, `isSelected`, help, action |
@@ -25,7 +26,9 @@ Reserve `.primaryTinted` for a distinct consequential action and `.blocked` for
 unavailable transport. Set actual availability with `.disabled`. Pill heights in
 points are large 44, medium 36, small 32, compact 30, mini 26 with a 28 pt target.
 
-**Show in Finder** is a quiet file action with a custom drag source. The brighter
+The filename represents a file and owns the drag. Its capsule groups the text
+as one movable object. **Show in Finder** underneath is a quiet text action.
+Keep its target separate so clicking the filename cannot open Finder. The brighter
 Glass `.secondary` is for an alternative in a decision. **Reveal in Finder** in
 the install warning is a separate neutral primary action that locates the app.
 
@@ -70,15 +73,31 @@ between control frames, independent of the visible height of the text.
 | Destination height / horizontal inset per side | 28 / 10 | 28 / 10 |
 | Destination Archivo / medium folder symbol | 13 / 13 | 12 / 12 |
 | Semibold chevron / gap between label elements | 9 / 6 | 9 / 6 |
-| Gap between destination and file action | 48 | 24 |
-| File capsule height / horizontal inset per side | 32 / 15 | 30 / 13 |
-| File label, Archivo medium | 13 | 12 |
-| Minimum controls stack height | 108, top aligned | Content height |
+| Gap from destination to filename group | 48 | 24 |
+| Filename capsule height / horizontal inset per side | 26 / 12 | 24 / 6 |
+| Filename Archivo size / maximum text width | 13 / 260 | 12 / 236 |
+| Gap below capsule / system hint size | 4 / 11 | 4 / 10.5 |
+| Filename group height including hint space | 44 | 42 |
+| Gap from filename group to Finder target | 6 | 4 |
+| Finder label, Archivo medium | 12 | 11 |
+| Finder hit height / horizontal inset per side | 28 / 8 | 28 / 8 |
+| Minimum controls stack height | 154, top aligned | Content height |
 
-The reserved main-window space keeps Record stationary when the file appears.
-Use secondary ink for “Save to” and the chevron. Give the folder name medium
-weight. The file capsule has a 0.75 pt white edge at 7.5% opacity. This is a
-local exception to the Glass resting pill treatment. Keep it out of other buttons.
+Center the filename, “Drag to copy” hint and Show in Finder vertically in that
+order on one axis. Give the folder name medium weight. Use secondary ink for
+“Save to” and its chevron. Reserve the main-window space before a file exists
+so Record stays still. Keep the filename group height when the hint retires
+so the Finder target stays still. Its hit area remains larger than its text.
+
+### Filename length
+
+[RecordingFilename](../HomeRec/HomeRec/RecordingFilename.swift) fits **one line,
+up to 36 user-perceived characters** including the extension and any ellipsis.
+Measure in the rendering font. Truncate earlier for wide characters. Shorten
+the middle, keeping the time, any duplicate number and the extension. For
+example, `Studio rehearsal mix_2026-12-18_15-09-54.wav` becomes
+`Studio rehearsal mix…15-09-54.wav`. Never shorten the underlying URL, the
+accessible name or the filename in the tooltip.
 
 ## Visibility and interaction states
 
@@ -88,31 +107,35 @@ an install block. In idle or settled error, show the destination if `canRecord`
 and the file action if a last URL exists. Either can appear alone. Hide absent
 actions instead of leaving disabled placeholders. Neither has a loading variant.
 
-| State | Save to | Show in Finder |
-|---|---|---|
-| Rest | Plain native menu, whole label is one target. | White text at 88% and white capsule fill at 8%. |
-| Hover | Use native menu feedback. | Text rises to 100%, fill to 16%. Open hand for a drag candidate, pointing hand for reveal only. |
-| Keyboard focus | Use native menu navigation and dismissal. | Focus requests the same details as hover. Keep native activation and ⌘O. No custom Glass scale or accent ring. |
-| Press | Open the native menu. | Mouse down dismisses details and arms the gesture. No custom press animation. |
-| Activate | Choose Folder… changes future takes, Open Folder opens the destination, Reset to Desktop appears only for a custom folder. Cancel keeps the current choice. | Release inside without a drag, activate with the keyboard, or press ⌘O to select the file. Release outside cancels. |
-| Drag or cancel | No drag behavior. | At 3 pt movement, consume the click and revalidate the file once. Offer a native file URL with copy only and a 32 pt file preview. Escape or a rejected drop leaves the file in place. |
-| Relaunch or unavailable file | The selected folder is independent of file history. | Restored paths support reveal only. A missing or replaced file cannot start a drag. A click on a missing file clears the action. |
+| State | Save to | Filename and hint | Show in Finder |
+|---|---|---|---|
+| Rest | Plain native menu, one target. | White text at 88%, fill at 8%, 0.75 pt white edge at 7.5%. Hint at 70%. | White text at 72%. Keep the surface clear. |
+| Hover | Native menu feedback. | Eligible file gets an open hand, white text and 16% fill. Request details even for a restored file. | Pointing hand and white text. No plate or outline. |
+| Keyboard focus | Native menu navigation and dismissal. | Request the same details as hover. | Native keyboard activation and ⌘O. Preserve keyboard focus indication. |
+| Press and click | Choose Folder…, Open Folder, or Reset to Desktop for a custom location. Cancel preserves the choice. | Dismiss details on mouse down. Clicking the file alone does nothing. | Native press and release select the last file in Finder. |
+| Drag | None. | At 3 pt movement, revalidate the file once. Offer the native file URL, copy only, with a 32 pt moving file preview. | Never export a file from this button. |
+| Relaunch | Retain the selected folder. | A remembered path has no drag identity, open hand or hint. | Reveal the remembered file. A missing file clears the filename and Finder action on click. |
 
-The [drag source](../HomeRec/HomeRec/RecordedFileView.swift) uses the identity
-of a successfully completed take from this launch. Preserve one accessible
-button, with filename as value and a hint that mentions dragging only when
-available. The overlay stays hidden from accessibility. The menu's accessible
-name includes the destination.
+Show **Drag to copy** only for an eligible file until the first successful
+copy. Persist `hasCopiedRecordingByDragging` across launches and both surfaces.
+A click, canceled gesture, rejected drop or failed identity check must leave
+the preference unchanged. Hiding the hint leaves drag enabled for eligible
+takes. Never export a replacement at the same path.
+
+Expose the full filename and its drag hint when eligible as one accessible
+element. Keep the [AppKit overlay](../HomeRec/HomeRec/RecordedFileView.swift)
+hidden from accessibility. The separate Finder button has the filename as its
+value and a reveal-only hint. The menu's accessible name includes the destination.
 
 ### File details
 
-The [tooltip](../HomeRec/HomeRec/RecordingTooltip.swift) waits 320 ms after hover
-or focus, then reads metadata asynchronously. Show the filename in 11 pt medium
+The [tooltip](../HomeRec/HomeRec/RecordingTooltip.swift) waits 320 ms after filename hover
+or focus, then reads metadata asynchronously. Wrap the full filename in 11 pt medium
 at 85% white, then “Last recording · 02:34 · 29.6 MB” in 10 pt at 72% white.
 Omit unknown duration and suppress unavailable details. Use 4 pt between lines,
 12 × 9 pt insets, 9 pt corners, an opaque 18.5% white background and a 0.8 pt
-white border at 22%. Keep it arrowless and noninteractive. Center it 8 pt below
-the button, flip above if needed, cap width at 340 pt and leave 6 pt at screen
+white border at 22%. Keep it arrowless and noninteractive. Center it 8 pt above
+the filename group, flip below if needed, cap width at 340 pt and leave 6 pt at screen
 edges. Dismiss on loss of both hover and focus, mouse down or removal.
 
 ## Review changes

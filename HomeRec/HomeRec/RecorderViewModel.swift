@@ -73,7 +73,7 @@ class RecorderViewModel: ObservableObject {
             && (canRecord || lastRecordingURL != nil)
     }
 
-    /// The take both Finder buttons may offer as a drag, gated on state only.
+    /// The take both filename views may offer as a drag, gated on state only.
     /// This is read on every redraw, so it never touches the disk: a sleeping
     /// external drive or a network folder would stall the popover. Whether the
     /// file is still there is checked when a drag starts.

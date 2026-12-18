@@ -7,33 +7,74 @@ struct RecordedFileView: View {
     let compact: Bool
     let reveal: () -> Void
 
-    @State private var hovering = false
-    @FocusState private var focused: Bool
+    @AppStorage("hasCopiedRecordingByDragging") private var hasCopied = false
+    @State private var hoveringFile = false
+    @State private var hoveringButton = false
+    @FocusState private var fileFocused: Bool
 
     var body: some View {
+        VStack(spacing: compact ? 4 : 6) {
+            filename
+            finderButton
+        }
+    }
+
+    private var filename: some View {
+        let label = RecordingFilename(compact: compact)
+        let highlighted = hoveringFile && drag != nil
+        return VStack(spacing: 4) {
+            Text(verbatim: label.displayName(url.lastPathComponent))
+                .font(Font(label.font))
+                .foregroundStyle(.white.opacity(highlighted ? 1 : 0.88))
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .padding(.horizontal, compact ? 6 : 12)
+                .frame(height: compact ? 24 : 26)
+                .background(.white.opacity(highlighted ? 0.16 : 0.08), in: Capsule())
+                .overlay(Capsule().strokeBorder(.white.opacity(0.075), lineWidth: 0.75))
+            if drag != nil && !hasCopied {
+                Text("Drag to copy")
+                    .font(.system(size: compact ? 10.5 : 11))
+                    .foregroundStyle(.white.opacity(0.70))
+            }
+        }
+        .multilineTextAlignment(.center)
+        // Keep the Finder target stationary when the hint retires.
+        .frame(height: compact ? 42 : 44)
+        .contentShape(Rectangle())
+        .focusable()
+        .focused($fileFocused)
+        .overlay {
+            RecordedFileDragSource(url: url, drag: drag, showDetails: hoveringFile || fileFocused) { copied in
+                // AppKit can finish a drag outside the window without a SwiftUI hover exit.
+                hoveringFile = false
+                if copied { hasCopied = true }
+            }
+            .accessibilityHidden(true)
+        }
+        .onHover { hoveringFile = $0 }
+        .onDisappear { hoveringFile = false }
+        .accessibilityElement(children: .ignore)
+        .accessibilityIdentifier("lastRecordingFilename")
+        .accessibilityLabel(Text(verbatim: url.lastPathComponent))
+        .accessibilityHint(drag == nil ? "" : "Drag to copy the last recording")
+    }
+
+    private var finderButton: some View {
         Button(action: reveal) {
             Text("Show in Finder")
-                .font(.custom("Archivo", size: compact ? 12 : 13))
+                .font(.custom("Archivo", size: compact ? 11 : 12))
                 .fontWeight(.medium)
-                .foregroundStyle(.white.opacity(hovering ? 1 : 0.88))
-                .padding(.horizontal, compact ? 13 : 15)
-                .frame(height: compact ? 30 : 32)
-                .background(.white.opacity(hovering ? 0.16 : 0.08), in: Capsule())
-                .overlay(Capsule().strokeBorder(.white.opacity(0.075), lineWidth: 0.75))
-                .contentShape(Capsule())
+                .foregroundStyle(.white.opacity(hoveringButton ? 1 : 0.72))
+                .padding(.horizontal, 8)
+                .frame(height: 28)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .focused($focused)
         .keyboardShortcut("o", modifiers: .command)
-        .overlay {
-            RecordedFileDragSource(url: url, drag: drag, showDetails: hovering || focused, reveal: reveal)
-                .accessibilityHidden(true)
-        }
-        .onHover { hovering = $0 }
-        .onDisappear { hovering = false }
-        .accessibilityLabel("Show in Finder")
-        .accessibilityValue(url.lastPathComponent)
-        .accessibilityHint(drag == nil ? "Show the last recording" : "Show or drag the last recording")
+        .glassHover($hoveringButton)
+        .accessibilityValue(Text(verbatim: url.lastPathComponent))
+        .accessibilityHint("Show the last recording")
     }
 
     /// AppKit derives the legacy filenames representation from a file URL.
@@ -46,18 +87,17 @@ struct RecordedFileView: View {
     }
 }
 
-/// SwiftUI owns keyboard and accessibility activation. The AppKit overlay
-/// distinguishes a click from a file drag without competing recognizers.
+/// Only the filename owns a drag source. The Finder button stays a native button.
 private struct RecordedFileDragSource: NSViewRepresentable {
     let url: URL
     let drag: RecordingDrag?
     let showDetails: Bool
-    let reveal: () -> Void
+    let didEndDrag: (Bool) -> Void
 
     func makeNSView(context: Context) -> RecordedFileDragView { RecordedFileDragView() }
 
     func updateNSView(_ view: RecordedFileDragView, context: Context) {
-        view.reveal = reveal
+        view.didEndDrag = didEndDrag
         view.drag = drag
         view.detailsURL = showDetails ? url : nil
     }
@@ -68,7 +108,7 @@ private struct RecordedFileDragSource: NSViewRepresentable {
 }
 
 final class RecordedFileDragView: NSView, NSDraggingSource {
-    var reveal: (() -> Void)?
+    var didEndDrag: ((Bool) -> Void)?
     private let tooltip = RecordingTooltipPresenter()
     var detailsURL: URL? {
         didSet {
@@ -103,7 +143,7 @@ final class RecordedFileDragView: NSView, NSDraggingSource {
 
     override func resetCursorRects() {
         super.resetCursorRects()
-        addCursorRect(bounds, cursor: drag == nil ? .pointingHand : .openHand)
+        if drag != nil { addCursorRect(bounds, cursor: .openHand) }
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -114,9 +154,7 @@ final class RecordedFileDragView: NSView, NSDraggingSource {
     }
 
     override func mouseUp(with event: NSEvent) {
-        guard mouseDownPoint != nil else { return }
         mouseDownPoint = nil
-        if bounds.contains(convert(event.locationInWindow, from: nil)) { reveal?() }
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -136,6 +174,10 @@ final class RecordedFileDragView: NSView, NSDraggingSource {
         )
         beginDraggingSession(with: [item], event: event, source: self)
             .animatesToStartingPositionsOnCancelOrFail = true
+    }
+
+    func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        didEndDrag?(operation.contains(.copy))
     }
 
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {

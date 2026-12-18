@@ -31,11 +31,11 @@ private struct RecordingTooltip: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(filename)
+            Text(verbatim: filename)
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(Color(white: 0.85))
-                .lineLimit(1)
-                .truncationMode(.middle)
+                .frame(maxWidth: 316, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
             Text(summary)
                 .font(.system(size: 10))
                 .foregroundStyle(Color(white: 0.72))
@@ -67,11 +67,11 @@ final class RecordingTooltipPresenter {
             ))
             let visible = screen.visibleFrame.insetBy(dx: 6, dy: 6)
             let size = content.fittingSize
-            let button = parent.convertToScreen(anchor.convert(anchor.bounds, to: nil))
+            let file = parent.convertToScreen(anchor.convert(anchor.bounds, to: nil))
             let width = min(size.width, visible.width, 340)
-            let x = min(max(button.midX - width / 2, visible.minX), visible.maxX - width)
-            let below = button.minY - size.height - 8
-            let y = below < visible.minY ? button.maxY + 8 : below
+            let x = min(max(file.midX - width / 2, visible.minX), visible.maxX - width)
+            let above = file.maxY + 8
+            let y = above + size.height <= visible.maxY ? above : file.minY - size.height - 8
             let frame = NSRect(x: x.rounded(), y: y, width: width, height: size.height)
             let panel = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
                                 backing: .buffered, defer: false)

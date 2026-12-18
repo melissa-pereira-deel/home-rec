@@ -15,7 +15,7 @@ deviated. How the code is vendored and kept in sync is
 
 Start with the [action and icon guide](action-buttons.md) when adding or
 changing a control. It covers which buttons take symbols, what callers can
-customize, and how the destination menu and last-file action work in both
+customize, and how the destination menu, draggable filename and Finder action work in both
 the main window and menu bar popover.
 
 ## The shape of it
