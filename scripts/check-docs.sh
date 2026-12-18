@@ -357,8 +357,17 @@ if [ -n "$stems_flag" ]; then
   # network, and a candidate is not yet public. Everything except a page that
   # proves the disclosure fails, so an outage cannot wave a release through.
   if [ "$mode" = release ] && [ "$stems_flag" = true ]; then
+    # The URL may be overridden, but a release is only vouched for by the real
+    # page over HTTPS. Anything else (a file://, a local server) is for the
+    # harness, which says so explicitly; without that, an override fails.
     privacy_url=${HOME_REC_PRIVACY_URL:-https://homerec.app/privacy}
-    if page=$(curl -fsSL --max-time 30 "$privacy_url" 2>/dev/null) && [ -n "$page" ]; then
+    # Bash 3.2 (macOS) treats an empty array as unset under `set -u`, hence
+    # the `+` expansion below.
+    curl_protocols=(--proto =https --proto-redir =https)
+    [ "${HOME_REC_CHECK_DOCS_HARNESS:-}" = 1 ] && curl_protocols=()
+    if [ "${HOME_REC_CHECK_DOCS_HARNESS:-}" != 1 ] && [[ "$privacy_url" != https://* ]]; then
+      bad "HOME_REC_PRIVACY_URL is $privacy_url, not an https:// URL; the Stems privacy check fails closed"
+    elif page=$(curl -fsSL ${curl_protocols[@]+"${curl_protocols[@]}"} --max-time 30 "$privacy_url" 2>/dev/null) && [ -n "$page" ]; then
       page=$(printf '%s' "$page" | sed -e 's/<[^>]*>/ /g' | tr -s '[:space:]' ' ')
       if ! grep -qiF "$stems_marker" <<< "$page"; then
         bad "Privacy page $privacy_url lacks \"$stems_marker\""
@@ -449,15 +458,70 @@ fi
 # separation could hold up ⌘Q or an update. The runner's tests prove the
 # behaviour, but a test host cannot read the source tree, so the "names
 # nothing from stems" half lives here.
-quit_paths=(HomeRec/HomeRec/TerminationCoordinator.swift HomeRec/HomeRec/UpdaterController.swift)
-stems_on_quit=$(grep -nEi 'stem' "${quit_paths[@]}" 2>/dev/null | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' | grep -vEi 'system')
-if [ -z "$stems_on_quit" ]; then
-  ok "Quit and the update gate name nothing from stems"
+#
+# The predicates themselves are in AppSafetyGates.swift, so that file is read
+# with the two types that consume them, and the two call sites that hand them
+# over are pinned to exactly one line each: a predicate rebuilt inline at a
+# call site would otherwise escape every file this reads. A missing file
+# fails, so a rename cannot turn the guard into a silent pass. "system"
+# contains the letters of "stem", so the word is removed before matching
+# rather than the line dropped: `stemQueue.isRunning && systemIdle` is caught.
+gate_files=(
+  HomeRec/HomeRec/AppSafetyGates.swift
+  HomeRec/HomeRec/TerminationCoordinator.swift
+  HomeRec/HomeRec/UpdaterController.swift
+)
+missing_gates=()
+for f in "${gate_files[@]}"; do [ -f "$f" ] || missing_gates+=("$f"); done
+if [ "${#missing_gates[@]}" -gt 0 ]; then
+  bad "Quit and update gate files are missing, so they cannot be checked for stems: ${missing_gates[*]}"
 else
-  bad "Quit or the update gate refers to stems (they must never wait on separation):"
-  printf '%s\n' "$stems_on_quit" | sed 's/^/      /'
+  stems_on_quit=$(awk '
+    /^[[:space:]]*\/\// { next }
+    { l = tolower($0); gsub(/system/, "", l); if (l ~ /stem/) print FILENAME ":" FNR ":" $0 }
+  ' "${gate_files[@]}")
+  if [ -z "$stems_on_quit" ]; then
+    ok "Quit and the update gate name nothing from stems"
+  else
+    bad "Quit or the update gate refers to stems (they must never wait on separation):"
+    printf '%s\n' "$stems_on_quit" | sed 's/^/      /'
+  fi
 fi
 
+# pin_gate FILE LABEL FUNCTION: FILE hands LABEL over on exactly one code line,
+# and that line is the closure calling AppSafetyGates.FUNCTION and nothing else.
+pin_gate() {
+  local file=$1 label=$2 function=$3 uses want
+  uses=$(grep -nF "$label:" "$file" 2>/dev/null | grep -vE '^[0-9]+:[[:space:]]*//')
+  want="^[0-9]+:[[:space:]]*$label: \\{ \\[weak viewModel\\] in AppSafetyGates\\.$function\\(viewModel\\) \\},?[[:space:]]*\$"
+  if [ "$(printf '%s' "$uses" | grep -c .)" -eq 1 ] && grep -qE "$want" <<< "$uses"; then
+    ok "$file passes AppSafetyGates.$function as $label, unchanged"
+  else
+    bad "$file must pass \`$label: { [weak viewModel] in AppSafetyGates.$function(viewModel) }\` on one line, and nothing else as $label:"
+    printf '%s\n' "${uses:-(no $label: line)}" | sed 's/^/      /'
+  fi
+}
+pin_gate HomeRec/HomeRec/HomeRecApp.swift isSafeToQuit isSafeToQuit
+pin_gate HomeRec/HomeRec/MenuBarController.swift isSafeToInstall isSafeToInstall
+
+# 10. The Release-binary check (scripts/check-release-binary.sh) proves the
+# Debug-only developer switch is compiled out by searching the built app for
+# its defaults key. Renaming the key in Swift alone would leave it searching
+# for a string no build contains, and passing forever.
+release_check=scripts/check-release-binary.sh
+dev_key_decls=$(grep -E 'static[[:space:]]+(let|var)[[:space:]]+devEnabledDefaultsKey([^A-Za-z0-9_]|$)' "$stems_feature" 2>/dev/null \
+  | grep -vE '^[[:space:]]*//')
+dev_key_re='^[[:space:]]*static let devEnabledDefaultsKey[[:space:]]*=[[:space:]]*"([^"\\]+)"[[:space:]]*$'
+if [ "$(printf '%s' "$dev_key_decls" | grep -c .)" -eq 1 ] && [[ "$dev_key_decls" =~ $dev_key_re ]]; then
+  dev_key=${BASH_REMATCH[1]}
+  if grep -qxE "[[:space:]]*$dev_key[[:space:]]*" "$release_check" 2>/dev/null; then
+    ok "$release_check searches for the developer key \"$dev_key\""
+  else
+    bad "$release_check does not list the developer key \"$dev_key\" from $stems_feature"
+  fi
+else
+  bad "Could not read one \`static let devEnabledDefaultsKey = \"…\"\` line from $stems_feature, so $release_check cannot be checked against it"
+fi
 echo
 
 # --- release evidence (BL-179) -----------------------------------------------
