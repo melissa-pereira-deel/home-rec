@@ -613,12 +613,13 @@ nonisolated struct ProgressThrottle: Sendable {
     }
 
     mutating func next(received: Int64, now: Duration) -> ModelDownloadProgress? {
-        let value = max(received, reported)
-        guard value > reported else { return nil }
-        if value < total, let lastReport, now - lastReport < interval { return nil }
-        reported = value
+        // Only new ground is reported: after a restart from zero the count
+        // stays silent until it passes what was already shown.
+        guard received > reported else { return nil }
+        if received < total, let lastReport, now - lastReport < interval { return nil }
+        reported = received
         lastReport = now
-        return ModelDownloadProgress(received: value, total: total)
+        return ModelDownloadProgress(received: received, total: total)
     }
 }
 
