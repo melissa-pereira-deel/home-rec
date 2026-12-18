@@ -52,8 +52,27 @@ nonisolated enum StemRenderFixtures {
         )
     }
 
+    /// The layout as the runner hands it to a render: planned for the mix,
+    /// its temporary folder created and empty. The folder is the caller's; a
+    /// render writes inside it and never creates or removes it.
     static func layout(for request: SeparationRequest, format: AudioFormat, stems: [StemKind] = StemKind.standardSet) throws -> StemLayout {
-        try StemLayout.plan(forMix: request.mixURL, stems: stems, format: format)
+        let layout = try StemLayout.plan(forMix: request.mixURL, stems: stems, format: format)
+        try layout.createTemporaryDirectory()
+        return layout
+    }
+
+    /// What a render that ended early leaves in `directory`, besides `others`:
+    /// the caller's temporary folder, still there and empty, and nothing else.
+    static func leavesOnlyAnEmptyTemporaryFolder(in directory: URL, besides others: Set<String> = []) -> Bool {
+        let names = StemLayoutFixtures.allNames(in: directory).subtracting(others)
+        guard names.count == 1, let name = names.first, StemLayout.isTemporaryDirectoryName(name) else { return false }
+        return StemLayoutFixtures.allNames(in: directory.appendingPathComponent(name)).isEmpty
+    }
+
+    /// The folder's inode, so a test can tell "the same folder" from "a folder
+    /// of the same name made again".
+    static func fileNumber(of url: URL) -> UInt64? {
+        (try? FileManager.default.attributesOfItem(atPath: url.path))?[.systemFileNumber] as? UInt64
     }
 
     /// Free space that comfortably passes every check.

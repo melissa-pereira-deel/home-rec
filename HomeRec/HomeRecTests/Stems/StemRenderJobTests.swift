@@ -45,7 +45,7 @@ struct StemRenderJobTests {
         let (mixURL, request) = try StemRenderFixtures.makeMix(format.take, in: directory)
         #expect(request.sampleRate == format.rate)
         let engine = FakeSeparationEngine()
-        let layout = try StemLayout.plan(forMix: mixURL, stems: engine.stems, format: format.take)
+        let layout = try StemRenderFixtures.layout(for: request, format: format.take, stems: engine.stems)
         #expect(layout.fileFormat == format.stemFormat)
 
         let result = try await StemRenderJob(engine: engine, availableBytes: StemRenderFixtures.plentyOfSpace)

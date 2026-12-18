@@ -12,6 +12,10 @@
 //  cancelled with `await run.cancel()` before the job returns or starts the
 //  next one, so whatever the job's caller does next, the engine is free.
 //
+//  Folder rule: the temporary folder belongs to the caller (the stems runner
+//  creates it, lists it for crash cleanup and discards it). The job writes
+//  only inside it, and on failure removes only the files it wrote there.
+//
 //  Progress is one fraction in [0, 1] that never goes down within the
 //  attempt, across the engine's own two passes (analysing, separating) and a
 //  possible re-run; see `StemRenderProgress`.
@@ -78,8 +82,8 @@ nonisolated struct StemRenderJob: Sendable {
     ///   - request: filled from the mix, `outputGain` ignored (this job
     ///     chooses it).
     ///   - layout: planned for this mix with `engine.stems`. Its temporary
-    ///     folder must not exist yet; the caller should record it for cleanup
-    ///     before calling.
+    ///     folder must already exist, be empty, and be recorded for cleanup;
+    ///     the job never creates, renames or removes it.
     ///   - persistedGain: a gain an earlier attempt chose with the same model
     ///     (`StemJobQueue.outputGain(forJob:model:)`). Used as is, so pass A
     ///     is skipped: one engine run that clamps rather than re-runs.
@@ -91,7 +95,8 @@ nonisolated struct StemRenderJob: Sendable {
     /// - Returns: verified, flushed stems in the temporary folder.
     /// - Throws: `StemWriterError`, a `SeparationError` from the engine, or
     ///   `CancellationError`, unwrapped. On any throw the temporary folder is
-    ///   gone and the engine is free.
+    ///   left empty (the files this job wrote are removed) and the engine is
+    ///   free.
     @concurrent
     func run(
         _ request: SeparationRequest,
@@ -103,12 +108,11 @@ nonisolated struct StemRenderJob: Sendable {
     ) async throws -> StemRenderResult {
         guard request.frameCount > 0, request.channelCount > 0, request.sampleRate > 0,
               layout.stems == engine.stems else { throw StemWriterError.malformedOutput }
-        if layout.fileFormat == .wav16 {
-            let dataBytes = request.frameCount.multipliedReportingOverflow(by: Int64(request.channelCount) * 2)
-            guard !dataBytes.overflow, dataBytes.partialValue <= Int64(WAVWriter.maximumDataBytes) else {
-                throw StemWriterError.exceedsWAVSizeLimit
-            }
-        }
+        // The runner refuses these before the attempt; this is the job's own
+        // guard, for any other caller.
+        guard !StemWriter.exceedsSizeLimit(
+            frameCount: request.frameCount, channelCount: request.channelCount, format: layout.fileFormat
+        ) else { throw StemWriterError.exceedsWAVSizeLimit }
         let estimate = layout.estimatedBytes(frames: request.frameCount, channelCount: request.channelCount)
 
         var progress = StemRenderProgress(report: onProgress)

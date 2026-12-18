@@ -11,6 +11,13 @@
 //  with the folder. Nothing is ever written outside the temporary folder;
 //  making the stems visible is `StemLayout.commit`, which is the queue's call.
 //
+//  The folder is the caller's, never the writer's: it exists and is empty
+//  before `open`, it is already on the queue's cleanup list, and it outlives
+//  the writer. The runner owns its whole lifetime (crash recovery included),
+//  so a writer that made or removed it would race the runner's own cleanup.
+//  The writer creates only its stem files, and on any failure removes only
+//  those.
+//
 //  Clipping. Stems are never normalised one by one, because they must still
 //  sum to the mix. An `.optimistic` writer tracks the peak across every stem
 //  and channel; the moment a sample passes the format's ceiling it stops
@@ -31,7 +38,8 @@ import Darwin
 /// its own vocabulary (`failure`).
 nonisolated enum StemWriterError: Error, Equatable, Sendable {
     /// An encoder, or the temporary folder, failed: a full or ejected disk, no
-    /// permission. Whatever was written has been removed.
+    /// permission, a folder that is not there. Whatever was written has been
+    /// removed.
     case writeFailed
     /// A finished file did not read back with the expected length, size or
     /// format. Whatever was written has been removed.
@@ -102,6 +110,18 @@ nonisolated final class StemWriter {
         }
     }
 
+    /// Whether stems of `frameCount` frames of `channelCount` channels are past
+    /// what a file in `format` can hold. Only WAV has such a limit
+    /// (`WAVWriter.maximumDataBytes`: 6 h 45 m of 44.1 kHz stereo), and only an
+    /// M4A take's stems can reach it, since a WAV take's own file already fits.
+    /// Pure, so it is decided from the mix's length before an attempt touches
+    /// the disk or the engine; no retry can change the answer.
+    static func exceedsSizeLimit(frameCount: Int64, channelCount: Int, format: StemFileFormat) -> Bool {
+        guard format == .wav16 else { return false }
+        let dataBytes = frameCount.multipliedReportingOverflow(by: Int64(channelCount) * 2)
+        return dataBytes.overflow || dataBytes.partialValue > Int64(WAVWriter.maximumDataBytes)
+    }
+
     /// The common gain that brings `peak` just under `ceiling`. A hair under,
     /// so the engine's own rounding when it applies the gain can't push a
     /// sample back over.
@@ -148,6 +168,9 @@ nonisolated final class StemWriter {
     /// Reused across blocks, one per stem, so a long take allocates no audio
     /// memory per block.
     private var buffers: [AVAudioPCMBuffer] = []
+    /// Every stem file this writer has created, or tried to: the only things
+    /// it may ever remove.
+    private var createdFiles: [URL] = []
 
     /// - Parameters:
     ///   - frameCount, sampleRate, channelCount: the mix's, from the request.
@@ -180,23 +203,23 @@ nonisolated final class StemWriter {
 
     // MARK: Lifecycle
 
-    /// Creates the temporary folder and one file per stem. I/O.
+    /// Creates one file per stem in the existing temporary folder. I/O.
     func open() throws {
         // Misuse is the job's bug, but it must never crash the app a take
         // may be recording in: it fails the attempt instead.
         guard state == .unopened else { throw StemWriterError.writeFailed }
         guard let bufferFormat else { throw StemWriterError.malformedOutput }
-        do {
-            try layout.createTemporaryDirectory()
-        } catch {
-            throw StemWriterError.writeFailed
-        }
         state = .encoding
         for stem in layout.stems {
             let encoder: any AudioFileEncoder
+            let url = layout.temporaryFileURL(for: stem)
+            // Listed before the attempt: an encoder can leave a partial file
+            // behind when `createFile` fails halfway. The folder was empty, so
+            // whatever is at this name is ours.
+            createdFiles.append(url)
             do {
                 encoder = try encoderFactory(layout.fileFormat)
-                try encoder.createFile(at: layout.temporaryFileURL(for: stem), sampleRate: sampleRate, channels: channelCount)
+                try encoder.createFile(at: url, sampleRate: sampleRate, channels: channelCount)
             } catch {
                 throw StemWriterError.writeFailed
             }
@@ -289,15 +312,15 @@ nonisolated final class StemWriter {
         return .prepared(PreparedStems(verifiedLayout: layout), clampedSamples: clampedSamples)
     }
 
-    /// Closes every encoder and removes the temporary folder. Idempotent and
-    /// never throws; waits on nothing but local file calls.
+    /// Closes every encoder and removes the files this writer created,
+    /// leaving the folder itself, empty, to its owner. Idempotent and never
+    /// throws; waits on nothing but local file calls.
     func abort() {
         guard state != .aborted else { return }
-        let opened = state != .unopened
         state = .aborted
         encoders.removeAll()
         buffers.removeAll()
-        if opened { layout.discardTemporaryDirectory() }
+        removeCreatedFiles()
     }
 
     // MARK: Encoding
@@ -306,8 +329,17 @@ nonisolated final class StemWriter {
     private func stopEncoding() {
         encoders.removeAll()
         buffers.removeAll()
-        layout.discardTemporaryDirectory()
+        removeCreatedFiles()
         bytesWritten = 0
+    }
+
+    /// Only after the encoders are released, so no handle writes on after the
+    /// unlink.
+    private func removeCreatedFiles() {
+        for url in createdFiles {
+            try? FileManager.default.removeItem(at: url)
+        }
+        createdFiles.removeAll()
     }
 
     private func buffer(at index: Int, frames: Int) throws -> AVAudioPCMBuffer {
