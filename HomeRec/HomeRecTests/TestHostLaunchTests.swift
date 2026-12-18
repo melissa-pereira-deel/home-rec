@@ -68,13 +68,31 @@ struct TestHostLaunchTests {
         return try #require(HomeRecApp.launchedViewModel, "the app's scene was never built")
     }
 
-    @Test("The test host shows no window")
+    @Test("The test host never creates the main window")
+    func noMainWindow() async throws {
+        _ = try await launchedViewModel()
+        // The main window is the `WindowGroup` titled "Home Rec". Panels are
+        // excluded because the snapshot and marketing suites build panels with
+        // the same title; the main window is never a panel.
+        let main = NSApp.windows.filter { $0.title == "Home Rec" && !($0 is NSPanel) }
+        #expect(main.isEmpty, "main window exists (visible: \(main.map(\.isVisible)))")
+    }
+
+    /// The snapshot and marketing suites build windows of their own in this
+    /// process when their output folders are set, so "nothing visible" is only
+    /// a statement about the launch when they are off — which is every normal
+    /// run, theirs being opt-in.
+    private nonisolated static var renderSuitesAreOff: Bool {
+        let environment = ProcessInfo.processInfo.environment
+        return environment["HR_SNAPSHOT", default: ""].isEmpty
+            && environment["HR_MARKETING", default: ""].isEmpty
+    }
+
+    @Test("The test host shows no window at all", .enabled(if: renderSuitesAreOff))
     func noVisibleWindow() async throws {
         _ = try await launchedViewModel()
         let visible = NSApp.windows.filter(\.isVisible).map { "\(type(of: $0)) \"\($0.title)\"" }
         #expect(visible.isEmpty, "visible windows: \(visible)")
-        #expect(NSApp.windows.contains { $0.title == "Home Rec" } == false,
-                "the main window exists, even if hidden, so it can be brought back")
     }
 
     @Test("The test host puts no icon in the menu bar")
