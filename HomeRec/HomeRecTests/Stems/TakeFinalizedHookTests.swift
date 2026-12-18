@@ -1,0 +1,262 @@
+//
+//  TakeFinalizedHookTests.swift
+//  HomeRecTests
+//
+//  The one place the stems feature touches the recording path: the recorder
+//  tells `onTakeFinalized` about a take whose file closed cleanly.
+//
+//  What these pin, because each is a way stems could cost a take:
+//  - it fires exactly once per clean stop, and never for a failed take;
+//  - it reports the session's file, not the published row's;
+//  - it runs inside the stop, before the state moves on, with no suspension
+//    in between, so nothing it does can wait the transition out;
+//  - with no hook set, nothing is captured or called.
+//
+
+import Testing
+import Foundation
+import Combine
+@testable import HomeRec
+
+@MainActor
+struct TakeFinalizedHookTests {
+
+    private struct Rig {
+        let viewModel: RecorderViewModel
+        let controller: MockRecordingControlling
+        let clock: ManualClock
+        let source: MockAudioSourceProviding
+    }
+
+    private func makeRig(source: AudioSource = .systemAll, fileURL: URL? = nil) -> Rig {
+        let controller = MockRecordingControlling()
+        if let fileURL { controller.fileURL = fileURL }
+        let clock = ManualClock()
+        let audioSource = MockAudioSourceProviding(selectedSource: source)
+        let viewModel = RecorderViewModel(
+            controller: controller,
+            permissions: MockPermissionProviding(.granted),
+            clock: clock,
+            audioSource: audioSource
+        )
+        return Rig(viewModel: viewModel, controller: controller, clock: clock, source: audioSource)
+    }
+
+    private final class Calls {
+        var takes: [FinalizedTake] = []
+    }
+
+    private final class EventLog {
+        var events: [String] = []
+    }
+
+    private func record(_ rig: Rig) -> Calls {
+        let calls = Calls()
+        rig.viewModel.onTakeFinalized = { calls.takes.append($0) }
+        return calls
+    }
+
+    // MARK: - Fires once per clean stop
+
+    @Test("A clean stop reports the take once, with its session URL, format, source kind and clock duration")
+    func cleanStopReportsOnce() async {
+        let rig = makeRig(source: .app(bundleID: "com.example.player"))
+        let calls = record(rig)
+
+        await rig.viewModel.startRecording()
+        rig.clock.advance(by: 12.5)
+        await rig.viewModel.stopRecording()
+
+        #expect(calls.takes.count == 1)
+        let take = calls.takes.first
+        #expect(take?.url == rig.controller.fileURL)
+        #expect(take?.format == .wav)
+        #expect(take?.sourceKind == .app)
+        #expect(take?.duration == 12.5)
+
+        await rig.viewModel.startRecording()
+        rig.clock.advance(by: 3)
+        await rig.viewModel.stopRecording()
+        #expect(calls.takes.count == 2)
+        #expect(calls.takes.last?.duration == 3)
+    }
+
+    @Test("The take comes from the session owner, not the published last-recording row")
+    func usesSessionURLNotPublishedURL() async {
+        let rig = makeRig()
+        let calls = record(rig)
+
+        await rig.viewModel.startRecording()
+        rig.viewModel.lastRecordingURL = URL(fileURLWithPath: "/tmp/somewhere-else.wav")
+        await rig.viewModel.stopRecording()
+
+        #expect(calls.takes.map(\.url) == [rig.controller.fileURL])
+    }
+
+    @Test("The source kind is the one captured at start, not whatever is selected at stop")
+    func sourceKindCapturedAtStart() async {
+        let rig = makeRig(source: .mic(deviceUID: "built-in"))
+        let calls = record(rig)
+
+        await rig.viewModel.startRecording()
+        rig.source.setSelectedSource(.systemAll)
+        await rig.viewModel.stopRecording()
+
+        #expect(calls.takes.map(\.sourceKind) == [.microphone])
+    }
+
+    @Test("A take stopped by the quit drain is reported like any clean stop")
+    func quitDrainReports() async {
+        let rig = makeRig()
+        let calls = record(rig)
+        await rig.viewModel.startRecording()
+
+        await rig.viewModel.finishForTermination()
+
+        #expect(calls.takes.count == 1)
+    }
+
+    // MARK: - Never for a failed take
+
+    enum Failure: String, CaseIterable, Sendable {
+        case stopThrows
+        case incompleteM4A
+        case streamFailsWhileStopping
+        case streamFailsMidTake
+        case writeFailsMidTake
+        case sizeLimitMidTake
+        case startFails
+    }
+
+    @Test("A failed take is never reported", arguments: Failure.allCases)
+    func failedTakeNeverReported(_ failure: Failure) async {
+        let rig = makeRig()
+        let calls = record(rig)
+        if failure == .startFails { rig.controller.startError = RecordingControllerError.insufficientDiskSpace }
+
+        await rig.viewModel.startRecording()
+        rig.clock.advance(by: 60)
+
+        switch failure {
+        case .stopThrows:
+            rig.controller.stopError = NSError(domain: "test", code: 1)
+        case .incompleteM4A:
+            rig.controller.stopError = M4AEncoderError.incompleteTake
+        case .streamFailsWhileStopping:
+            rig.controller.onStop = { [controller = rig.controller] in controller.emitStreamError("gone") }
+        case .streamFailsMidTake:
+            rig.controller.emitStreamError("gone")
+        case .writeFailsMidTake:
+            rig.controller.emitWriteError(.other("disk"))
+        case .sizeLimitMidTake:
+            rig.controller.emitWriteError(.sizeLimitReached)
+        case .startFails:
+            break
+        }
+        await rig.viewModel.stopRecording()
+        await waitUntil("the failed take's teardown") { !rig.viewModel.isFinishingFailedTake }
+
+        guard case .error = rig.viewModel.state else {
+            Issue.record("expected an error state, got \(rig.viewModel.state)")
+            return
+        }
+        #expect(calls.takes.isEmpty)
+    }
+
+    // MARK: - Ordering: inside the stop, no suspension before the transition
+
+    /// The hook runs after the file closed and before `.idle` is published,
+    /// and nothing can run on the main actor between the two: a task the
+    /// hook schedules only gets its turn after the transition.
+    @Test("The hook runs just before the transition, with no suspension point between them")
+    func hookDoesNotDelayTheTransition() async {
+        let rig = makeRig()
+        let log = EventLog()
+        rig.viewModel.onTakeFinalized = { [viewModel = rig.viewModel] _ in
+            log.events.append("hook while \(viewModel.state)")
+            Task { @MainActor in log.events.append("task") }
+        }
+        await rig.viewModel.startRecording()
+        let subscription = rig.viewModel.$state.dropFirst().sink { log.events.append("state \($0)") }
+        defer { subscription.cancel() }
+
+        await rig.viewModel.stopRecording()
+
+        #expect(log.events == ["state stopping", "hook while stopping", "state idle"])
+        await waitUntil("the task the hook scheduled") { log.events.count == 4 }
+        #expect(log.events.last == "task")
+    }
+
+    // MARK: - Off means nothing
+
+    @Test("With no hook, nothing is set and nothing is captured for one installed mid-take")
+    func noHookCapturesNothing() async {
+        let rig = makeRig()
+        #expect(rig.viewModel.onTakeFinalized == nil)
+
+        await rig.viewModel.startRecording()
+        let calls = record(rig)
+        await rig.viewModel.stopRecording()
+
+        #expect(rig.viewModel.state == .idle)
+        #expect(calls.takes.isEmpty)
+    }
+
+    // MARK: - End to end with the real queue
+
+    @Test("A clean stop of an eligible take is in queue.json before stopRecording returns")
+    func cleanStopEnqueuesSynchronously() async throws {
+        let h = try StemJobQueueHarness()
+        defer { h.cleanUp() }
+        let takeURL = try h.makeTakeFile()
+        let rig = makeRig(fileURL: takeURL)
+        let queue = h.makeQueue()
+        rig.viewModel.onTakeFinalized = { queue.takeDidFinalize($0) }
+
+        await rig.viewModel.startRecording()
+        rig.clock.advance(by: 12)
+        await rig.viewModel.stopRecording()
+
+        let file = try h.readQueueFile()
+        #expect(file.jobs.map(\.takePath) == [takeURL.path])
+        #expect(queue.status(for: takeURL) == .queued)
+    }
+
+    @Test("Through the recorder: a short take or a microphone take enqueues nothing")
+    func ineligibleTakesThroughTheRecorder() async throws {
+        let h = try StemJobQueueHarness()
+        defer { h.cleanUp() }
+        let queue = h.makeQueue()
+
+        for (source, seconds) in [(AudioSource.systemAll, 9.9), (.mic(deviceUID: "built-in"), 60)] {
+            let rig = makeRig(source: source, fileURL: try h.makeTakeFile())
+            rig.viewModel.onTakeFinalized = { queue.takeDidFinalize($0) }
+            await rig.viewModel.startRecording()
+            rig.clock.advance(by: seconds)
+            await rig.viewModel.stopRecording()
+            #expect(rig.viewModel.state == .idle)
+        }
+
+        #expect(queue.jobs.isEmpty)
+        #expect(!h.exists(h.queueFileURL))
+    }
+
+    /// Turned on while the take was recording: it finished after the switch,
+    /// so it is split.
+    @Test("A take that finishes after Stems is turned on is enqueued")
+    func takeFinishedAfterSwitchOnIsEnqueued() async throws {
+        let h = try StemJobQueueHarness()
+        defer { h.cleanUp() }
+        let takeURL = try h.makeTakeFile()
+        let rig = makeRig(fileURL: takeURL)
+        let queue = h.makeQueue(isEnabled: false)
+        rig.viewModel.onTakeFinalized = { queue.takeDidFinalize($0) }
+
+        await rig.viewModel.startRecording()
+        queue.setEnabled(true)
+        rig.clock.advance(by: 30)
+        await rig.viewModel.stopRecording()
+
+        #expect(queue.jobs.map(\.takePath) == [takeURL.path])
+    }
+}
