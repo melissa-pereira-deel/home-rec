@@ -239,8 +239,8 @@ below. A Debug build cannot answer it.
       without a caption. Hover for a slight lift and an open hand, then press
       for a closed hand. Check that Reduce Motion suppresses the lift.
       Cancel a drag or click the filename. Finder should stay closed.
-      Check the filename, duration and size on hover, including near screen
-      edges. The tooltip should close on exit, mouse down or drag. Click Show
+      Check that only duration and size appear on hover or focus, even near
+      screen edges and with a truncated name. The tooltip should close on exit, mouse down or drag. Click Show
       in Finder or use ⌘O to select the recording. Drag the filename to a
       different Finder folder. A second drag should still work. Check that
       the button stays in place. Try a DAW and

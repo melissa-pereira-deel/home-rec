@@ -142,9 +142,10 @@ struct RecordedFileViewTests {
     @Test("Tooltip duration handles long recordings and unavailable metadata")
     func durationSummary() {
         let hour = RecordingDetails(duration: 3601.25, bytes: 42)
-        #expect(hour.summary.contains("60:01"))
-        let invalid = RecordingDetails(duration: .nan, bytes: 42)
-        #expect(invalid.summary == RecordingDetails(duration: nil, bytes: 42).summary)
+        let size = ByteCountFormatter.string(fromByteCount: 42, countStyle: .file)
+        #expect(hour.summary == "60:01  ·  " + size)
+        #expect(RecordingDetails(duration: .nan, bytes: 42).summary == size)
+        #expect(RecordingDetails(duration: nil, bytes: 42).summary == size)
     }
 
     @Test("The destination for the next take never retargets the completed file")

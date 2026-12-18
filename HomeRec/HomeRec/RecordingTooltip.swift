@@ -15,7 +15,7 @@ nonisolated struct RecordingDetails: Sendable {
     }
 
     var summary: String {
-        var parts = ["Last recording"]
+        var parts: [String] = []
         if let duration, duration.isFinite, duration >= 0,
            let seconds = Int(exactly: duration.rounded(.down)) {
             parts.append(String(format: "%02d:%02d", seconds / 60, seconds % 60))
@@ -26,24 +26,17 @@ nonisolated struct RecordingDetails: Sendable {
 }
 
 private struct RecordingTooltip: View {
-    let filename: String
     let summary: String
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(verbatim: filename)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(Color(white: 0.85))
-                .frame(maxWidth: 316, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
-            Text(summary)
-                .font(.system(size: 10))
-                .foregroundStyle(Color(white: 0.72))
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .background(Color(white: 0.185), in: RoundedRectangle(cornerRadius: 9))
-        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(.white.opacity(0.22), lineWidth: 0.8))
+        Text(verbatim: summary)
+            .font(.system(size: 10))
+            .foregroundStyle(Color(white: 0.72))
+            .lineLimit(1)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Color(white: 0.185), in: RoundedRectangle(cornerRadius: 9))
+            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(.white.opacity(0.22), lineWidth: 0.8))
     }
 }
 
@@ -62,9 +55,7 @@ final class RecordingTooltipPresenter {
                   !Task.isCancelled, let anchor, let parent = anchor.window,
                   parent.isVisible, let screen = parent.screen else { return }
 
-            let content = NSHostingView(rootView: RecordingTooltip(
-                filename: url.lastPathComponent, summary: details.summary
-            ))
+            let content = NSHostingView(rootView: RecordingTooltip(summary: details.summary))
             let visible = screen.visibleFrame.insetBy(dx: 6, dy: 6)
             let size = content.fittingSize
             let file = parent.convertToScreen(anchor.convert(anchor.bounds, to: nil))

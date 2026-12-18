@@ -94,8 +94,8 @@ up to 36 user-perceived characters** including the extension and any ellipsis.
 Measure in the rendering font. Truncate earlier for wide characters. Shorten
 the middle, keeping the time, any duplicate number and the extension. For
 example, `Studio rehearsal mix_2026-12-18_15-09-54.wav` becomes
-`Studio rehearsal mix…15-09-54.wav`. Never shorten the underlying URL, the
-accessible name or the filename in the tooltip.
+`Studio rehearsal mix…15-09-54.wav`. Keep the full filename in the underlying URL and
+accessible name. Show in Finder selects the original file.
 
 ## Visibility and interaction states
 
@@ -129,10 +129,11 @@ value and a reveal-only hint. The menu's accessible name includes the destinatio
 ### File details
 
 The [tooltip](../HomeRec/HomeRec/RecordingTooltip.swift) waits 320 ms after filename hover
-or focus, then reads metadata asynchronously. Wrap the full filename in 11 pt medium
-at 85% white, then “Last recording · 02:34 · 29.6 MB” in 10 pt at 72% white.
-Omit unknown duration and suppress unavailable details. Use 4 pt between lines,
-12 × 9 pt insets, 9 pt corners, an opaque 18.5% white background and a 0.8 pt
+or focus, then reads metadata asynchronously. Show only duration and file size
+on one line, such as “02:34 · 29.6 MB”, in 10 pt at 72% white. Use size alone
+when duration is unavailable. Omit the tooltip if the file cannot be read.
+Keep the filename on the capsule, even when truncated. Use 10 × 6 pt insets,
+9 pt corners, an opaque 18.5% white background and a 0.8 pt
 white border at 22%. Keep it arrowless and noninteractive. Center it 8 pt above
 the filename group, flip below if needed, cap width at 340 pt and leave 6 pt at screen
 edges. Dismiss on loss of both hover and focus, mouse down or removal.

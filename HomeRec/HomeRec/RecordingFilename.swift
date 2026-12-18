@@ -1,6 +1,6 @@
 import AppKit
 
-/// Presentation only. The file URL, tooltip and accessible name always use the full name.
+/// Presentation only. The file URL and accessible name always use the full name.
 struct RecordingFilename {
     static let characterLimit = 36
     let font: NSFont
