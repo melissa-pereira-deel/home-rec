@@ -1,0 +1,247 @@
+//
+//  ModelInstallTakeGateTests.swift
+//  HomeRecTests
+//
+//  An install next to a take. No step may start while the recorder's gate is
+//  closed; one that can be interrupted stops; one that can't finishes alone.
+//
+
+import Combine
+import CoreML
+import Foundation
+import os
+import Testing
+@testable import HomeRec
+
+@MainActor
+@Suite(.serialized, .enabled(if: StemsCoreMLGate.isEnabled, "HR_COREML=0: Core ML tests are run on the dev Mac"))
+struct ModelInstallTakeGateTests {
+
+    /// The archive alone, staged as the downloader leaves it.
+    private func stage(_ rig: ModelInstallRig) throws -> URL {
+        let staging = try rig.store.makeStaging()
+        try rig.harness.payload.write(to: staging.appending(path: ModelDownloader.archiveName))
+        return staging
+    }
+
+    @Test func aVerifiedArchiveWaitsForTheTakeToEnd() async throws {
+        let rig = try ModelInstallRig(isGateOpen: false)
+        defer { rig.cleanup() }
+        await rig.launch()
+        rig.manager.startDownload(rig.entry)
+        await waitUntil("the download") { rig.manager.state == .preparing }
+        await settle()
+
+        #expect(rig.manager.state == .preparing)
+        #expect(rig.spy.compileCount == 0 && rig.spy.loadCount == 0)
+        let staging = try #require(rig.names()?.first { $0.hasPrefix(ModelStore.stagingPrefix) })
+        #expect(rig.names(staging) == ["archive.aar"], "unpacked beside a take")
+
+        rig.takeGate.send(true)
+        await rig.settled()
+        #expect(rig.manager.state == .installed(version: "1.0.0"))
+    }
+
+    @Test func withNoGateBoundNothingStarts() async throws {
+        let rig = try ModelInstallRig()
+        defer { rig.cleanup() }
+        let manager = ModelManager(store: rig.store, catalog: rig.harness.catalog,
+                                   downloader: rig.harness.downloader(), environment: rig.spy.environment,
+                                   notificationCenter: rig.center)
+        await rig.launch(manager)
+        manager.startDownload(rig.entry)
+        await waitUntil("the download") { manager.state == .preparing }
+        await settle()
+        #expect(rig.spy.compileCount == 0)
+        manager.cancel()
+    }
+
+    @Test func aTakeThatStartsWhileUnpackingStopsItAndItStartsOverAfterwards() async throws {
+        let rig = try ModelInstallRig()
+        defer { rig.cleanup() }
+        let gate = ModelInstallGate()
+        gate.set(isOpen: true)
+        // The free-space check is the last thing before the first entry.
+        let checks = OSAllocatedUnfairLock(initialState: 0)
+        rig.spy.set {
+            $0.available = {
+                if checks.withLock({ $0 += 1; return $0 }) == 1 { gate.set(isOpen: false) }
+                return 1 << 50
+            }
+        }
+        let installer = ModelInstaller(store: rig.store, gate: gate, environment: rig.spy.environment)
+        let staging = try stage(rig)
+        let origin = ModelArchiveOrigin.catalog(rig.entry)
+
+        let install = Task { try await installer.install(stagedIn: staging, from: origin) }
+        await waitUntil("the unpacking to stop") { gate.waiterCount == 1 }
+
+        #expect(rig.names(staging.lastPathComponent) == ["archive.aar"], "partial files left, or the archive lost")
+        #expect(rig.spy.compileCount == 0)
+        gate.set(isOpen: true)
+        #expect(try await install.value.reference == rig.entry.reference)
+        #expect(checks.withLock { $0 } == 3, "two attempts to unpack, one compile")
+    }
+
+    /// Core ML can't be interrupted: the compile ends by itself, and nothing
+    /// follows it until the take does.
+    @Test func aTakeThatStartsDuringTheCompileStopsTheNextStep() async throws {
+        let rig = try ModelInstallRig()
+        defer { rig.cleanup() }
+        let compile = HoldPoint()
+        rig.spy.set { $0.beforeCompile = { await compile.pass() } }
+        await rig.launch()
+        rig.manager.startDownload(rig.entry)
+        await waitUntil("the compile") { compile.arrivals == 1 }
+
+        rig.takeGate.send(false)
+        compile.open()
+        let staging = try #require(rig.names()?.first { $0.hasPrefix(ModelStore.stagingPrefix) })
+        await waitUntil("the compile to finish") { rig.names(staging)?.contains("model.mlmodelc") == true }
+        await settle()
+        #expect(rig.receipt() == nil)
+        #expect(rig.spy.loadCount == 0)
+        #expect(rig.manager.state == .preparing)
+
+        rig.takeGate.send(true)
+        await rig.settled()
+        #expect(rig.manager.state == .installed(version: "1.0.0"))
+        #expect(rig.spy.compileCount == 1, "the finished compile was thrown away")
+    }
+
+    @Test func aTakeThatStartsAfterTheCommitHoldsBackTheWarmUp() async throws {
+        let rig = try ModelInstallRig()
+        defer { rig.cleanup() }
+        let gate = ModelInstallGate()
+        gate.set(isOpen: true)
+        // The receipt's date is read inside the commit.
+        rig.spy.set { $0.onNow = { gate.set(isOpen: false) } }
+        let installer = ModelInstaller(store: rig.store, gate: gate, environment: rig.spy.environment)
+        let staging = try stage(rig)
+        let origin = ModelArchiveOrigin.catalog(rig.entry)
+
+        let install = Task { try await installer.install(stagedIn: staging, from: origin) }
+        await waitUntil("the commit") { gate.waiterCount == 1 }
+
+        #expect(rig.receipt() != nil)
+        #expect(rig.spy.loadCount == 0)
+        gate.set(isOpen: true)
+        _ = try await install.value
+        #expect(rig.spy.loadCount == 1)
+    }
+
+    /// The model is loaded, and the take starts before the first prediction.
+    @Test func aTakeThatStartsDuringTheLoadHoldsBackThePrediction() async throws {
+        let rig = try ModelInstallRig()
+        defer { rig.cleanup() }
+        let gate = ModelInstallGate()
+        gate.set(isOpen: true)
+        rig.spy.set { $0.beforeLoad = { _ in gate.set(isOpen: false) } }
+        let installer = ModelInstaller(store: rig.store, gate: gate, environment: rig.spy.environment)
+        let staging = try stage(rig)
+        let origin = ModelArchiveOrigin.catalog(rig.entry)
+
+        let install = Task { try await installer.install(stagedIn: staging, from: origin) }
+        await waitUntil("the load to finish") { rig.spy.loadCount == 1 && gate.waiterCount == 1 }
+        install.cancel()
+        await #expect(throws: ModelInstallError.cancelled) { try await install.value }
+        #expect(rig.receipt() == nil, "an unproven model was kept")
+    }
+
+    @Test func noLoadStartsForAJobWhileTheGateIsClosed() async throws {
+        let rig = try ModelInstallRig()
+        defer { rig.cleanup() }
+        await rig.install()
+        let ready = try #require(rig.manager.readyModel)
+        rig.takeGate.send(false)
+        let loadModel = rig.manager.loader(for: ready)
+        let run = Task.detached { () -> Bool in
+            do { _ = try await loadModel(); return false } catch { return error is CancellationError }
+        }
+        await settle()
+        #expect(rig.spy.loadCount == 1)
+        run.cancel()
+        #expect(await run.value)
+    }
+
+    /// The archive may wait on disk for hours; what is installed is what is
+    /// there when the take ends, so that is what is checked.
+    @Test func anArchiveChangedWhileItWaitedIsRefused() async throws {
+        let rig = try ModelInstallRig(isGateOpen: false)
+        defer { rig.cleanup() }
+        await rig.launch()
+        rig.manager.startDownload(rig.entry)
+        await waitUntil("the download") { rig.manager.state == .preparing }
+        let staging = try #require(rig.names()?.first { $0.hasPrefix(ModelStore.stagingPrefix) })
+        var bytes = rig.harness.payload
+        bytes[bytes.count / 2] ^= 1
+        try bytes.write(to: rig.store.root.appending(path: "\(staging)/archive.aar"))
+
+        rig.takeGate.send(true)
+        await rig.settled()
+
+        #expect(rig.manager.state == .failed(.integrity))
+        #expect(rig.spy.compileCount == 0)
+    }
+}
+
+/// The gate by itself.
+@MainActor
+struct ModelInstallGateTests {
+
+    @Test func itIsClosedUntilToldOtherwiseAndReleasesEveryWaiter() async throws {
+        let gate = ModelInstallGate()
+        #expect(!gate.isOpen)
+        let waits = (0..<5).map { _ in Task { try await gate.waitUntilOpen() } }
+        await waitUntil("the waiters") { gate.waiterCount == 5 }
+        gate.set(isOpen: false)
+        #expect(gate.waiterCount == 5)
+        gate.set(isOpen: true)
+        for wait in waits { try await wait.value }
+        try await gate.waitUntilOpen()
+    }
+
+    @Test func aCancelledWaitEndsAndLeavesNoWaiter() async throws {
+        let gate = ModelInstallGate()
+        let wait = Task { try await gate.waitUntilOpen() }
+        await waitUntil("the waiter") { gate.waiterCount == 1 }
+        wait.cancel()
+        await #expect(throws: CancellationError.self) { try await wait.value }
+        #expect(gate.waiterCount == 0)
+        // Cancelled before it asks, with the gate open.
+        gate.set(isOpen: true)
+        let late = Task { withUnsafeCurrentTask { $0?.cancel() }; try await gate.waitUntilOpen() }
+        await #expect(throws: CancellationError.self) { try await late.value }
+    }
+
+    @Test func afterShutDownItNeverOpens() {
+        let gate = ModelInstallGate()
+        gate.set(isOpen: true)
+        gate.shutDown()
+        gate.set(isOpen: true)
+        #expect(!gate.isOpen)
+    }
+
+    /// Opening, closing and cancelling from different threads, for the Thread
+    /// Sanitizer: every wait ends, exactly once.
+    @Test func waitsCancellationsAndFlipsDoNotRace() async {
+        let gate = ModelInstallGate()
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { for i in 0..<2000 { gate.set(isOpen: i.isMultiple(of: 2)) } }
+            for i in 0..<200 {
+                group.addTask {
+                    let wait = Task { try? await gate.waitUntilOpen() }
+                    if i.isMultiple(of: 2) { wait.cancel() }
+                    if i.isMultiple(of: 5) { gate.set(isOpen: true) }
+                    await wait.value
+                }
+            }
+            group.addTask { for _ in 0..<200 { await Task.yield() }; gate.set(isOpen: true) }
+            // The flipper may end closed after the last opening: keep opening
+            // until every wait is through.
+            group.addTask { while gate.waiterCount > 0 || !gate.isOpen { gate.set(isOpen: true); await Task.yield() } }
+            await group.waitForAll()
+        }
+        #expect(gate.waiterCount == 0)
+    }
+}

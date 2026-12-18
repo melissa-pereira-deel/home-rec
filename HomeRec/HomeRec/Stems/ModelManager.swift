@@ -1,0 +1,435 @@
+//
+//  ModelManager.swift
+//  HomeRec
+//
+//  The one owner of the separation model's state: what is installed, what an
+//  install is doing, and why the last one failed. The Settings row binds to it,
+//  the stems queue asks it whether a model is ready, and the engine loads
+//  through it. `ModelInstaller` does the work; nothing here touches the disk.
+//
+//  Transitions:
+//
+//      launch            → installed(v)    a usable model is in the store
+//                        → preparing       the same, not yet warmed on this
+//                                          macOS build; then installed(v)
+//                        → notInstalled    nothing installed, something offered
+//                        → unavailable     nothing installed, nothing offered
+//      startDownload     → downloading → preparing → installed(v)
+//      a local archive   → preparing → installed(v)            (Debug only)
+//      any step fails    → failed(reason)
+//      cancel            → what was there before, at once: notInstalled, or
+//                          installed(v) if a usable model was
+//      installed(v) whose model will not load, even recompiled
+//                        → failed(other), and the model is deleted
+//      installed(v) whose folder was deleted by hand
+//                        → notInstalled, or unavailable
+//
+//  A failure or a cancel never takes away a model that was already usable. If a
+//  replacement for it fails, the state goes back to `installed`, and the
+//  reason stays in `lastInstallFailure`.
+//
+//  Cancelling. A download stops promptly. A Core ML compile can't be stopped,
+//  so the state changes at once and the compile finishes unseen; whatever it
+//  produced is deleted. A new install may be started meanwhile: it downloads
+//  straight away, and waits for the old one to clean up before it prepares.
+//
+//  Quit and updates never wait for any of this: nothing here is registered
+//  with either gate. On `willTerminate` the download is told to stop and no
+//  further step may start; what is left on disk is swept at the next launch.
+//
+
+import AppKit
+import Combine
+import CoreML
+import Foundation
+
+@MainActor
+final class ModelManager: ObservableObject, ModelInstalling {
+
+    /// Nil until the store has been read at launch.
+    private let subject = CurrentValueSubject<ModelInstallState?, Never>(nil)
+
+    private let catalog: ModelCatalog
+    private let supported: Set<String>
+    private let downloader: any ModelDownloading
+    private let gate: ModelInstallGate
+    private let installer: ModelInstaller
+    private let isModelInUse: @MainActor () -> Bool
+    private let notificationCenter: NotificationCenter
+
+    private var gateCancellable: AnyCancellable?
+    private var terminationObserver: (any NSObjectProtocol)?
+    private var isStarted = false
+    private var isTerminating = false
+
+    private enum OperationKind {
+        case install
+        /// Warming a model that was already installed.
+        case warmUp
+    }
+
+    private struct Operation {
+        let id: UUID
+        let kind: OperationKind
+        let task: Task<Void, Never>
+    }
+
+    /// The operation the state describes. Work that outlives a cancel no
+    /// longer matches it, and its results are dropped.
+    private var current: Operation?
+    /// The last operation begun, finished or not. The next one prepares only
+    /// after it, so two never write the same folders.
+    private var lastTask: Task<Void, Never>?
+    /// The usable model on disk, whatever the state shows. During an install
+    /// it is the one that was there before.
+    private var usable: ReadyStemModel?
+    private var pendingLocalArchive: LocalModelArchive?
+
+    /// The most recent install failure, kept after the state has moved on, for
+    /// the support report. In memory only: it starts empty at each launch.
+    private(set) var lastInstallFailure: ModelInstallFailure?
+
+    /// Reads and creates nothing; `start()` does the first read.
+    ///
+    /// - Parameters:
+    ///   - isModelInUse: whether a separation may be using the installed model.
+    ///     A local archive, which can replace it, is refused while it is.
+    init(
+        store: ModelStore,
+        catalog: ModelCatalog,
+        downloader: any ModelDownloading,
+        supported: Set<String> = ModelContract.supported,
+        environment: ModelInstallEnvironment = .live,
+        notificationCenter: NotificationCenter = .default,
+        isModelInUse: @escaping @MainActor () -> Bool = { false }
+    ) {
+        self.catalog = catalog
+        self.supported = supported
+        self.downloader = downloader
+        self.isModelInUse = isModelInUse
+        self.notificationCenter = notificationCenter
+        gate = ModelInstallGate()
+        installer = ModelInstaller(store: store, gate: gate, environment: environment)
+        terminationObserver = notificationCenter.addObserver(
+            forName: NSApplication.willTerminateNotification, object: nil, queue: nil
+        ) { [weak self] _ in
+            // AppKit posts it on the main thread, synchronously, before exit.
+            MainActor.assumeIsolated { self?.applicationWillTerminate() }
+        }
+    }
+
+    isolated deinit {
+        if let terminationObserver { notificationCenter.removeObserver(terminationObserver) }
+    }
+
+    // MARK: - Wiring
+
+    /// Subscribes to the recorder's gate: no step of an install, and no model
+    /// load, starts while it is closed. Pass
+    /// `RecorderViewModel.allowsProcessTerminationPublisher` as it is, with no
+    /// `receive(on:)`, which would let a step start after a take had. Until
+    /// the first value the gate is closed.
+    func bind(recordingGate: AnyPublisher<Bool, Never>) {
+        gateCancellable = recordingGate.sink { [gate] isOpen in
+            gate.set(isOpen: isOpen)
+        }
+    }
+
+    /// Sweeps the store and reads what is installed, off the main actor. Call
+    /// once, after `bind`.
+    ///
+    /// Until it has answered, `state` is `.unavailable`, `isModelReady` is
+    /// false and `statePublisher` is silent, so nothing that reacts to a
+    /// missing model (the queue clears itself) can mistake "not read yet" for
+    /// it.
+    func start() {
+        guard !isStarted else { return }
+        isStarted = true
+        let (installer, catalog, supported) = (installer, catalog, supported)
+        lastTask = Task(priority: .utility) {
+            let found = await installer.launch(catalog: catalog, supported: supported)
+            guard !isTerminating else { return }
+            usable = found
+            if let found, installer.needsWarmUp(found) {
+                rewarm(found)
+            } else {
+                settle()
+            }
+        }
+    }
+
+    // MARK: - State
+
+    var state: ModelInstallState { subject.value ?? .unavailable }
+
+    /// Whether the store has been read, so that `state` means something.
+    var isStateKnown: Bool { subject.value != nil }
+
+    /// The current state followed by every change, without repeats. Silent
+    /// until the store has been read at launch. `state` already holds a value
+    /// when it is delivered.
+    var statePublisher: AnyPublisher<ModelInstallState, Never> {
+        subject.compactMap { $0 }.removeDuplicates().eraseToAnyPublisher()
+    }
+
+    var offeredEntry: ModelEntry? { catalog.recommended(supported: supported) }
+
+    /// The installed model and its contract: non-nil exactly while the state
+    /// is `.installed`. Everything needed to build an engine.
+    var readyModel: ReadyStemModel? {
+        if case .installed = subject.value { return usable }
+        return nil
+    }
+
+    /// For the queue's `isModelReady`.
+    var isModelReady: Bool { readyModel != nil }
+
+    /// For the support report: the installed model, or the one offered when
+    /// none is.
+    var modelReference: String? { usable?.reference ?? offeredEntry?.reference }
+
+    private func publish(_ state: ModelInstallState) {
+        guard subject.value != state else { return }
+        objectWillChange.send()
+        subject.send(state)
+    }
+
+    /// The state with nothing in progress.
+    private var settledState: ModelInstallState { catalog.launchState(installed: usable?.installed, supported: supported) }
+
+    private func settle(failure: ModelInstallFailure? = nil) {
+        current = nil
+        if let failure { lastInstallFailure = failure }
+        if let failure, usable == nil {
+            publish(.failed(failure))
+        } else {
+            publish(settledState)
+        }
+        startPendingLocalArchive()
+    }
+
+    // MARK: - Operations
+
+    /// Starts an operation and makes it the current one. `body` gets its id,
+    /// and the operation before it to wait for.
+    private func begin(_ kind: OperationKind, showing initial: ModelInstallState,
+                       _ body: @escaping @MainActor (_ id: UUID, _ previous: Task<Void, Never>?) async -> Void) {
+        let id = UUID()
+        let previous = lastTask
+        // At `.utility`, never inherited from the click that started it: Core
+        // ML would take that priority too, beside whatever take comes next.
+        let task = Task(priority: .utility) { await body(id, previous) }
+        current = Operation(id: id, kind: kind, task: task)
+        lastTask = task
+        publish(initial)
+    }
+
+    private func isCurrent(_ id: UUID) -> Bool { current?.id == id }
+
+    func startDownload(_ entry: ModelEntry) {
+        guard !isTerminating, canStartDownload,
+              catalog.entry(id: entry.id, version: entry.version, supported: supported) == entry else { return }
+        let (installer, catalog, supported, downloader) = (installer, catalog, supported, downloader)
+        begin(.install, showing: .downloading(received: 0, total: entry.archiveBytes)) { id, previous in
+            let permit: ModelDownloadPermit
+            do throws(ModelInstallError) {
+                permit = try await installer.permit(for: entry, in: catalog, supported: supported)
+            } catch {
+                return self.failed(id, error.installFailure)
+            }
+            let archive: DownloadedModelArchive
+            do throws(ModelDownloadError) {
+                archive = try await downloader.download(permit) { [weak self] progress in
+                    guard let self, self.isCurrent(id) else { return }
+                    self.publish(progress.installState)
+                }
+            } catch {
+                // Logged, and its files deleted, by the downloader.
+                return self.failed(id, error.installFailure)
+            }
+            if self.isCurrent(id) { self.publish(.preparing) }
+            await previous?.value
+            await self.install(stagedIn: archive.staging, from: .catalog(entry), as: id)
+        }
+    }
+
+    private var canStartDownload: Bool {
+        switch subject.value {
+        case .notInstalled, .failed: true
+        default: false
+        }
+    }
+
+    func cancel() {
+        pendingLocalArchive = nil
+        guard let current else { return }
+        // Reaches a download too, through its caller's cancellation.
+        current.task.cancel()
+        settle()
+    }
+
+    private func install(stagedIn staging: URL, from origin: ModelArchiveOrigin, as id: UUID) async {
+        do {
+            let model = try await installer.install(stagedIn: staging, from: origin)
+            guard isCurrent(id) else {
+                // Cancelled in the instant it finished.
+                await installer.discard(model)
+                return await reread()
+            }
+            usable = model
+            settle()
+        } catch {
+            // A replacement of the same version may have taken the old model's
+            // place before it failed, so what is left is read, not assumed.
+            if usable != nil { await reread() }
+            failed(id, error.installFailure)
+        }
+    }
+
+    /// Ends operation `id`. `failure` is nil when it was cancelled rather than
+    /// failed; nothing is shown for one that is no longer current.
+    private func failed(_ id: UUID, _ failure: ModelInstallFailure?) {
+        guard isCurrent(id), !isTerminating else { return }
+        settle(failure: failure)
+    }
+
+    /// Warms an installed model outside any job. Jobs wait while the state is
+    /// `.preparing`.
+    private func rewarm(_ model: ReadyStemModel) {
+        let installer = installer
+        begin(.warmUp, showing: .preparing) { id, _ in
+            do throws(ModelInstallError) {
+                let warmed = try await installer.rewarm(model)
+                guard self.isCurrent(id) else { return }
+                self.usable = warmed
+                self.settle()
+            } catch {
+                guard self.isCurrent(id) else { return }
+                // A model whose warm-up merely failed stays: the engine checks
+                // every segment it gets. One that can't be loaded goes.
+                await self.drop(model, because: error)
+                self.failed(id, error.installFailure)
+            }
+        }
+    }
+
+    /// Reads the store again, and corrects the state unless an operation owns
+    /// it. A failure on show stays until there is a model to replace it.
+    private func reread() async {
+        usable = await installer.current(catalog: catalog, supported: supported)
+        guard current == nil, !isTerminating else { return }
+        if case .failed = subject.value, usable == nil { return }
+        publish(settledState)
+    }
+
+    /// Forgets an installed model that can't be used any more, deleting it
+    /// when its files are what is wrong. The caller publishes the outcome.
+    private func drop(_ model: ReadyStemModel, because error: ModelInstallError) async {
+        guard error.condemnsTheModel || error == .missing else { return }
+        if error.condemnsTheModel { await installer.discard(model) }
+        usable = await installer.current(catalog: catalog, supported: supported)
+    }
+
+    // MARK: - Local archive (developer)
+
+    #if DEBUG
+    /// Installs a converted model already on this Mac, through the same path
+    /// as a download, with no network and no catalog entry.
+    ///
+    /// Exists only in Debug builds, like the switch that turns Stems on before
+    /// it ships: a shipped app installs nothing but the models it pins.
+    ///
+    /// May be called before `start()` has answered, or while the installed
+    /// model is being warmed; it then runs next. Does nothing if this exact
+    /// archive is already installed, so it can be called at every launch.
+    ///
+    /// - Returns: false if it was refused, because an install is in progress
+    ///   or a separation may be using the model it would replace.
+    @discardableResult
+    func installLocalArchive(_ archive: LocalModelArchive) -> Bool {
+        guard !isTerminating else { return false }
+        if subject.value == nil || current?.kind == .warmUp {
+            pendingLocalArchive = archive
+            return true
+        }
+        guard current == nil, !isModelInUse() else { return false }
+        pendingLocalArchive = archive
+        startPendingLocalArchive()
+        return true
+    }
+    #endif
+
+    private func startPendingLocalArchive() {
+        guard let archive = pendingLocalArchive, !isTerminating else { return }
+        pendingLocalArchive = nil
+        if let receipt = usable?.installed.receipt, receipt.source == .localArchive,
+           receipt.archiveSHA256 == archive.expectedSHA256 { return }
+        let installer = installer
+        begin(.install, showing: .preparing) { id, previous in
+            await previous?.value
+            do throws(ModelInstallError) {
+                let staging = try await installer.stage(archive)
+                await self.install(stagedIn: staging, from: .local(archive), as: id)
+            } catch {
+                self.failed(id, error.installFailure)
+            }
+        }
+    }
+
+    // MARK: - Using the model
+
+    /// How an engine built for `model` loads it: `CoreMLSeparationEngine`'s
+    /// `loadModel`.
+    ///
+    /// Recompiles once per macOS build if it won't load. If it still won't, or
+    /// its folder is gone, the state has already changed when this throws, so
+    /// the queue learns of the missing model before the attempt ends.
+    func loader(for model: ReadyStemModel) -> CoreMLSeparationEngine.ModelLoader {
+        StemModelLoading(installer: installer, model: model, failed: { [weak self] error in
+            await self?.loadFailed(error, of: model)
+        }).load
+    }
+
+    private func loadFailed(_ error: ModelInstallError, of model: ReadyStemModel) async {
+        guard !isTerminating, current == nil, usable?.compiledURL == model.compiledURL else { return }
+        await drop(model, because: error)
+        guard current == nil else { return }
+        settle(failure: error.installFailure)
+    }
+
+    /// Checks the store again and corrects the state, for a model folder
+    /// deleted (or put back) by hand. Cheap enough to call whenever the app
+    /// comes forward; does nothing during an install.
+    func refresh() async {
+        guard subject.value != nil, current == nil, !isTerminating else { return }
+        await reread()
+    }
+
+    // MARK: - Quit
+
+    /// Returns at once; nothing waits for what it stops.
+    private func applicationWillTerminate() {
+        isTerminating = true
+        gate.shutDown()
+        downloader.cancel()
+    }
+}
+
+/// One model's loader. A type rather than a closure, because the engine's
+/// loader runs on the engine's executor and a closure literal is inferred to
+/// run on the concurrency pool.
+private nonisolated struct StemModelLoading: Sendable {
+    let installer: ModelInstaller
+    let model: ReadyStemModel
+    let failed: @MainActor @Sendable (ModelInstallError) async -> Void
+
+    func load() async throws -> sending MLModel {
+        do throws(ModelInstallError) {
+            return try await installer.load(model)
+        } catch {
+            if error == .cancelled { throw CancellationError() }
+            await failed(error)
+            throw SeparationError.modelUnavailable
+        }
+    }
+}
