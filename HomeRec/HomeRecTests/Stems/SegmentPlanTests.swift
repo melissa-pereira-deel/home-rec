@@ -17,6 +17,11 @@ struct SegmentPlanTests {
     /// and tiny exhaustive ones (odd and even `L`, transition power 2).
     static let caseIndices = Array(0..<19)
 
+    @Test("The parameterised range covers every recorded plan")
+    func everyRecordedPlanIsTested() throws {
+        #expect(try F1Fixtures.reference().plans.count == Self.caseIndices.count)
+    }
+
     @Test("Chunks, padding, trims and weights equal apply_model's", arguments: caseIndices)
     func matchesApplyModel(index: Int) throws {
         let ref = try F1Fixtures.reference().plans[index]
@@ -118,6 +123,44 @@ struct SegmentPlanTests {
             #expect(chunk.trimLeft + chunk.length + chunk.trimRight == segment)
             #expect(chunk.padLeft + chunk.sourceRange.count + chunk.padRight == segment)
         }
+    }
+
+    /// The engine reads windows from an input ring whose first element is some
+    /// later track frame, not frame 0. Each window must equal the one filled from
+    /// the whole track, including when the ring starts exactly at the window's
+    /// first real sample and when the window starts before the track.
+    @Test("fillWindow honours a non-zero sourceFirstFrame", arguments: [
+        // (segment, frames, chunk, ring starts this many frames before sourceRange)
+        (22_050, 200_000, 0, 0),        // window straddles the track (and ring) start
+        (22_050, 200_000, 1, 0),        // ring starts exactly at the first real sample
+        (22_050, 200_000, 1, 1_234),
+        (22_050, 200_000, 4, 7),
+        (22_050, 30_000, 1, 0),         // short last chunk: zeros on the right
+        (22_050, 30_000, 1, 99),
+    ])
+    func fillWindowFromRing(segment: Int, frames: Int, chunkIndex: Int, lead: Int) {
+        let plan = SegmentPlan(totalFrames: frames, segmentLength: segment, overlap: 0.25)
+        let chunk = plan.chunk(chunkIndex)
+        let track = (0..<frames).map { Float($0 + 1) }
+        let first = max(0, chunk.sourceRange.lowerBound - lead)
+        // A ring-sized buffer: the track from `first` on, then unrelated data, so a
+        // window read from the wrong place shows up instead of running off the end.
+        let ring = Array(track[first...]) + [Float](repeating: -1, count: 2 * segment)
+
+        var expected = [Float](repeating: .nan, count: segment)
+        var actual = [Float](repeating: .nan, count: segment)
+        track.withUnsafeBufferPointer { source in
+            expected.withUnsafeMutableBufferPointer {
+                plan.fillWindow(for: chunk, from: source, sourceFirstFrame: 0, into: $0)
+            }
+        }
+        ring.withUnsafeBufferPointer { source in
+            actual.withUnsafeMutableBufferPointer {
+                plan.fillWindow(for: chunk, from: source, sourceFirstFrame: first, into: $0)
+            }
+        }
+        #expect(actual == expected)
+        #expect(actual[chunk.padLeft] == Float(chunk.sourceRange.lowerBound + 1))
     }
 
     @Test("Frames before finalisedThrough(k) receive no later contribution", arguments: [
