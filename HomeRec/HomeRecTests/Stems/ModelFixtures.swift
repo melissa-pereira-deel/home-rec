@@ -43,17 +43,16 @@ nonisolated struct TemporaryModelStore {
     let base: URL
     let store: ModelStore
 
-    init(moveItem: (@Sendable (URL, URL) throws -> Void)? = nil,
+    init(fileOperations: ModelStoreFileOperations = .system,
          now: @escaping @Sendable () -> Date = { ModelFixtures.fixedDate }) {
         base = FileManager.default.temporaryDirectory
             .appending(path: "ModelStoreTests-\(UUID().uuidString)", directoryHint: .isDirectory)
-        let root = ModelStore.root(inApplicationSupport: base)
-        if let moveItem {
-            store = ModelStore(root: root, moveItem: moveItem, now: now)
-        } else {
-            store = ModelStore(root: root, now: now)
-        }
+        store = ModelStore(root: ModelStore.root(inApplicationSupport: base), fileOperations: fileOperations, now: now)
     }
+
+    /// The same directory as a store with the real file operations, as the
+    /// next launch would build it.
+    var relaunched: ModelStore { ModelStore(root: root) }
 
     var root: URL { store.root }
 
@@ -62,7 +61,8 @@ nonisolated struct TemporaryModelStore {
     /// Installs through the real staging and commit path, with a stand-in
     /// compiled model.
     @discardableResult
-    func install(_ receipt: ModelReceipt, compiled: Bool = true) throws -> InstalledModel {
+    func install(_ receipt: ModelReceipt, compiled: Bool = true, using store: ModelStore? = nil) throws -> InstalledModel {
+        let store = store ?? self.store
         let staging = try store.makeStaging()
         let package = staging.appending(path: ModelStore.packageName, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: package, withIntermediateDirectories: false)

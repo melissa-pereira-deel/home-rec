@@ -32,8 +32,9 @@ nonisolated enum ModelContract {
     /// an HTDemucs-shaped network.
     static let cacSTFTHTDemucsV1 = "cac-stft-htdemucs-v1"
 
-    /// Every contract id this build can run.
-    static let supported: Set<String> = [cacSTFTHTDemucsV1]
+    /// Every contract id this build can run: the engine's own list, so the
+    /// catalog, the store and the engine's validator cannot disagree.
+    static var supported: Set<String> { StemModelContract.supportedIDs }
 }
 
 // MARK: - Entries

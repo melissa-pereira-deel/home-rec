@@ -94,10 +94,12 @@ struct ModelStoreTests {
     }
 
     @Test func aCommitInterruptedBeforeTheRenameLeavesNoVersionAndOnlySweepableStaging() throws {
-        let temp = TemporaryModelStore(moveItem: { _, _ in throw CocoaError(.fileWriteUnknown) })
+        var operations = ModelStoreFileOperations.system
+        operations.renamex = { _, _, _ in throw POSIXError(.EIO) }
+        let temp = TemporaryModelStore(fileOperations: operations)
         defer { temp.cleanup() }
 
-        #expect(throws: CocoaError.self) { try temp.install(F.receipt(for: F.entry())) }
+        #expect(throws: POSIXError.self) { try temp.install(F.receipt(for: F.entry())) }
         #expect(!temp.exists("htdemucs-4s/1.0.0"))
         #expect(temp.store.installedModels(in: ModelCatalog(entries: [F.entry()]), supported: F.supported) == [])
         let leftovers = try temp.contents().filter { $0.hasPrefix(".staging-") }
@@ -109,10 +111,13 @@ struct ModelStoreTests {
 
     @Test func aFailedReplaceRestoresTheVersionItWasReplacing() throws {
         let failNext = FailSwitch()
-        let temp = TemporaryModelStore(moveItem: { from, to in
+        var operations = ModelStoreFileOperations.system
+        operations.renamex = { _, _, _ in throw POSIXError(.ENOTSUP) }
+        operations.move = { from, to in
             if from.lastPathComponent.hasPrefix(".staging-"), failNext.isOn { throw CocoaError(.fileWriteUnknown) }
             try FileManager.default.moveItem(at: from, to: to)
-        })
+        }
+        let temp = TemporaryModelStore(fileOperations: operations)
         defer { temp.cleanup() }
         let original = try temp.install(F.receipt(for: F.entry(), installedAt: F.fixedDate))
         let before = try temp.snapshot(of: original.directory)
