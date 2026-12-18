@@ -46,10 +46,12 @@ struct ModelInstallPartsTests {
         }
     }
 
-    /// Deleting a user's download is only right when its files are the problem.
-    @Test func onlyAModelThatCannotBeUsedIsCondemned() {
-        let condemned = Self.failures.map(\.0).filter(\.condemnsTheModel)
-        #expect(condemned == [.unusable(.compile), .unusable(.contract), .unusable(.load)])
+    /// Deleting a user's download is only right on proof that its files are the
+    /// problem, and not loading is no proof.
+    @Test func onlyAModelProvedWrongIsCondemnedAndOneThatWillNotLoadIsSetAside() {
+        let failures = Self.failures.map(\.0)
+        #expect(failures.filter(\.condemnsTheModel) == [.unusable(.contract), .unusable(.nonFinite)])
+        #expect(failures.filter(\.setsTheModelAside) == [.unusable(.compile), .unusable(.load)])
     }
 
     // MARK: - Receipt
@@ -93,6 +95,20 @@ struct ModelInstallPartsTests {
         let older = try ModelStore.makeDecoder().decode(ModelReceipt.self, from: JSONSerialization.data(withJSONObject: json))
         #expect(older.contractMetadata == nil && older.warmedOnOSBuild == nil)
         #expect(older.schema == ModelReceipt.currentSchema)
+    }
+
+    @Test func recompilesAreCountedPerOSBuildAndAnUncountedOneIsOne() throws {
+        var receipt = receipt(Self.metadata)
+        #expect(receipt.recompiles(on: "25G83") == 0)
+        receipt.recompiledOnOSBuild = "25G83"
+        #expect(receipt.recompiles(on: "25G83") == 1, "written before they were counted")
+        receipt.countRecompile(on: "25G83")
+        #expect(receipt.recompiles(on: "25G83") == 2)
+        let decoded = try ModelStore.makeDecoder().decode(ModelReceipt.self, from: ModelStore.makeEncoder().encode(receipt))
+        #expect(decoded.recompiles(on: "25G83") == 2)
+        #expect(receipt.recompiles(on: "26B200") == 0, "a new macOS is a new chance")
+        receipt.countRecompile(on: "26B200")
+        #expect(receipt.recompiles(on: "26B200") == 1)
     }
 
     @Test func updatingAReceiptStartsFromTheOneOnDisk() throws {

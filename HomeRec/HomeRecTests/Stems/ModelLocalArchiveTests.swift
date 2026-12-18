@@ -161,10 +161,36 @@ struct ModelLocalArchiveTests {
 
         rig.manager.cancel()
 
-        #expect(rig.manager.readyModel == first)
+        // The old model is still there, but not to be loaded beside whatever
+        // Core ML is still doing.
+        #expect(rig.manager.isModelInstalled)
+        await settle()
+        #expect(!rig.manager.isModelReady)
         compile.open()
-        await waitUntil("the cleanup") { rig.names() == ["local"] }
+        await waitUntil("the old model to be ready", timeout: ModelInstallRig.coreMLTimeout) { rig.manager.isModelReady }
         #expect(rig.manager.readyModel == first)
+        #expect(rig.names() == ["local"])
+        #expect(rig.names("local") == [first.modelID.version])
+    }
+
+    /// Set aside is not gone: another installed model is used meanwhile.
+    @Test func aModelThatWillNotLoadGivesWayToAnotherThatIsInstalled() async throws {
+        let rig = try ModelInstallRig()
+        defer { rig.cleanup() }
+        await rig.install()
+        rig.manager.installLocalArchive(try archive("gains"))
+        await rig.settled()
+        let local = try #require(rig.manager.readyModel)
+        await rig.relaunch()
+        let catalog = try #require(rig.manager.readyModel)
+        #expect(catalog.reference == rig.entry.reference)
+        try rig.damageCompiledModel()
+        rig.spy.set { $0.beforeCompile = { throw SeparationError.modelUnavailable } }
+
+        await #expect(throws: SeparationError.modelUnavailable) { _ = try await rig.manager.loader(for: catalog)() }
+
+        #expect(rig.manager.readyModel?.reference == local.reference)
+        #expect(rig.receipt() != nil)
     }
 
     @Test func itIsRefusedWhileASeparationMayBeUsingTheModel() async throws {

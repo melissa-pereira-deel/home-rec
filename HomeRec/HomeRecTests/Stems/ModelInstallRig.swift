@@ -36,12 +36,24 @@ nonisolated final class InstallSpy: Sendable {
         var osBuild = "25A100"
         var available: @Sendable () -> Int64? = { 1 << 50 }
         var onNow: (@Sendable () -> Void)?
+        /// Read when an environment is made. Nil: Core ML itself.
+        var predictionCall: CoreMLSeparationEngine.PredictionCall?
+        var loaded: [WeakModel] = []
+    }
+
+    /// A model handed out, without keeping it alive.
+    final class WeakModel: @unchecked Sendable {
+        private weak var model: MLModel?
+        init(_ model: MLModel) { self.model = model }
+        var isAlive: Bool { model != nil }
     }
 
     let state = OSAllocatedUnfairLock(uncheckedState: State())
 
     var compileCount: Int { state.withLock { $0.compiles.count } }
     var loadCount: Int { state.withLock { $0.loads.count } }
+    /// Loaded models that still take up memory.
+    var modelsAlive: Int { state.withLock { $0.loaded.filter(\.isAlive).count } }
     var compiles: [Call] { state.withLock { $0.compiles } }
     var loads: [Call] { state.withLock { $0.loads } }
 
@@ -72,7 +84,10 @@ nonisolated final class InstallSpy: Sendable {
             return state.beforeLoad
         }
         try await before?(compiled)
-        return try await ModelInstallEnvironment.loadWithCoreML(compiled, units: units)
+        let model = try await ModelInstallEnvironment.loadWithCoreML(compiled, units: units)
+        let reference = WeakModel(model)
+        state.withLock { $0.loaded.append(reference) }
+        return model
     }
 
     var environment: ModelInstallEnvironment {
@@ -80,6 +95,7 @@ nonisolated final class InstallSpy: Sendable {
         environment.computeUnits = .cpuOnly
         environment.compile = compile
         environment.load = load
+        environment.predictionCall = state.withLock { $0.predictionCall }
         environment.availableBytes = { [self] _ in state.withLock { $0.available }() }
         environment.osBuild = { [self] in state.withLock { $0.osBuild } }
         environment.now = { [self] in
@@ -127,13 +143,23 @@ final class ModelInstallRig {
     let spy = InstallSpy()
     let takeGate: CurrentValueSubject<Bool, Never>
     let center = NotificationCenter()
+    let clock = ManualPollClock()
+    /// No delays unless a test is about them; the clock above never moves by
+    /// itself.
+    var policy = StemsRunPolicy(delayAtLaunch: 0, delayAfterTake: 0)
     var isModelInUse = false
     private(set) var manager: ModelManager!
+    /// For any wait on a real compile or load: CI's runner has about three
+    /// cores and takes many times longer over one than a developer's Mac.
+    nonisolated static let coreMLTimeout: Duration = .seconds(30)
 
     /// - Parameters:
     ///   - standIn: the archive the server has and the catalog pins.
     ///   - handler: how the server answers; serves the archive by default.
-    init(_ standIn: String = "identity", isGateOpen: Bool = true, handler: StubServer.Handler? = nil) throws {
+    ///   - policy: the delays of the managers it makes.
+    init(_ standIn: String = "identity", isGateOpen: Bool = true, policy: StemsRunPolicy? = nil,
+         handler: StubServer.Handler? = nil) throws {
+        if let policy { self.policy = policy }
         let payload = try Data(contentsOf: StemFixtures.url(of: "standin-\(standIn).aar"))
         harness = DownloadHarness(payload: payload, handler: handler)
         takeGate = CurrentValueSubject(isGateOpen)
@@ -150,7 +176,8 @@ final class ModelInstallRig {
         let manager = ModelManager(
             store: store ?? harness.store, catalog: catalog ?? harness.catalog,
             downloader: harness.downloader(), supported: supported, environment: spy.environment,
-            notificationCenter: center, isModelInUse: { [weak self] in self?.isModelInUse ?? false })
+            notificationCenter: center, policy: policy, clock: clock, uptime: { [clock] in clock.now },
+            isModelInUse: { [weak self] in self?.isModelInUse ?? false })
         manager.bind(recordingGate: takeGate.eraseToAnyPublisher())
         return manager
     }
@@ -178,7 +205,7 @@ final class ModelInstallRig {
 
     func settled(_ manager: ModelManager? = nil) async {
         let manager = manager ?? self.manager!
-        await waitUntil("the install to end", timeout: .seconds(30)) {
+        await waitUntil("the install to end", timeout: Self.coreMLTimeout) {
             switch manager.state {
             case .downloading, .preparing: false
             default: true

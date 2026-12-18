@@ -57,7 +57,7 @@ struct ModelManagerLifecycleTests {
         #expect(rig.manager.state == .notInstalled)
 
         compile.open()
-        await waitUntil("the cleanup") { rig.names() == [ModelStore.acknowledgmentsName] }
+        await waitUntil("the cleanup", timeout: ModelInstallRig.coreMLTimeout) { rig.names() == [ModelStore.acknowledgmentsName] }
         await settle()
         #expect(rig.manager.state == .notInstalled)
         #expect(rig.spy.loadCount == 0)
@@ -72,14 +72,14 @@ struct ModelManagerLifecycleTests {
         rig.spy.set { $0.beforeLoad = { _ in await load.pass() } }
         await rig.launch()
         rig.manager.startDownload(rig.entry)
-        await waitUntil("the warm-up") { load.arrivals == 1 }
+        await waitUntil("the warm-up", timeout: ModelInstallRig.coreMLTimeout) { load.arrivals == 1 }
         #expect(rig.receipt() != nil)
         #expect(rig.manager.state == .preparing, "not ready before it is warm")
 
         rig.manager.cancel()
         load.open()
 
-        await waitUntil("the model to go") { rig.names() == [ModelStore.acknowledgmentsName] }
+        await waitUntil("the model to go", timeout: ModelInstallRig.coreMLTimeout) { rig.names() == [ModelStore.acknowledgmentsName] }
         #expect(rig.manager.state == .notInstalled)
     }
 
@@ -92,7 +92,7 @@ struct ModelManagerLifecycleTests {
         rig.spy.set { $0.beforeLoad = { _ in await load.pass() } }
         await rig.launch()
         rig.manager.startDownload(rig.entry)
-        await waitUntil("the warm-up") { load.arrivals == 1 }
+        await waitUntil("the warm-up", timeout: ModelInstallRig.coreMLTimeout) { load.arrivals == 1 }
         rig.manager.cancel()
         let log = StateLog(rig.manager)
 
@@ -242,7 +242,7 @@ struct ModelManagerLifecycleTests {
         let next = rig.makeManager()
         let log = StateLog(next)
         await rig.launch(next)
-        await waitUntil("the warm-up") { load.arrivals == 1 }
+        await waitUntil("the warm-up", timeout: ModelInstallRig.coreMLTimeout) { load.arrivals == 1 }
         #expect(next.state == .preparing)
         #expect(!next.isModelReady, "jobs wait for the warm-up")
         // Recorded before the load: a load that kills the app is not repeated.
@@ -283,44 +283,172 @@ struct ModelManagerLifecycleTests {
         rig.spy.set { $0.beforeLoad = { _ in await load.pass() } }
         let next = rig.makeManager()
         await rig.launch(next)
-        await waitUntil("the warm-up") { load.arrivals == 1 }
+        await waitUntil("the warm-up", timeout: ModelInstallRig.coreMLTimeout) { load.arrivals == 1 }
 
         next.cancel()
 
-        #expect(next.state == .installed(version: "1.0.0"))
-        load.open()
+        // The load can't be stopped. Until it has returned and its model is
+        // gone, "installed" would let a job load a second one beside it.
         await settle()
+        #expect(next.state == .preparing)
+        #expect(!next.isModelReady && next.isModelInstalled)
+        load.open()
+        await waitUntil("the warm-up to end", timeout: ModelInstallRig.coreMLTimeout) { next.isModelReady }
         #expect(next.state == .installed(version: "1.0.0"))
+        #expect(rig.spy.modelsAlive == 0)
+        #expect(next.lastInstallFailure == nil, "a cancel is not a failure")
         #expect(rig.receipt() != nil)
+    }
+
+    /// A warm-up that only waits has nothing to let go of.
+    @Test func cancellingAWarmUpThatHasNotBegunIsDoneAtOnceAndLeavesItForTheNextLaunch() async throws {
+        let rig = try ModelInstallRig()
+        defer { rig.cleanup() }
+        await rig.install()
+        rig.spy.set { $0.osBuild = "26B200" }
+        rig.policy = StemsRunPolicy()
+        let next = rig.makeManager()
+        await rig.launch(next)
+        await waitUntil("the launch delay") { rig.clock.sleeperCount == 1 }
+
+        next.cancel()
+
+        await waitUntil("the model to be ready") { next.isModelReady }
+        #expect(rig.spy.loadCount == 1, "only the install's own")
+        #expect(rig.receipt()?.warmedOnOSBuild == "25A100")
+    }
+
+    /// Nobody waits for this warm-up, so it keeps out of the launch's way, and
+    /// a take recorded meanwhile is worth queueing.
+    @Test func theWarmUpAfterAnOSUpdateWaitsOutTheLaunchDelayAndATakesWithoutAddingThem() async throws {
+        let rig = try ModelInstallRig()
+        defer { rig.cleanup() }
+        await rig.install()
+        rig.spy.set { $0.osBuild = "26B200" }
+        rig.policy = StemsRunPolicy()
+        let next = rig.makeManager()
+        await rig.launch(next)
+        await waitUntil("the launch delay") { rig.clock.nextDeadline == 10 }
+        #expect(next.state == .preparing)
+        #expect(next.isModelInstalled && !next.isModelReady)
+
+        rig.takeGate.send(false)
+        rig.clock.advance(by: 8)
+        rig.takeGate.send(true)
+        await waitUntil("the delay after the take beside the launch's") { rig.clock.sleeperCount == 2 }
+        rig.clock.advance(by: 4.9)
+        await settle()
+        #expect(rig.spy.loadCount == 1, "started within five seconds of a take")
+        rig.clock.advance(by: 0.1)
+        await rig.settled(next)
+        #expect(next.state == .installed(version: "1.0.0"))
+        #expect(rig.spy.loadCount == 2)
+        #expect(rig.clock.now == 13)
+    }
+
+    @Test func theWarmUpAfterAnOSUpdateStartsTenSecondsAfterLaunch() async throws {
+        let rig = try ModelInstallRig()
+        defer { rig.cleanup() }
+        await rig.install()
+        rig.spy.set { $0.osBuild = "26B200" }
+        rig.policy = StemsRunPolicy()
+        let next = rig.makeManager()
+        await rig.launch(next)
+        await waitUntil("the launch delay") { rig.clock.sleeperCount == 1 }
+        rig.clock.advance(by: 9.9)
+        await settle()
+        #expect(rig.spy.loadCount == 1)
+        rig.clock.advance(by: 0.1)
+        await rig.settled(next)
+        #expect(rig.spy.loadCount == 2)
+    }
+
+    /// A prediction that returns NaN after an update is proof; one that merely
+    /// fails is not.
+    @Test(arguments: [true, false])
+    func aWarmUpAfterAnOSUpdateDeletesTheModelOnlyOnProof(isNotFinite: Bool) async throws {
+        let rig = try ModelInstallRig()
+        defer { rig.cleanup() }
+        await rig.install()
+        rig.spy.set {
+            $0.osBuild = "26B200"
+            $0.predictionCall = { _, options in
+                guard isNotFinite else { throw SeparationError.busy }
+                for case let array as MLMultiArray in options.outputBackings.values {
+                    array.withUnsafeMutableBufferPointer(ofType: Float.self) { values, _ in values[0] = .nan }
+                }
+                return try MLDictionaryFeatureProvider(dictionary: options.outputBackings)
+            }
+        }
+
+        await rig.relaunch()
+
+        #expect(rig.manager.lastInstallFailure == .other)
+        #expect(rig.manager.state == (isNotFinite ? .failed(.other) : .installed(version: "1.0.0")))
+        #expect(rig.manager.isModelInstalled == !isNotFinite)
+        #expect((rig.receipt() == nil) == isNotFinite)
     }
 
     // MARK: - Loading for the engine
 
-    @Test func aDamagedCompiledModelIsRecompiledOnceAndLoads() async throws {
+    @Test func aModelThatWillNotLoadIsRecompiledTwicePerOSBuildThenSetAsideButNeverDeleted() async throws {
+        let rig = try ModelInstallRig()
+        defer { rig.cleanup() }
+        await rig.install()
+        let ready = try #require(rig.manager.readyModel)
+
+        for recompile in 1...2 {
+            try rig.damageCompiledModel()
+            _ = try await rig.manager.loader(for: ready)()
+            #expect(rig.spy.compileCount == 1 + recompile)
+            #expect(rig.receipt()?.recompiles(on: "25A100") == recompile)
+            #expect(rig.manager.state == .installed(version: "1.0.0"))
+            #expect(rig.names() == [rig.entry.id, ModelStore.acknowledgmentsName])
+        }
+
+        try rig.damageCompiledModel()
+        await #expect(throws: SeparationError.modelUnavailable) { _ = try await rig.manager.loader(for: ready)() }
+        #expect(rig.spy.compileCount == 3)
+        #expect(rig.manager.state == .failed(.other))
+        #expect(rig.manager.lastInstallFailure == .other)
+        #expect(!rig.manager.isModelInstalled)
+        #expect(rig.names("\(rig.entry.id)/1.0.0") == ["model.mlpackage", "model.mlmodelc", "receipt.json"],
+                "a download was thrown away")
+
+        // The failure stays on show: looking at the store again doesn't bring
+        // back a model that this launch has seen fail.
+        await rig.manager.refresh()
+        #expect(rig.manager.state == .failed(.other))
+
+        // The next launch, or the next macOS, gives it another chance.
+        rig.spy.set { $0.osBuild = "26B200" }
+        await rig.relaunch()
+        #expect(rig.manager.state == .installed(version: "1.0.0"))
+        #expect(rig.spy.compileCount == 4)
+    }
+
+    @Test func downloadingAgainReplacesAModelThatWasSetAside() async throws {
         let rig = try ModelInstallRig()
         defer { rig.cleanup() }
         await rig.install()
         let ready = try #require(rig.manager.readyModel)
         try rig.damageCompiledModel()
-
-        _ = try await rig.manager.loader(for: ready)()
-
-        #expect(rig.spy.compileCount == 2)
-        #expect(rig.receipt()?.recompiledOnOSBuild == "25A100")
-        #expect(rig.manager.state == .installed(version: "1.0.0"))
-        #expect(rig.names() == [rig.entry.id, ModelStore.acknowledgmentsName])
-
-        // Damaged again on the same macOS: no second recompile, and the model
-        // is given up.
-        try rig.damageCompiledModel()
+        rig.spy.set { $0.beforeCompile = { throw SeparationError.modelUnavailable } }
         await #expect(throws: SeparationError.modelUnavailable) { _ = try await rig.manager.loader(for: ready)() }
-        #expect(rig.spy.compileCount == 2)
         #expect(rig.manager.state == .failed(.other))
-        #expect(rig.manager.lastInstallFailure == .other)
-        #expect(rig.names() == [ModelStore.acknowledgmentsName])
+
+        rig.spy.set { $0.beforeCompile = nil }
+        rig.manager.startDownload(rig.entry)
+        await rig.settled()
+
+        #expect(rig.manager.state == .installed(version: "1.0.0"))
+        let again = try #require(rig.manager.readyModel)
+        _ = try await rig.manager.loader(for: again)()
+        await rig.manager.refresh()
+        #expect(rig.manager.isModelReady)
     }
 
-    @Test func aModelThatCannotBeRecompiledIsTriedExactlyOnce() async throws {
+    @Test func aModelThatCannotBeRecompiledIsTriedOnceInALaunch() async throws {
         let rig = try ModelInstallRig()
         defer { rig.cleanup() }
         await rig.install()
@@ -336,6 +464,29 @@ struct ModelManagerLifecycleTests {
 
         #expect(rig.spy.compileCount - before == 1)
         #expect(log.phases == ["installed", "failed"], "one change, with nothing in between")
+        #expect(rig.receipt()?.recompiles(on: "25A100") == 1, "the next launch may try once more")
+    }
+
+    /// Even with no recompile left to try: what is wrong is the disk, and the
+    /// user can do something about that.
+    @Test func aFullDiskNeverReadsAsAModelThatWillNotLoad() async throws {
+        let rig = try ModelInstallRig()
+        defer { rig.cleanup() }
+        await rig.install()
+        let ready = try #require(rig.manager.readyModel)
+        try rig.store.updateReceipt(of: ready.installed) {
+            for _ in 0..<ModelInstaller.maximumRecompiles { $0.countRecompile(on: "25A100") }
+        }
+        try rig.damageCompiledModel()
+        rig.spy.set { $0.available = { DiskSpace.stemsReserveBytes } }
+
+        await #expect(throws: SeparationError.modelUnavailable) { _ = try await rig.manager.loader(for: ready)() }
+
+        guard case .noSpace = rig.manager.lastInstallFailure else {
+            Issue.record("\(String(describing: rig.manager.lastInstallFailure))")
+            return
+        }
+        #expect(rig.manager.state == .installed(version: "1.0.0"))
     }
 
     /// A pause (or a full disk) during the recompile is not the model's
@@ -391,10 +542,13 @@ struct ModelManagerLifecycleTests {
         let loads = rig.spy.loadCount
         await settle()
         #expect(rig.spy.loadCount == loads, "a load started beside the take")
+        #expect(rig.receipt()?.recompiles(on: "25A100") == 0, "the old copy was replaced, and deleted, beside the take")
 
         rig.takeGate.send(true)
         _ = try await loadModel()
         #expect(rig.spy.compileCount == 2, "compiled again for nothing")
+        #expect(rig.receipt()?.recompiles(on: "25A100") == 1)
+        #expect(rig.names() == [rig.entry.id, ModelStore.acknowledgmentsName])
     }
 
     // MARK: - Deleted by hand

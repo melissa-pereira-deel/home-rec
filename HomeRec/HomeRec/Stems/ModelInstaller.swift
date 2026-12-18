@@ -24,12 +24,17 @@
 //  staging at all: the contract is read from the compiled model's own
 //  description, and the first load happens where the model will live.
 //
-//  Beside a take. Every step that costs anything waits for the recorder's gate.
+//  Beside a take. Every step that costs anything waits for `ModelInstallGate`.
 //  Reading, hashing and unpacking also ask between megabytes and stop when a
 //  take starts; the partial result is dropped, the archive kept, and the step
 //  starts over after the take. A Core ML call (compile, load, predict) can't
 //  be interrupted: one that had begun runs to its end at utility priority, and
-//  nothing after it starts until the take is over.
+//  nothing after it starts until the take is over. A model that finished
+//  loading as a take began is let go, not held in memory until the take ends.
+//
+//  A model that won't load is never deleted: the reason may be a busy Mac or a
+//  full disk, and the files are a download of 100 MB or more. It is set aside
+//  until the next launch. Only proof that the files are wrong deletes them.
 //
 //  Threading. An actor on its own serial dispatch queue, like the engine: the
 //  file work here blocks for up to a second at a time, which must happen
@@ -195,11 +200,22 @@ nonisolated enum ModelInstallError: Error, Equatable, Sendable {
         }
     }
 
-    /// Whether the installed files themselves are no good, so that keeping
-    /// them can only fail again.
+    /// Whether this proves the installed files themselves wrong, so that
+    /// keeping them can only fail again. The only reason to delete them.
     var condemnsTheModel: Bool {
         switch self {
-        case .unusable(.compile), .unusable(.contract), .unusable(.load): true
+        case .unusable(.contract), .unusable(.nonFinite): true
+        default: false
+        }
+    }
+
+    /// Whether Core ML would not load the model, or rebuild it so that it
+    /// would. That proves nothing about the files (memory pressure or a fault
+    /// in the OS look the same), so the model is kept, and not tried again
+    /// until the next launch.
+    var setsTheModelAside: Bool {
+        switch self {
+        case .unusable(.compile), .unusable(.load): true
         default: false
         }
     }
@@ -213,6 +229,8 @@ nonisolated struct ModelInstallEnvironment: Sendable {
     /// Compiles a package to a `.mlmodelc` at the given place.
     var compile: @Sendable (_ package: URL, _ destination: URL) async throws -> Void
     var load: @Sendable (_ compiled: URL, _ units: StemComputeUnits) async throws -> sending MLModel
+    /// The warm-up's prediction. Nil calls Core ML directly, as the app does.
+    var predictionCall: CoreMLSeparationEngine.PredictionCall?
     /// Free bytes on the volume holding `url`'s parent, as `DiskSpace.availableBytes(at:)`.
     var availableBytes: @Sendable (URL) -> Int64?
     /// Space every check leaves untouched for the next recording.
@@ -270,11 +288,29 @@ actor ModelInstaller {
 
     private nonisolated static let extractionName = "extracted"
     private nonisolated static let chunkBytes = 1 << 20
+    /// Recompiles allowed per macOS build. More than one, so that a quit in
+    /// the middle of the first doesn't use up the model's only chance; few, so
+    /// that a package which takes the app down with it stops being tried.
+    nonisolated static let maximumRecompiles = 2
 
     private let store: ModelStore
     private let gate: ModelInstallGate
     private let environment: ModelInstallEnvironment
     private nonisolated let executorQueue: DispatchSerialQueue
+
+    /// Models, by reference, that would not load in this process. Kept on disk
+    /// and left alone until the next launch.
+    private var setAside: Set<String> = []
+
+    /// A recompile that finished while a take was open and whose run was then
+    /// cancelled, by the model's reference. Swapping it in deletes the old
+    /// copy, which is disk work; the next load does it. What is never used is
+    /// in a staging directory, and swept at the next launch.
+    private struct FinishedRecompile {
+        let staging: URL
+        let receipt: ModelReceipt
+    }
+    private var finishedRecompiles: [String: FinishedRecompile] = [:]
 
     nonisolated var unownedExecutor: UnownedSerialExecutor { executorQueue.asUnownedSerialExecutor() }
 
@@ -303,9 +339,11 @@ actor ModelInstaller {
         return current(catalog: catalog, supported: supported)
     }
 
-    /// The installed model to use, if any.
+    /// The installed model to use, if any. Passes over the ones set aside.
     func current(catalog: ModelCatalog, supported: Set<String>) -> ReadyStemModel? {
-        store.installedModels(in: catalog, supported: supported).lazy.compactMap(ReadyStemModel.init).first
+        store.installedModels(in: catalog, supported: supported).lazy
+            .filter { [setAside] in !setAside.contains($0.reference) }
+            .compactMap(ReadyStemModel.init).first
     }
 
     /// Whether `model` has not been warmed since the last OS update.
@@ -377,9 +415,11 @@ actor ModelInstaller {
     /// warmed model. Takes over `staging`: it is gone when this returns or
     /// throws.
     ///
-    /// A model that fails its warm-up is not installed: the committed version
-    /// is deleted again and the install fails. Older versions are deleted only
-    /// after the new one has passed.
+    /// A model that its warm-up proves wrong is not installed: the committed
+    /// version is deleted again and the install fails. One whose warm-up fails
+    /// in a way that says nothing about the files stays on disk although this
+    /// throws, and the caller reads the store to see what it has. Older
+    /// versions are deleted only after the new one has passed.
     func install(stagedIn staging: URL, from origin: ModelArchiveOrigin) async throws(ModelInstallError) -> ReadyStemModel {
         let started = ContinuousClock.now
         var committed: InstalledModel?
@@ -393,15 +433,21 @@ actor ModelInstaller {
             let description = try await describeCompiledModel(in: staging, origin: origin)
             let model = try await commit(staging, archive: archive, description: description, origin: origin)
             committed = model.installed
+            // New files, whatever the ones they replaced were like.
+            setAside.remove(model.reference)
             let warmed = try await warm(model, mayRecompile: false)
-            // A cancel that raced the last step still wins.
-            try Task.checkCancellation()
+            // Deleting the old versions is disk work like any other. Also
+            // where a cancel that raced the last step still wins.
+            try await gate.waitUntilOpen()
             try? store.removeOtherVersions(keeping: warmed.installed)
             StemsLogEvent.modelInstall.log(token: "done", ["secs": Self.seconds(since: started)])
             return warmed
         } catch {
             let failure = classify(error, requiredBytes: required)
-            if let committed { try? store.delete(committed) }
+            if let committed {
+                if failure.condemnsTheModel || failure == .cancelled { try? store.delete(committed) }
+                setAsideIfNeeded(committed, because: failure)
+            }
             discard(staging: staging)
             log(failure)
             throw failure
@@ -545,6 +591,7 @@ actor ModelInstaller {
             return try await warm(model, mayRecompile: true)
         } catch {
             let failure = classify(error, requiredBytes: 0)
+            setAsideIfNeeded(model.installed, because: failure)
             log(failure)
             throw failure
         }
@@ -557,64 +604,86 @@ actor ModelInstaller {
         let build = environment.osBuild()
         // Best effort, and first: see `ModelReceipt.warmedOnOSBuild`.
         let marked = (try? store.updateReceipt(of: model.installed) { $0.warmedOnOSBuild = build }) ?? model.installed
-        let started = ContinuousClock.now
-        let loaded = mayRecompile ? try await loadRecompilingOnce(marked) : try await load(at: marked)
+        while !(try await predictOnce(with: marked, contract: model.contract, mayRecompile: mayRecompile)) {}
+        return ReadyStemModel(marked) ?? model
+    }
 
+    /// Loads the model and runs the warm-up's prediction on it.
+    ///
+    /// Returns false, having predicted nothing, when the gate closed
+    /// meanwhile. A function of its own so that the model and its buffers are
+    /// gone by the time it returns: waiting here for the gate would keep
+    /// hundreds of megabytes resident beside a whole take.
+    private func predictOnce(with model: InstalledModel, contract: StemModelContract,
+                             mayRecompile: Bool) async throws -> Bool {
         try await gate.waitUntilOpen()
-        let runner: CoreMLSegmentRunner
+        let started = ContinuousClock.now
+        let loaded = mayRecompile ? try await loadRecompiling(model) : try await load(at: model)
         do {
-            runner = try CoreMLSegmentRunner(model: loaded)
-        } catch {
-            throw ModelInstallError.unusable(.contract)
-        }
-        guard runner.contract == model.contract else { throw ModelInstallError.unusable(.contract) }
-        do {
+            let runner = try CoreMLSegmentRunner(
+                model: loaded, predictionCall: environment.predictionCall.map { PredictionForwarder(call: $0).forward })
+            guard runner.contract == contract else { throw SeparationError.modelContractMismatch }
             try runner.withInputs { mix, spec in
                 mix.update(repeating: Self.warmUpMixValue)
                 spec.update(repeating: Self.warmUpSpecValue)
             }
+            // The last thing before the call that can't be taken back.
+            guard gate.isOpen else { return false }
             try await runner.predict(segment: 0)
         } catch is CancellationError {
             throw CancellationError()
         } catch SeparationError.nonFiniteOutput {
             throw ModelInstallError.unusable(.nonFinite)
+        } catch SeparationError.modelContractMismatch {
+            throw ModelInstallError.unusable(.contract)
         } catch {
             throw ModelInstallError.unusable(.predict)
         }
         StemsLogEvent.modelInstall.log(token: "warmup", ["secs": Self.seconds(since: started)])
-        return ReadyStemModel(marked) ?? model
+        return true
     }
 
     // MARK: Loading
 
     /// Loads an installed model for one separation run. If it won't load, it
-    /// is recompiled from its package, at most once per macOS build, and
-    /// loaded again.
+    /// is recompiled from its package, at most `maximumRecompiles` times per
+    /// macOS build, and loaded again.
+    ///
+    /// One that still won't is set aside: later calls fail at once, until the
+    /// next launch.
     ///
     /// - Throws: `ModelInstallError`; `.cancelled` when the run was paused.
     func load(_ model: ReadyStemModel) async throws(ModelInstallError) -> sending MLModel {
         do {
-            return try await loadRecompilingOnce(model.installed)
+            guard !setAside.contains(model.reference) else { throw ModelInstallError.unusable(.load) }
+            return try await loadRecompiling(model.installed)
         } catch {
             let failure = classify(error, requiredBytes: 0)
+            setAsideIfNeeded(model.installed, because: failure)
             // A pause is the runner's event, and it logs it.
             if failure != .cancelled { log(failure) }
             throw failure
         }
     }
 
+    private func setAsideIfNeeded(_ model: InstalledModel, because failure: ModelInstallError) {
+        if failure.setsTheModelAside { setAside.insert(model.reference) }
+    }
+
     private func load(at model: InstalledModel) async throws -> sending MLModel {
         try await gate.waitUntilOpen()
-        guard FileManager.default.fileExists(atPath: model.directory.path) else { throw ModelInstallError.missing }
         do {
             return try await environment.load(model.compiledURL, environment.computeUnits)
         } catch {
             try Task.checkCancellation()
+            // Asked only now, so that nothing comes between the gate's answer
+            // and the load.
+            guard FileManager.default.fileExists(atPath: model.directory.path) else { throw ModelInstallError.missing }
             throw ModelInstallError.unusable(.load)
         }
     }
 
-    private func loadRecompilingOnce(_ model: InstalledModel) async throws -> sending MLModel {
+    private func loadRecompiling(_ model: InstalledModel) async throws -> sending MLModel {
         do {
             return try await load(at: model)
         } catch ModelInstallError.unusable(.load) {
@@ -624,20 +693,30 @@ actor ModelInstaller {
 
     /// Compiles the installed package again and swaps the result in.
     ///
-    /// The receipt says so before the compile begins, so a package that takes
-    /// the app down is tried once, not at every launch. A compile that failed
-    /// for a reason that isn't the model's (no space, a pause) takes the mark
-    /// back. One that finished is kept even if its run was paused meanwhile.
+    /// The receipt counts it before the compile begins, so a package that takes
+    /// the app down is tried `maximumRecompiles` times, not at every launch. A
+    /// compile that failed for a reason that isn't the model's (no space, a
+    /// pause) is not counted. One that finished is kept even if its run was
+    /// paused meanwhile, and swapped in once no take is open.
     private func recompile(_ model: InstalledModel) async throws -> InstalledModel {
         try await gate.waitUntilOpen()
         let build = environment.osBuild()
-        guard let receipt = ModelStore.readReceipt(in: model.directory), receipt.recompiledOnOSBuild != build else {
-            throw ModelInstallError.unusable(.load)
+        if let finished = finishedRecompiles.removeValue(forKey: model.reference) {
+            // The model may have been installed again since.
+            if let receipt = ModelStore.readReceipt(in: model.directory),
+               receipt.archiveSHA256 == finished.receipt.archiveSHA256,
+               receipt.installedAt == finished.receipt.installedAt {
+                return try await swapIn(finished)
+            }
+            discard(staging: finished.staging)
         }
+        // Space first: a full disk must not read as a model that can't load.
         let packageBytes = Self.directorySize(model.packageURL)
         try requireSpace(packageBytes * 2, at: model.directory, reporting: packageBytes * 2)
-        let previousBuild = receipt.recompiledOnOSBuild
-        try store.updateReceipt(of: model) { $0.recompiledOnOSBuild = build }
+        guard let receipt = ModelStore.readReceipt(in: model.directory) else { throw ModelInstallError.unusable(.load) }
+        let earlier = receipt.recompiles(on: build)
+        guard earlier < Self.maximumRecompiles else { throw ModelInstallError.unusable(.load) }
+        try store.updateReceipt(of: model) { $0.countRecompile(on: build) }
 
         let started = ContinuousClock.now
         var staging: URL?
@@ -647,20 +726,47 @@ actor ModelInstaller {
             let package = directory.appending(path: ModelStore.packageName, directoryHint: .isDirectory)
             try FileManager.default.copyItem(at: model.packageURL, to: package)
             try await compile(in: directory, packageBytes: packageBytes, required: packageBytes * 2)
-            let recompiled = try store.commit(staging: directory, receipt: ModelReceipt(
+            StemsLogEvent.modelLoad.log(token: "recompile", ["secs": Self.seconds(since: started)])
+            // From here on `swapIn` owns the directory.
+            staging = nil
+            return try await swapIn(FinishedRecompile(staging: directory, receipt: ModelReceipt(
                 id: receipt.id, version: receipt.version, contract: receipt.contract,
                 archiveSHA256: receipt.archiveSHA256, source: receipt.source,
-                compiledOnOSBuild: build, recompiledOnOSBuild: build, installedAt: receipt.installedAt,
-                contractMetadata: receipt.contractMetadata, warmedOnOSBuild: receipt.warmedOnOSBuild))
-            StemsLogEvent.modelLoad.log(token: "recompile", ["secs": Self.seconds(since: started)])
-            return recompiled
+                compiledOnOSBuild: build, recompiledOnOSBuild: build, recompileCount: earlier + 1,
+                installedAt: receipt.installedAt,
+                contractMetadata: receipt.contractMetadata, warmedOnOSBuild: receipt.warmedOnOSBuild)))
         } catch {
             if let staging { discard(staging: staging) }
             let failure = classify(error, requiredBytes: packageBytes * 2)
-            if !failure.condemnsTheModel {
-                _ = try? store.updateReceipt(of: model) { $0.recompiledOnOSBuild = previousBuild }
+            if !failure.setsTheModelAside {
+                _ = try? store.updateReceipt(of: model) {
+                    $0.recompiledOnOSBuild = receipt.recompiledOnOSBuild
+                    $0.recompileCount = receipt.recompileCount
+                }
             }
             throw failure
+        }
+    }
+
+    /// Puts a recompiled model in the old one's place, which deletes the old
+    /// one, once no take is open. Cancelled before that, it keeps the result
+    /// for the next load.
+    private func swapIn(_ finished: FinishedRecompile) async throws -> InstalledModel {
+        // Only a closed gate is waited for: the work is done, so a run that was
+        // cancelled while the gate is open still leaves it behind.
+        if !gate.isOpen {
+            do {
+                try await gate.waitUntilOpen()
+            } catch {
+                finishedRecompiles["\(finished.receipt.id)@\(finished.receipt.version)"] = finished
+                throw error
+            }
+        }
+        do {
+            return try store.commit(staging: finished.staging, receipt: finished.receipt)
+        } catch {
+            discard(staging: finished.staging)
+            throw error
         }
     }
 
@@ -671,7 +777,7 @@ actor ModelInstaller {
         try? FileManager.default.removeItem(at: staging)
     }
 
-    /// Deletes an installed model that can't be used, or that was cancelled
+    /// Deletes an installed model that was proved wrong, or that was cancelled
     /// as it finished installing.
     func discard(_ model: ReadyStemModel) {
         try? store.delete(model.installed)

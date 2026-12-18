@@ -64,9 +64,12 @@ nonisolated struct ModelReceipt: Codable, Equatable, Sendable {
     let source: Source
     /// The macOS build the model was compiled on.
     let compiledOnOSBuild: String
-    /// The macOS build on which a load failure last triggered a recompile, so
-    /// a model is recompiled at most once per OS build.
+    /// The macOS build on which a load failure last triggered a recompile.
     var recompiledOnOSBuild: String?
+    /// How many recompiles were begun on that build, so that there is a limit
+    /// to them (`ModelInstaller.maximumRecompiles`). Absent in a receipt
+    /// written before it was counted, which means one.
+    var recompileCount: Int?
     let installedAt: Date
     /// The model's own `homerec.*` metadata, as read when it was validated.
     ///
@@ -84,7 +87,7 @@ nonisolated struct ModelReceipt: Codable, Equatable, Sendable {
     var warmedOnOSBuild: String?
 
     init(id: String, version: String, contract: String, archiveSHA256: String, source: Source,
-         compiledOnOSBuild: String, recompiledOnOSBuild: String? = nil, installedAt: Date,
+         compiledOnOSBuild: String, recompiledOnOSBuild: String? = nil, recompileCount: Int? = nil, installedAt: Date,
          contractMetadata: [String: String]? = nil, warmedOnOSBuild: String? = nil,
          schema: Int = ModelReceipt.currentSchema) {
         self.schema = schema
@@ -95,9 +98,20 @@ nonisolated struct ModelReceipt: Codable, Equatable, Sendable {
         self.source = source
         self.compiledOnOSBuild = compiledOnOSBuild
         self.recompiledOnOSBuild = recompiledOnOSBuild
+        self.recompileCount = recompileCount
         self.installedAt = installedAt
         self.contractMetadata = contractMetadata
         self.warmedOnOSBuild = warmedOnOSBuild
+    }
+
+    /// How many recompiles were begun on macOS build `build`.
+    func recompiles(on build: String) -> Int {
+        recompiledOnOSBuild == build ? recompileCount ?? 1 : 0
+    }
+
+    mutating func countRecompile(on build: String) {
+        recompileCount = recompiles(on: build) + 1
+        recompiledOnOSBuild = build
     }
 }
 
@@ -570,7 +584,7 @@ nonisolated struct ModelStore: Sendable {
         }
     }
 
-    /// Deletes one installed version, for a model that can no longer load.
+    /// Deletes one installed version, for a model proved wrong or cancelled.
     func delete(_ model: InstalledModel) throws {
         let fileManager = FileManager.default
         let directory = try checkedDirectory(of: model)

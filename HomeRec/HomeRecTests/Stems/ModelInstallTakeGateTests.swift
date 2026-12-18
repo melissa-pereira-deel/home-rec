@@ -123,7 +123,7 @@ struct ModelInstallTakeGateTests {
         rig.takeGate.send(false)
         compile.open()
         let staging = try #require(rig.names()?.first { $0.hasPrefix(ModelStore.stagingPrefix) })
-        await waitUntil("the compile to finish") { rig.names(staging)?.contains("model.mlmodelc") == true }
+        await waitUntil("the compile to finish", timeout: ModelInstallRig.coreMLTimeout) { rig.names(staging)?.contains("model.mlmodelc") == true }
         await settle()
         #expect(rig.receipt() == nil)
         #expect(rig.spy.loadCount == 0)
@@ -147,7 +147,7 @@ struct ModelInstallTakeGateTests {
         let origin = ModelArchiveOrigin.catalog(rig.entry)
 
         let install = Task { try await installer.install(stagedIn: staging, from: origin) }
-        await waitUntil("the commit") { gate.waiterCount == 1 }
+        await waitUntil("the commit", timeout: ModelInstallRig.coreMLTimeout) { gate.waiterCount == 1 }
 
         #expect(rig.receipt() != nil)
         #expect(rig.receipt()?.warmedOnOSBuild == nil, "quitting now would lose the warm-up for good")
@@ -158,7 +158,37 @@ struct ModelInstallTakeGateTests {
     }
 
     /// The model is loaded, and the take starts before the first prediction.
-    @Test func aTakeThatStartsDuringTheLoadHoldsBackThePrediction() async throws {
+    /// Holding the model until the take ended would keep all its memory beside
+    /// the recording, however long that is.
+    @Test func aTakeThatStartsDuringTheLoadReleasesTheModelAndLoadsAgainAfterwards() async throws {
+        let rig = try ModelInstallRig()
+        defer { rig.cleanup() }
+        let gate = ModelInstallGate()
+        gate.set(isOpen: true)
+        let predictions = PredictionHold()
+        let spy = rig.spy
+        spy.set {
+            $0.predictionCall = predictions.call
+            $0.beforeLoad = { _ in if spy.loadCount == 1 { gate.set(isOpen: false) } }
+        }
+        let installer = ModelInstaller(store: rig.store, gate: gate, environment: spy.environment)
+        let staging = try stage(rig)
+        let origin = ModelArchiveOrigin.catalog(rig.entry)
+
+        let install = Task { try await installer.install(stagedIn: staging, from: origin) }
+        await waitUntil("the step to wait for the take", timeout: ModelInstallRig.coreMLTimeout) {
+            spy.loadCount == 1 && gate.waiterCount == 1
+        }
+        await waitUntil("the model to be released") { spy.modelsAlive == 0 }
+        #expect(predictions.calls == 0, "a prediction ran beside the take")
+
+        gate.set(isOpen: true)
+        #expect(try await install.value.reference == rig.entry.reference)
+        #expect(spy.loadCount == 2)
+        #expect(predictions.calls == 1)
+    }
+
+    @Test func anInstallCancelledWhileItWaitsToLoadAgainKeepsNothing() async throws {
         let rig = try ModelInstallRig()
         defer { rig.cleanup() }
         let gate = ModelInstallGate()
@@ -169,10 +199,82 @@ struct ModelInstallTakeGateTests {
         let origin = ModelArchiveOrigin.catalog(rig.entry)
 
         let install = Task { try await installer.install(stagedIn: staging, from: origin) }
-        await waitUntil("the load to finish") { rig.spy.loadCount == 1 && gate.waiterCount == 1 }
+        await waitUntil("the load to finish", timeout: ModelInstallRig.coreMLTimeout) {
+            rig.spy.loadCount == 1 && gate.waiterCount == 1
+        }
         install.cancel()
         await #expect(throws: ModelInstallError.cancelled) { try await install.value }
         #expect(rig.receipt() == nil, "an unproven model was kept")
+    }
+
+    /// The last step of a replacement deletes the old version: a hundred
+    /// megabytes or more, on the disk a take is being written to.
+    @Test func theOldVersionIsDeletedOnlyOnceTheTakeIsOver() async throws {
+        let rig = try ModelInstallRig()
+        defer { rig.cleanup() }
+        let old = try rig.harness.temp.install(ModelFixtures.receipt(for: ModelFixtures.entry(version: "0.9.0")))
+        let gate = ModelInstallGate()
+        gate.set(isOpen: true)
+        rig.spy.set {
+            $0.predictionCall = { _, options in
+                gate.set(isOpen: false)
+                return try MLDictionaryFeatureProvider(dictionary: options.outputBackings)
+            }
+        }
+        let installer = ModelInstaller(store: rig.store, gate: gate, environment: rig.spy.environment)
+        let staging = try stage(rig)
+        let origin = ModelArchiveOrigin.catalog(rig.entry)
+
+        let install = Task { try await installer.install(stagedIn: staging, from: origin) }
+        await waitUntil("the warm-up", timeout: ModelInstallRig.coreMLTimeout) { gate.waiterCount == 1 }
+        #expect(FileManager.default.fileExists(atPath: old.directory.path))
+        gate.set(isOpen: true)
+        _ = try await install.value
+        #expect(!FileManager.default.fileExists(atPath: old.directory.path))
+    }
+
+    // MARK: - Delays and machine conditions
+
+    /// After a launch and with no take before it, nothing is owed.
+    @Test func aDownloadTheUserStartsRightAfterLaunchIsNotDelayed() async throws {
+        let rig = try ModelInstallRig(policy: StemsRunPolicy())
+        defer { rig.cleanup() }
+        await rig.install()
+        #expect(rig.manager.state == .installed(version: "1.0.0"))
+        #expect(rig.clock.now == 0)
+    }
+
+    @Test func anInstallWaitsOutTheDelayAfterATake() async throws {
+        let rig = try ModelInstallRig(isGateOpen: false, policy: StemsRunPolicy())
+        defer { rig.cleanup() }
+        await rig.launch()
+        rig.manager.startDownload(rig.entry)
+        await waitUntil("the download") { rig.manager.state == .preparing }
+
+        rig.takeGate.send(true)
+        await waitUntil("the delay to start") { rig.clock.sleeperCount == 1 }
+        rig.clock.advance(by: 4.9)
+        await settle()
+        #expect(rig.spy.compileCount == 0)
+        #expect(rig.manager.state == .preparing)
+        rig.clock.advance(by: 0.1)
+        await rig.settled()
+        #expect(rig.manager.state == .installed(version: "1.0.0"))
+    }
+
+    @Test func memoryPressureHoldsAnInstallBackAndBatteryDoesNot() async throws {
+        let rig = try ModelInstallRig()
+        defer { rig.cleanup() }
+        await rig.launch()
+        rig.manager.setMachinePauseReasons([.memoryPressure, .battery])
+        rig.manager.startDownload(rig.entry)
+        await waitUntil("the download") { rig.manager.state == .preparing }
+        await settle()
+        #expect(rig.spy.compileCount == 0)
+
+        rig.manager.setMachinePauseReasons([.battery, .lowPowerMode])
+        await rig.settled()
+        #expect(rig.manager.state == .installed(version: "1.0.0"))
     }
 
     @Test func noLoadStartsForAJobWhileTheGateIsClosed() async throws {

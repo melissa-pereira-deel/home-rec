@@ -17,10 +17,14 @@
 //      startDownload     → downloading → preparing → installed(v)
 //      a local archive   → preparing → installed(v)            (Debug only)
 //      any step fails    → failed(reason)
-//      cancel            → what was there before, at once: notInstalled, or
-//                          installed(v) if a usable model was
+//      cancel            → notInstalled, at once; or, if a usable model was
+//                          there before, installed(v) as soon as the
+//                          cancelled work has let go of Core ML
 //      installed(v) whose model will not load, even recompiled
-//                        → failed(other), and the model is deleted
+//                        → failed(other); the files stay, and are tried again
+//                          at the next launch
+//      installed(v) whose model is proved wrong (it breaks its contract, or
+//      returns NaN)      → failed(other), and the model is deleted
 //      installed(v) whose folder was deleted by hand
 //                        → notInstalled, or unavailable
 //
@@ -165,8 +169,8 @@ final class ModelManager: ObservableObject, ModelInstalling {
     /// Sweeps the store and reads what is installed, off the main actor. Call
     /// once, after `bind`.
     ///
-    /// Until it has answered, `state` is `.unavailable`, `isModelReady` is
-    /// false and `statePublisher` is silent, so nothing that reacts to a
+    /// Until it has answered, `state` is `.unavailable`, `isModelInstalled` and
+    /// `isModelReady` are false and `statePublisher` is silent, so nothing that reacts to a
     /// missing model (the queue clears itself) can mistake "not read yet" for
     /// it.
     func start() {
@@ -209,8 +213,16 @@ final class ModelManager: ObservableObject, ModelInstalling {
         return nil
     }
 
-    /// For the queue's `isModelReady`.
+    /// Whether an attempt may start now, for the queue's `isModelReady`:
+    /// exactly while the state is `.installed`.
     var isModelReady: Bool { readyModel != nil }
+
+    /// Whether a usable model is on this Mac, for the queue's
+    /// `isModelInstalled`. Also true while that model is being warmed after an
+    /// OS update or a replacement for it is being prepared: it is not ready
+    /// then, but it will be, so a take that finishes meanwhile is worth
+    /// queueing. False for a model that would not load in this launch.
+    var isModelInstalled: Bool { usable != nil }
 
     /// For the support report: the installed model, or the one offered when
     /// none is.
@@ -293,23 +305,30 @@ final class ModelManager: ObservableObject, ModelInstalling {
         guard let current else { return }
         // Reaches a download too, through its caller's cancellation.
         current.task.cancel()
+        // The cancelled work may be inside a Core ML call with a model in
+        // memory. With one ready to use, a job would start on it now and
+        // bring a second; the operation settles the state itself on its way
+        // out.
+        guard usable == nil else { return }
         settle()
     }
 
     private func install(stagedIn staging: URL, from origin: ModelArchiveOrigin, as id: UUID) async {
         do {
             let model = try await installer.install(stagedIn: staging, from: origin)
-            guard isCurrent(id) else {
+            guard isCurrent(id), !Task.isCancelled else {
                 // Cancelled in the instant it finished.
                 await installer.discard(model)
-                return await reread()
+                await reread()
+                return failed(id, nil)
             }
             usable = model
             settle()
         } catch {
-            // A replacement of the same version may have taken the old model's
-            // place before it failed, so what is left is read, not assumed.
-            if usable != nil { await reread() }
+            // Read, not assumed: a model whose first prediction merely failed
+            // was kept, and a replacement of the same version may have taken
+            // the old model's place before it failed.
+            await reread()
             failed(id, error.installFailure)
         }
     }
@@ -336,7 +355,7 @@ final class ModelManager: ObservableObject, ModelInstalling {
             } catch {
                 guard self.isCurrent(id) else { return }
                 // A model whose warm-up merely failed stays: the engine checks
-                // every segment it gets. One that can't be loaded goes.
+                // every segment it gets.
                 await self.drop(model, because: error)
                 self.failed(id, error.installFailure)
             }
@@ -352,10 +371,12 @@ final class ModelManager: ObservableObject, ModelInstalling {
         publish(settledState)
     }
 
-    /// Forgets an installed model that can't be used any more, deleting it
-    /// when its files are what is wrong. The caller publishes the outcome.
+    /// Forgets an installed model that can't be used any more. Deletes it only
+    /// on proof that its files are wrong; one that merely would not load stays
+    /// on disk, and the installer passes over it until the next launch. The
+    /// caller publishes the outcome.
     private func drop(_ model: ReadyStemModel, because error: ModelInstallError) async {
-        guard error.condemnsTheModel || error == .missing else { return }
+        guard error.condemnsTheModel || error.setsTheModelAside || error == .missing else { return }
         if error.condemnsTheModel { await installer.discard(model) }
         usable = await installer.current(catalog: catalog, supported: supported)
     }
@@ -411,9 +432,10 @@ final class ModelManager: ObservableObject, ModelInstalling {
     /// How an engine built for `model` loads it: `CoreMLSeparationEngine`'s
     /// `loadModel`.
     ///
-    /// Recompiles once per macOS build if it won't load. If it still won't, or
-    /// its folder is gone, the state has already changed when this throws, so
-    /// the queue learns of the missing model before the attempt ends.
+    /// Recompiles it if it won't load, a limited number of times per macOS
+    /// build. If it still won't, or its folder is gone, the state has already
+    /// changed when this throws, so the queue learns of it before the attempt
+    /// ends.
     func loader(for model: ReadyStemModel) -> CoreMLSeparationEngine.ModelLoader {
         StemModelLoading(installer: installer, model: model, failed: { [weak self] error in
             await self?.loadFailed(error, of: model)
