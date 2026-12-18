@@ -41,6 +41,7 @@ nonisolated final class FakeStemAttemptPerformer: StemAttemptPerforming {
         var holdArmed = false
         var held: CheckedContinuation<Void, Never>?
         var holdReleased = false
+        var priorities: [TaskPriority] = []
     }
 
     private let state: OSAllocatedUnfairLock<State>
@@ -79,6 +80,9 @@ nonisolated final class FakeStemAttemptPerformer: StemAttemptPerforming {
     var performs: Int { state.withLock { $0.performs } }
     var works: [StemAttemptWork] { state.withLock { $0.works } }
     var isHolding: Bool { state.withLock { $0.held != nil } }
+    /// `Task.currentPriority` as each attempt began and as its run ended,
+    /// escalation included.
+    var priorities: [TaskPriority] { state.withLock { $0.priorities } }
     /// The start frame of each attempt's first block.
     var firstBlockStarts: [Int64] { state.withLock { $0.firstBlockStarts } }
 
@@ -98,7 +102,9 @@ nonisolated final class FakeStemAttemptPerformer: StemAttemptPerforming {
     ) async throws -> StemAttemptOutput {
         // The runner calls from the main actor; a performer must never run there.
         #expect(pthread_main_np() == 0, "the performer ran on the main thread")
+        let priority = Task.currentPriority
         let script = state.withLock { state -> Script in
+            state.priorities.append(priority)
             state.performs += 1
             state.works.append(work)
             state.reports.append(report)
@@ -125,6 +131,8 @@ nonisolated final class FakeStemAttemptPerformer: StemAttemptPerforming {
             throw error
         }
 
+        let endPriority = Task.currentPriority
+        state.withLock { $0.priorities.append(endPriority) }
         if let error = script.errorAfterRun { throw error }
         await holdIfArmed()
         if script.writesFiles {
