@@ -444,6 +444,20 @@ else
   printf '%s\n' "$blocking" | sed 's/^/      /'
 fi
 
+# 9. Quit and updates never wait on stems. The runner observes quit and the
+# update gate; nothing on those paths may ask it anything, or a stuck
+# separation could hold up ⌘Q or an update. The runner's tests prove the
+# behaviour, but a test host cannot read the source tree, so the "names
+# nothing from stems" half lives here.
+quit_paths=(HomeRec/HomeRec/TerminationCoordinator.swift HomeRec/HomeRec/UpdaterController.swift)
+stems_on_quit=$(grep -nEi 'stem' "${quit_paths[@]}" 2>/dev/null | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' | grep -vEi 'system')
+if [ -z "$stems_on_quit" ]; then
+  ok "Quit and the update gate name nothing from stems"
+else
+  bad "Quit or the update gate refers to stems (they must never wait on separation):"
+  printf '%s\n' "$stems_on_quit" | sed 's/^/      /'
+fi
+
 echo
 
 # --- release evidence (BL-179) -----------------------------------------------

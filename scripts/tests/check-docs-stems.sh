@@ -216,7 +216,13 @@ expect "networking API in the downloader passes" 0 "Networking APIs appear only 
 fresh_copy network-comment
 printf '// Sparkle makes its own URLSession requests.\n' > "$case_dir/HomeRec/HomeRec/Seeded.swift"
 run_check "$checkdocs"
-expect "a comment naming the API passes" 0 "No networking APIs in the app target"
+expect "a comment naming the API passes" 0 "Networking APIs appear only in HomeRec/HomeRec/Stems/ModelDownloader.swift"
+
+# --- quit and update paths ---------------------------------------------------
+fresh_copy quit-path
+printf '\nlet seededStemsCheck = StemJobRunner.self\n' >> "$case_dir/HomeRec/HomeRec/TerminationCoordinator.swift"
+run_check "$checkdocs"
+expect "a quit path naming stems fails" 1 "Quit or the update gate refers to stems"
 
 # --- fixtures and weights ----------------------------------------------------
 fresh_copy audio
