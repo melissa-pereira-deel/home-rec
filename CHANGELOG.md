@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **One, deeper red** — The record and stop buttons, the waveform and the recording indicator are now the same, slightly darker red. Before, the "Recording" label and the menu-bar icon were a brighter red than the button beside them. The white label on the button is easier to read against the deeper colour.
 
+### Fixed
+
+- **A WAV recording that cannot be saved no longer closes Home Rec** — If a disk filled up or disappeared at the wrong moment, a WAV recording could make Home Rec quit without a word, as it started, while it ran or as you pressed Stop. Home Rec now stops the take, tells you it could not save the audio, and keeps what was already written.
+
 ## [1.2.0] - 2026-11-16
 
 Home Rec keeps a recording protected until its file finishes closing. Updates and your next take wait for that close, and Quit gives the file up to five seconds to finish. Your last recording is still there after you reopen the app. If something goes wrong, you can report it by email.
