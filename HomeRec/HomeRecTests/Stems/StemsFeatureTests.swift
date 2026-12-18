@@ -188,10 +188,17 @@ struct StemsFeatureTests {
     }
 
     /// This process did launch, with the feature dark.
+    ///
+    /// All but the last step: a test host opens no window, and it is the window
+    /// that hands the recorder over. The test does it in its place, or the hook
+    /// would be missing whatever the launch had built.
     @Test("This very launch hooked nothing and registered nothing")
     func thisLaunchIsDark() async throws {
         await settle()
         let recorder = try #require(HomeRecApp.launchedViewModel, "the app's scene was never built")
+        let delegate = try #require(AppDelegate.launched, "the app never finished launching")
+        #expect(delegate.stemsComponents == nil)
+        delegate.connectStems(to: recorder)
         #expect(recorder.onTakeFinalized == nil)
         #expect(StemsDiagnostics.snapshotProvider == nil)
     }

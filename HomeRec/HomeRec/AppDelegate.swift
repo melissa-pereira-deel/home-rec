@@ -22,6 +22,10 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     /// feature's "off means nothing exists" guarantee has a single place to hold.
     private(set) var stemsComponents: StemsComponents?
 
+    /// The delegate this process launched with. Only tests read it, as they do
+    /// `HomeRecApp.launchedViewModel`.
+    private(set) static weak var launched: AppDelegate?
+
     /// The app's recorder, for `stemsComponents`. Weak: the app owns it.
     private weak var recorderForStems: RecorderViewModel?
 
@@ -67,6 +71,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        Self.launched = self
         composeStems()
 
         // The design system is dark-only by intent — it has no light palette and

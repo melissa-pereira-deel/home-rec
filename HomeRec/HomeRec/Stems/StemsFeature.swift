@@ -48,8 +48,9 @@ nonisolated enum StemsFeature {
     static let devArchiveSHA256DefaultsKey = "HomeRecStemsDevArchiveSHA256"
     #endif
 
-    /// The user's choice, off until they turn Stems on. Read once at launch,
-    /// and only when the feature is on in this process. Nothing writes it yet.
+    /// The user's choice, off until they turn Stems on. Read only when the
+    /// feature is on in this process. Nothing writes it yet; whatever does must
+    /// call `StemsComponents.stemsPreferenceDidChange()` after.
     static let enabledPreferenceKey = "stemsEnabled"
 
     /// Whether the feature is on in this process.

@@ -31,11 +31,11 @@ struct StemsWiringTests {
         rig.delegate.connectStems(to: rig.recorder)
         #expect(rig.runner.isRecordingGateOpen)
         #expect(rig.models.mayStartWork)
+        #expect(rig.recorder.onTakeFinalized != nil, "a take started now would be missed")
 
         await rig.recorder.startRecording()
         #expect(!rig.runner.isRecordingGateOpen)
         #expect(!rig.models.mayStartWork)
-        #expect(rig.recorder.onTakeFinalized == nil)
         #expect(!rig.models.isStateKnown && !rig.queue.isLoaded)
         #expect(rig.components.machinePolicy == nil)
         #expect(rig.components.capability == nil)
@@ -70,12 +70,21 @@ struct StemsWiringTests {
         let rig = try StemsAppRig()
         defer { Task { await rig.tearDown() } }
         rig.hardware = StemsAppRig.intel
+        rig.defaults.set(true, forKey: StemsFeature.enabledPreferenceKey)
+        let answer = DispatchSemaphore(value: 0)
+        rig.hardwareGate = answer
         rig.compose()
         rig.delegate.connectStems(to: rig.recorder)
+        // Before the answer the recorder is hooked, and the queue says no.
+        let take = try await rig.recordTake()
+        #expect(rig.queue.jobs.isEmpty)
+        answer.signal()
         await waitUntil("the answer") { rig.components.capability != nil }
         await settle()
 
         #expect(rig.recorder.onTakeFinalized == nil)
+        #expect(rig.names(in: rig.saveDirectory) == [take.lastPathComponent])
+        #expect(rig.names(in: rig.appDataFolder) == nil)
         #expect(rig.components.machinePolicy == nil)
         #expect(rig.monitor.subscriptionCount == 0)
         #expect(!rig.models.isStateKnown && !rig.queue.isLoaded)
@@ -133,9 +142,19 @@ struct StemsWiringTests {
         let rig = try StemsAppRig()
         defer { Task { await rig.tearDown() } }
         rig.defaults.set("/Volumes/not-mounted-\(rig.root.lastPathComponent)", forKey: "saveLocationPath")
+        rig.defaults.set(true, forKey: StemsFeature.enabledPreferenceKey)
         await rig.launch()
         #expect(rig.files.sweeps.map { $0.directories.map(\.path) } == [["/Volumes/not-mounted-\(rig.root.lastPathComponent)"]])
         #expect(rig.files.mainThreadCallCount == 0)
+    }
+
+    @Test("With Stems off, a launch looks into no folder of the user's")
+    func offSweepsNothing() async throws {
+        let rig = try StemsAppRig()
+        defer { Task { await rig.tearDown() } }
+        await rig.launch()
+        #expect(rig.files.sweeps.isEmpty && rig.files.listedSweeps.isEmpty)
+        #expect(rig.files.identityReadCount == 0)
     }
 }
 
@@ -231,6 +250,182 @@ struct StemsModelWiringTests {
         await rig.queue.waitUntilSettled()
         #expect(try rig.readQueueFile().jobs.isEmpty)
         #expect(rig.defaults.bool(forKey: StemsFeature.enabledPreferenceKey), "the preference is its owner's to write")
+    }
+
+    // MARK: The model coming and going
+
+    enum Arrival: String, CaseIterable, Sendable { case firstDownload, cancelledThenDownloaded, putBack }
+
+    /// No developer session here: the preference alone turns the queue on.
+    private func rigWithAnOffer(isOn: Bool) throws -> StemsAppRig {
+        let rig = try StemsAppRig()
+        let offer = DownloadHarness(payload: try Data(contentsOf: StemFixtures.url(of: "standin-gains.aar")))
+        rig.offer = offer
+        rig.defaults.set(isOn, forKey: StemsFeature.enabledPreferenceKey)
+        return rig
+    }
+
+    private func download(in rig: StemsAppRig) async throws {
+        rig.models.startDownload(try #require(rig.offer).entry)
+        await waitUntil("the model", timeout: ModelInstallRig.coreMLTimeout) { rig.models.isModelReady }
+    }
+
+    @Test("With the preference on, the queue is on again whenever there is a model again", arguments: Arrival.allCases)
+    func aModelThatArrivesTurnsTheQueueOn(_ arrival: Arrival) async throws {
+        let rig = try rigWithAnOffer(isOn: true)
+        defer { Task { await rig.tearDown() } }
+        let offer = try #require(rig.offer)
+        await rig.launch()
+        #expect(rig.models.state == .notInstalled)
+        #expect(!rig.queue.isEnabled, "there is no model to run anything with")
+
+        switch arrival {
+        case .firstDownload:
+            try await download(in: rig)
+        case .cancelledThenDownloaded:
+            let payload = offer.payload
+            offer.server.setHandler { _, _ in
+                var reply = StubReply.ok(payload)
+                reply.pauseAfter = 1000
+                return reply
+            }
+            rig.models.startDownload(offer.entry)
+            await waitUntil("the transfer") { offer.server.pauses == 1 }
+            rig.models.cancel()
+            #expect(rig.models.state == .notInstalled)
+            #expect(!rig.queue.isEnabled)
+            offer.server.setHandler { _, _ in .ok(payload) }
+            offer.server.release()
+            try await download(in: rig)
+        case .putBack:
+            try await download(in: rig)
+            let aside = rig.root.appending(path: "aside", directoryHint: .isDirectory)
+            try FileManager.default.moveItem(at: rig.modelsFolder, to: aside)
+            rig.activate()
+            await waitUntil("the model to be missed") { rig.models.state == .notInstalled }
+            #expect(!rig.queue.isEnabled)
+            try FileManager.default.moveItem(at: aside, to: rig.modelsFolder)
+            rig.activate()
+            await waitUntil("the model to be found") { rig.models.isModelReady }
+        }
+
+        #expect(rig.queue.isEnabled)
+        let take = try await rig.recordTake()
+        #expect(rig.queue.jobs.map(\.takePath) == [take.path])
+        #expect(rig.defaults.bool(forKey: StemsFeature.enabledPreferenceKey))
+    }
+
+    @Test("With the preference off, a model that arrives turns nothing on")
+    func aModelThatArrivesWithStemsOff() async throws {
+        let rig = try rigWithAnOffer(isOn: false)
+        defer { Task { await rig.tearDown() } }
+        await rig.launch()
+        try await download(in: rig)
+        #expect(!rig.queue.isEnabled)
+
+        // Turned off while the model is away, it stays off when it comes back.
+        rig.defaults.set(true, forKey: StemsFeature.enabledPreferenceKey)
+        rig.components.stemsPreferenceDidChange()
+        #expect(rig.queue.isEnabled)
+        let aside = rig.root.appending(path: "aside", directoryHint: .isDirectory)
+        try FileManager.default.moveItem(at: rig.modelsFolder, to: aside)
+        rig.activate()
+        await waitUntil("the model to be missed") { rig.models.state == .notInstalled }
+        rig.defaults.set(false, forKey: StemsFeature.enabledPreferenceKey)
+        rig.components.stemsPreferenceDidChange()
+        try FileManager.default.moveItem(at: aside, to: rig.modelsFolder)
+        rig.activate()
+        await waitUntil("the model to be found") { rig.models.isModelReady }
+        #expect(!rig.queue.isEnabled)
+    }
+
+    /// After an OS update, with Stems off: nothing is loaded for a feature
+    /// nobody uses. Turned on, the model is warmed before any job gets it.
+    @Test("A cold model is left alone while Stems is off, and warmed before the first job once it is on")
+    func turningStemsOnWarmsTheModelFirst() async throws {
+        let rig = try rigWithAnOffer(isOn: true)
+        defer { Task { await rig.tearDown() } }
+        await rig.launch()
+        try await download(in: rig)
+        await rig.startNextLaunch()
+        rig.defaults.set(false, forKey: StemsFeature.enabledPreferenceKey)
+        let load = HoldPoint()
+        rig.spy.set {
+            $0.osBuild = "26B200"
+            $0.beforeLoad = { _ in await load.pass() }
+        }
+        let loads = rig.spy.loadCount
+
+        await rig.launch()
+        #expect(rig.models.state == .installed(version: "1.0.0"))
+        #expect(!rig.models.isModelReady)
+        await settle()
+        #expect(rig.clock.sleeperCount == 0, "something waits for the launch delay to pass")
+        rig.clock.advance(by: 10)
+        await settle()
+        #expect(rig.spy.loadCount == loads, "warmed with Stems off")
+
+        rig.defaults.set(true, forKey: StemsFeature.enabledPreferenceKey)
+        rig.components.stemsPreferenceDidChange()
+        #expect(rig.models.state == .preparing)
+        #expect(rig.queue.isEnabled)
+        await waitUntil("the warm-up") { load.arrivals == 1 }
+        let take = try await rig.recordTake()
+        await rig.passDelaysAfterTake()
+        await settle()
+        #expect(rig.queue.jobs.map(\.takePath) == [take.path])
+        #expect(rig.runner.attemptsStarted == 0, "a job got a cold model")
+
+        load.open()
+        await rig.waitForOutcome(.done)
+
+        rig.defaults.set(false, forKey: StemsFeature.enabledPreferenceKey)
+        rig.components.stemsPreferenceDidChange()
+        #expect(!rig.queue.isEnabled && rig.queue.jobs.isEmpty)
+    }
+
+    /// The recorder asks whether anyone wants its takes as each one starts.
+    @Test("A take started before this Mac has answered what it is is queued when it ends")
+    func aTakeStartedAtOnceIsNotMissed() async throws {
+        let (rig, first) = try await rigWithAWaitingJob()
+        defer { Task { await rig.tearDown() } }
+        let answer = DispatchSemaphore(value: 0)
+        rig.hardwareGate = answer
+        rig.compose()
+        rig.delegate.connectStems(to: rig.recorder)
+        let take = try await rig.writeTake()
+        rig.controller.fileURL = take
+        await rig.recorder.startRecording()
+        #expect(rig.components.capability == nil)
+
+        answer.signal()
+        await waitUntil("the launch") { rig.queue.isLoaded && rig.models.isModelReady }
+        rig.durationClock.advance(by: 10.5)
+        await rig.recorder.stopRecording()
+        #expect(rig.queue.jobs.last?.takePath == take.path)
+        #expect(rig.queue.jobs.first?.takePath == first.path)
+    }
+
+    @Test("Coming back to the app tries a job whose volume didn't answer again")
+    func activationTriesASlowVolumeAgain() async throws {
+        let rig = try StemsAppRig(identityTimeout: 1)
+        defer { Task { await rig.tearDown() } }
+        try await rig.launch(installing: "gains")
+        try await rig.recordTake()
+        await rig.queue.waitUntilSettled()
+        rig.files.holdHeaders()
+        await rig.passDelaysAfterTake()
+        await waitUntil("the read to be given up on") {
+            rig.files.headerReadCount > 0 && rig.runner.wakeWaiterCount == 1
+        }
+        let reads = rig.files.headerReadCount
+        rig.files.release()
+        await settle()
+        #expect(rig.files.headerReadCount == reads, "something other than the app coming forward helped")
+
+        rig.activate()
+        await waitUntil("another try") { rig.files.headerReadCount == reads + 1 }
+        #expect(rig.files.mainThreadCallCount == 0)
     }
 
     /// Two takes the queue must leave alone, for reasons only the app knows:
