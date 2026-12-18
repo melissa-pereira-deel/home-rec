@@ -440,6 +440,77 @@ struct StemJobQueueTests {
         #expect(queue.jobs.isEmpty)
     }
 
+    // MARK: - Launching with Stems off
+
+    /// Listing the save folder can put up macOS's question about access to the
+    /// Desktop, at a launch, for a feature that is off.
+    @Test("A launch with Stems off and nothing on disk looks into no folder", arguments: [false, true])
+    func launchWithStemsOffSweepsNothing(isFileCorrupt: Bool) async throws {
+        let h = try StemJobQueueHarness()
+        defer { h.cleanUp() }
+        if isFileCorrupt { try h.writeRawQueueFile("{ not json") }
+        let queue = await h.makeLoadedQueue(isEnabled: false)
+        #expect(queue.isLoaded)
+        #expect(h.probe.sweeps.isEmpty)
+        #expect(h.probe.listedSweeps.isEmpty)
+
+        let on = await h.makeLoadedQueue()
+        #expect(on.isLoaded)
+        #expect(h.probe.sweeps.map(\.directories) == [[h.saveDirectory]])
+    }
+
+    @Test("A launch with Stems off removes the folders its file lists and looks at nothing else")
+    func launchWithStemsOffSweepsOnlyWhatIsListed() async throws {
+        let h = try StemJobQueueHarness(probe: FileSystemProbe(usesLiveSweep: true))
+        defer { h.cleanUp() }
+        let seed = await h.makeLoadedQueue()
+        try await h.finalizeNewTake(into: seed)
+        let old = try h.makeTempFolder(age: 11 * 60)
+        let young = try h.makeTempFolder()
+        let unlisted = try h.makeTempFolder(age: 11 * 60)
+        try h.writeQueueFile(StemQueueFile(jobs: seed.jobs, pendingCleanup: [old.path, young.path]))
+        let sweeps = h.probe.sweeps.count
+        let reads = h.probe.identityReadCount
+
+        let queue = await h.makeLoadedQueue(isEnabled: false)
+        await queue.waitUntilSettled()
+
+        #expect(h.probe.sweeps.count == sweeps)
+        #expect(h.probe.listedSweeps.map { $0.map(\.path) } == [[old.path, young.path]])
+        #expect(!h.exists(old))
+        #expect(h.exists(young) && h.exists(unlisted))
+        #expect(try h.readQueueFile().pendingCleanup == [young.path])
+        #expect(queue.jobs.isEmpty)
+        #expect(queue.lastOutcome?.reason == "off")
+        #expect(h.probe.identityReadCount == reads, "looked at a take it was about to forget")
+        #expect(h.probe.mainThreadCallCount == 0)
+    }
+
+    /// The jobs were not checked, and Stems was off at launch: they are gone.
+    /// A take that finished after it was turned on is not.
+    @Test("Stems turned on while the file is being read forgets its jobs and keeps the new take")
+    func turnedOnDuringTheLaunchScan() async throws {
+        let h = try StemJobQueueHarness()
+        defer { h.cleanUp() }
+        let seed = await h.makeLoadedQueue()
+        try await h.finalizeNewTake(into: seed)
+        let folder = try h.makeTempFolder()
+        try h.writeQueueFile(StemQueueFile(jobs: seed.jobs, pendingCleanup: [folder.path]))
+
+        let queue = h.makeQueue(isEnabled: false)
+        h.probe.hold()
+        let load = Task { await queue.load() }
+        await waitUntil("the scan") { h.probe.listedSweeps.count == 1 }
+        queue.setEnabled(true)
+        let new = try h.makeTakeFile()
+        queue.takeDidFinalize(h.take(at: new))
+        h.probe.release()
+        await load.value
+        await queue.waitUntilSettled()
+        #expect(queue.jobs.map(\.takePath) == [new.path])
+        #expect(try h.readQueueFile().jobs.map(\.takePath) == [new.path])
+    }
+
     // MARK: - Stems off and the model
 
     @Test("Stems off stops the attempt, clears every job, and turning it on resurrects none")
@@ -549,7 +620,7 @@ struct StemJobQueueTests {
         let url = try await h.finalizeNewTake(into: queue)
         switch refusal {
         case .recovered: h.recoveredPaths = [url.path]
-        case .unfinalized: h.unfinalizedPaths = [url.path]
+        case .unfinalized: h.probe.unfinalizedPaths = [url.path]
         case .ownedBySession: h.sessionURL = url
         case .replaced:
             try FileManager.default.removeItem(at: url)
@@ -571,7 +642,7 @@ struct StemJobQueueTests {
         let queue = await h.makeLoadedQueue()
         let bad = try await h.finalizeNewTake(into: queue)
         let good = try await h.finalizeNewTake(into: queue)
-        h.unfinalizedPaths = [bad.path]
+        h.probe.unfinalizedPaths = [bad.path]
 
         #expect(await queue.nextJobForAttempt()?.takePath == good.path)
         #expect(queue.jobs.map(\.takePath) == [good.path])
@@ -591,11 +662,96 @@ struct StemJobQueueTests {
         probe.hold()
         #expect(await queue.nextJobForAttempt() == nil)
         #expect(queue.jobs.map(\.takePath) == [url.path])
-        #expect(h.unfinalizedChecks == 0, "the header is never read after an unanswered stat")
+        #expect(probe.headerReadCount == 0, "the header is never read after an unanswered stat")
 
         probe.release()
         #expect(await queue.nextJobForAttempt()?.takePath == url.path)
         #expect(probe.mainThreadCallCount == 0)
+    }
+
+    /// A file iCloud has evicted: its `stat` answers at once, and opening it
+    /// waits for a download.
+    @Test("A header that doesn't arrive in time keeps the job waiting, and nothing reads on main")
+    func slowHeaderAtAttemptStartKeepsTheJob() async throws {
+        let probe = FileSystemProbe(identityTimeout: 0.5)
+        let h = try StemJobQueueHarness(probe: probe)
+        defer { h.cleanUp() }
+        let queue = await h.makeLoadedQueue()
+        let url = try await h.finalizeNewTake(into: queue)
+        // Even if it would turn out never to have been finalized: not known yet.
+        probe.unfinalizedPaths = [url.path]
+
+        probe.holdHeaders()
+        #expect(await queue.nextJobForAttempt() == nil)
+        #expect(probe.headerReadCount == 1)
+        #expect(queue.jobs.map(\.takePath) == [url.path])
+        #expect(queue.lastOutcome == nil)
+
+        probe.unfinalizedPaths = []
+        probe.release()
+        #expect(await queue.nextJobForAttempt()?.takePath == url.path)
+        #expect(probe.mainThreadCallCount == 0)
+    }
+
+    enum DuringRead: String, CaseIterable, Sendable { case takeStarts, stemsOff, cancelled, claimed, recovered }
+
+    @Test("What changes while a take's header is read decides, not the header", arguments: DuringRead.allCases)
+    func changesDuringTheHeaderRead(_ change: DuringRead) async throws {
+        let h = try StemJobQueueHarness()
+        defer { h.cleanUp() }
+        let queue = await h.makeLoadedQueue()
+        let url = try await h.finalizeNewTake(into: queue)
+        let next = try await h.finalizeNewTake(into: queue)
+        h.probe.holdHeaders()
+        let asked = Task { await queue.nextJobForAttempt() }
+        await waitUntil("the header read") { h.probe.headerReadCount == 1 }
+
+        switch change {
+        case .takeStarts: queue.setPauseReasons([.recording])
+        case .stemsOff: queue.setEnabled(false)
+        case .cancelled: queue.cancel(mix: url)
+        case .claimed: h.sessionURL = url
+        case .recovered: h.recoveredPaths = [url.path]
+        }
+        h.probe.release()
+        let job = await asked.value
+
+        switch change {
+        case .takeStarts:
+            #expect(job == nil)
+            #expect(queue.jobs.map(\.takePath) == [url.path, next.path], "a pause drops nothing")
+            #expect(h.probe.headerReadCount == 1)
+        case .stemsOff:
+            #expect(job == nil)
+        case .cancelled:
+            #expect(job?.takePath == next.path)
+        case .claimed, .recovered:
+            #expect(job?.takePath == next.path)
+            #expect(queue.lastOutcome?.reason == (change == .claimed ? "ineligible" : "recovered"))
+        }
+    }
+
+    /// The `stat` may take ten seconds, and a take can start in them.
+    @Test("A take that starts during the identity read keeps the file from being opened")
+    func noHeaderIsReadOnceATakeHasStarted() async throws {
+        let h = try StemJobQueueHarness()
+        defer { h.cleanUp() }
+        let queue = await h.makeLoadedQueue()
+        let url = try await h.finalizeNewTake(into: queue)
+        let reads = h.probe.identityReadCount
+        h.probe.hold()
+        let asked = Task { await queue.nextJobForAttempt() }
+        await waitUntil("the identity read") { h.probe.identityReadCount == reads + 1 }
+        queue.setPauseReasons([.recording])
+        h.probe.release()
+
+        #expect(await asked.value == nil)
+        #expect(h.probe.headerReadCount == 0)
+        #expect(await queue.nextJobForAttempt() == nil)
+        #expect(h.probe.identityReadCount == reads + 1, "read a take's file during a take")
+
+        queue.setPauseReasons([])
+        #expect(await queue.nextJobForAttempt()?.takePath == url.path)
     }
 
     // MARK: - Attempts and status

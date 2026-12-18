@@ -16,9 +16,11 @@
 //  volumes, and a `stat` on a hung SMB or hard-mounted NFS share blocks until
 //  the share answers: on the main actor that freezes the UI, holds the stop of
 //  a take before its transition, and blows the quit deadline. So identity
-//  reads, the launch scan and the sweep run on GCD utility threads (never the
-//  Swift concurrency pool, which must not block), writes go through the
-//  store's serial queue, and the main actor only applies what they found.
+//  reads, header reads, the launch scan and the sweep run on GCD utility
+//  threads (never the Swift concurrency pool, which must not block), writes go
+//  through the store's serial queue, and the main actor only applies what they
+//  found. Nor does it build a URL or tidy a path in a way that asks the disk
+//  (see `StemPath`).
 //
 //  One exception, in the runner: committing finished stems is a rename made
 //  on the main actor, in the same turn as its last re-checks, so a take's
@@ -28,8 +30,8 @@
 //  asked again later instead.
 //
 //  What this type does not do: run anything. It never touches the engine and
-//  never opens a take. The runner (`StemJobRunning`) asks it for the next job,
-//  reports the attempt's progress and outcome back, and is told synchronously
+//  opens a take only to read its header. The runner (`StemJobRunning`) asks it
+//  for the next job, reports the attempt's progress and outcome back, and is told synchronously
 //  when the job it is running goes away.
 //
 
@@ -125,12 +127,19 @@ nonisolated enum StemIdentityRead: Equatable, Sendable {
 nonisolated struct StemQueueFileSystem: Sendable {
     /// One `stat`.
     var identity: @Sendable (String) -> FileIdentity?
+    /// Opens a take and reads its header, to tell whether it was ever closed
+    /// properly. The slowest of these: a file iCloud has evicted is downloaded
+    /// first.
+    var isUnfinalized: @Sendable (String, AudioFormat) -> Bool
     /// Whether a real directory (not a link to one) is at the path.
     var isRealDirectory: @Sendable (String) -> Bool
     var directoryExists: @Sendable (String) -> Bool
     /// Removes orphaned temporary folders in these directories, sparing the
     /// ones in use. `StemTempSweeper` owns the rules.
     var sweep: @Sendable (_ directories: [URL], _ excluding: Set<URL>) -> Void
+    /// The same for temporary folders already known by name, without looking
+    /// at anything beside them.
+    var sweepListed: @Sendable (_ folders: [URL], _ excluding: Set<URL>) -> Void
     var identityTimeout: TimeInterval = StemsPolicy.identityTimeout
     /// Seconds on a monotonic clock, read on the thread that makes a call, to
     /// tell how long the volume took to answer.
@@ -138,12 +147,14 @@ nonisolated struct StemQueueFileSystem: Sendable {
 
     static let live = StemQueueFileSystem(
         identity: { FileIdentity(atPath: $0) },
+        isUnfinalized: { StemTakeHeader.isUnfinalized(atPath: $0, format: $1) },
         isRealDirectory: { (try? FileManager.default.attributesOfItem(atPath: $0))?[.type] as? FileAttributeType == .typeDirectory },
         directoryExists: { path in
             var isDirectory: ObjCBool = false
             return FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory) && isDirectory.boolValue
         },
-        sweep: { StemTempSweeper.sweep(in: $0, excluding: $1) }
+        sweep: { StemTempSweeper.sweep(in: $0, excluding: $1) },
+        sweepListed: { StemTempSweeper.sweep(listed: $0, excluding: $1) }
     )
 }
 
@@ -219,10 +230,6 @@ final class StemJobQueue: ObservableObject {
         var recoveredPaths: @MainActor () -> Set<String>
         /// The current save folder, swept for orphaned temp folders at launch.
         var saveDirectory: @MainActor () -> URL
-        /// Whether a take's container was never finalized. Reads the header.
-        /// Called only right after an off-main identity read of the same file
-        /// answered in time.
-        var isUnfinalized: @MainActor (URL, AudioFormat) -> Bool = { StemsEligibility.isUnfinalized($0, format: $1) }
         var fileSystem: StemQueueFileSystem = .live
         var now: @MainActor () -> Date = { Date() }
     }
@@ -297,7 +304,7 @@ final class StemJobQueue: ObservableObject {
             return
         }
 
-        let path = take.url.standardizedFileURL.path
+        let path = StemPath.canonical(take.url)
         let runningJobID = currentAttempt?.jobID
         // A new take supersedes every finished entry (they exist only for the
         // newest take's row), and any older job at the same path, which can
@@ -366,6 +373,11 @@ final class StemJobQueue: ObservableObject {
     /// directory, not in use, idle for 10 minutes); forget listed entries that
     /// are gone; and re-read every job's identity.
     ///
+    /// With Stems off, none of the user's folders is looked into: listing one
+    /// can make macOS ask for access to it, at a launch, for a feature that is
+    /// off. Only the temp folders the file lists are removed, under the same
+    /// rules, and its jobs are forgotten without a look at their takes.
+    ///
     /// On the main actor: drop jobs whose take moved, keep the rest ahead of
     /// any take enqueued since launch (merged, never overwritten), clear
     /// everything if Stems is off, write the result, and tell the runner.
@@ -374,7 +386,7 @@ final class StemJobQueue: ObservableObject {
         loadStarted = true
         let store = store
         let fileSystem = dependencies.fileSystem
-        let saveDirectory = dependencies.saveDirectory().standardizedFileURL
+        let saveDirectory = isEnabled ? StemPath.folderURL(dependencies.saveDirectory()) : nil
         let inUse = temporaryDirectoriesInUse
         let scan = await StemsBackgroundIO.run {
             Self.scanAtLaunch(store: store, fileSystem: fileSystem, saveDirectory: saveDirectory, excluding: inUse)
@@ -384,6 +396,9 @@ final class StemJobQueue: ObservableObject {
 
     nonisolated struct LaunchScan: Sendable {
         var result: StemJobStore.LoadResult
+        /// Stems was off when the scan began, so the jobs in the file were not
+        /// checked and must be forgotten, even if it has been turned on since.
+        var wasOff = false
         /// Jobs still matching their take, identity filled in, in file order.
         var kept: [StemJob] = []
         /// Waiting jobs whose take moved, was deleted or was replaced.
@@ -392,38 +407,47 @@ final class StemJobQueue: ObservableObject {
         var cleanupChanged = false
     }
 
+    /// - Parameter saveDirectory: the folder to sweep; nil while Stems is off.
     nonisolated private static func scanAtLaunch(
         store: StemJobStore,
         fileSystem: StemQueueFileSystem,
-        saveDirectory: URL,
+        saveDirectory: URL?,
         excluding: Set<URL>
     ) -> LaunchScan {
         let result = store.load()
         guard case .loaded(let file) = result else {
-            fileSystem.sweep([saveDirectory], excluding)
-            return LaunchScan(result: result)
+            if let saveDirectory { fileSystem.sweep([saveDirectory], excluding) }
+            return LaunchScan(result: result, wasOff: saveDirectory == nil)
         }
 
-        var directories = [saveDirectory]
-        func addParent(of url: URL) {
-            let parent = url.deletingLastPathComponent().standardizedFileURL
-            if !directories.contains(parent) { directories.append(parent) }
-        }
-        file.jobs.forEach { addParent(of: $0.takeURL) }
         // Only exact temp-folder names are ever acted on; anything else in the
         // list is forgotten, never followed.
+        func folder(_ path: String) -> URL { URL(fileURLWithPath: path, isDirectory: true) }
         let listed = file.pendingCleanup.filter {
-            $0.hasPrefix("/") && StemLayout.isTemporaryDirectoryName(URL(fileURLWithPath: $0).lastPathComponent)
+            $0.hasPrefix("/") && StemLayout.isTemporaryDirectoryName(folder($0).lastPathComponent)
         }
-        listed.forEach { addParent(of: URL(fileURLWithPath: $0)) }
-        fileSystem.sweep(directories, excluding)
+        if let saveDirectory {
+            var directories = [saveDirectory]
+            for url in file.jobs.map(\.takeURL) + listed.map(folder) {
+                let parent = StemPath.folderURL(url.deletingLastPathComponent())
+                if !directories.contains(parent) { directories.append(parent) }
+            }
+            fileSystem.sweep(directories, excluding)
+        } else if !listed.isEmpty {
+            fileSystem.sweepListed(listed.map(folder), excluding)
+        }
         // A listed folder younger than the sweep's idle limit survives it and
         // stays listed for the next launch: another running copy may own it.
         // Anything else still there (a file, a link) is not the queue's to
         // delete, and is forgotten.
         let remaining = listed.filter { fileSystem.isRealDirectory($0) }
 
-        var scan = LaunchScan(result: result, pendingCleanup: remaining, cleanupChanged: remaining != file.pendingCleanup)
+        var scan = LaunchScan(result: result, wasOff: saveDirectory == nil, pendingCleanup: remaining,
+                              cleanupChanged: remaining != file.pendingCleanup)
+        guard !scan.wasOff else {
+            scan.kept = file.jobs
+            return scan
+        }
         for job in file.jobs {
             guard let identity = confirmedIdentity(of: job, using: fileSystem) else {
                 if job.phase == .queued { scan.moved.append(job) }
@@ -475,6 +499,11 @@ final class StemJobQueue: ObservableObject {
         // them, so restored finished entries have no row left to show on.
         let early = jobs
         var restored = scan.kept
+        if scan.wasOff, !restored.isEmpty {
+            forget(restored, reason: "off")
+            restored.removeAll()
+            dirty = true
+        }
         if !early.isEmpty {
             let earlyPaths = Set(early.map(\.takePath))
             restored.removeAll { $0.phase != .queued || earlyPaths.contains($0.takePath) }
@@ -487,9 +516,9 @@ final class StemJobQueue: ObservableObject {
             jobs.removeAll()
             return
         }
+        // Turned off while the file was being read.
         if !isEnabled, !jobs.isEmpty {
-            for job in jobs where job.phase == .queued { logCancel(job, reason: "off") }
-            lastOutcome = StemLastOutcome(.cancelled, reason: "off", date: dependencies.now())
+            forget(jobs, reason: "off")
             jobs.removeAll()
             dirty = true
         }
@@ -498,11 +527,16 @@ final class StemJobQueue: ObservableObject {
         if jobs.contains(where: Self.isRunnable) { runner?.jobsDidBecomeRunnable() }
     }
 
+    private func forget(_ dropped: [StemJob], reason: String) {
+        for job in dropped where job.phase == .queued { logCancel(job, reason: reason) }
+        lastOutcome = StemLastOutcome(.cancelled, reason: reason, date: dependencies.now())
+    }
+
     // MARK: - UI API
 
     /// What the UI shows for `mix`.
     func status(for mix: URL) -> StemJobStatus {
-        let path = mix.standardizedFileURL.path
+        let path = StemPath.canonical(mix)
         guard let job = jobs.last(where: { $0.takePath == path }) else { return .none }
         return StemJobStatus.project(
             job,
@@ -515,7 +549,7 @@ final class StemJobQueue: ObservableObject {
     /// The ✕. Removes a waiting or running job and stops its attempt. On a
     /// failed entry it dismisses the failure. Finished stems are never touched.
     func cancel(mix: URL) {
-        let path = mix.standardizedFileURL.path
+        let path = StemPath.canonical(mix)
         guard let index = jobs.lastIndex(where: { $0.takePath == path }) else { return }
         let job = jobs[index]
         switch job.phase {
@@ -538,7 +572,7 @@ final class StemJobQueue: ObservableObject {
     /// a fresh set of attempts.
     func retry(mix: URL) {
         guard isActive else { return }
-        let path = mix.standardizedFileURL.path
+        let path = StemPath.canonical(mix)
         guard let index = jobs.lastIndex(where: { $0.takePath == path }),
               case .failed = jobs[index].phase else { return }
         jobs[index].phase = .queued
@@ -566,8 +600,9 @@ final class StemJobQueue: ObservableObject {
 
     // MARK: - Runner API
 
-    /// Every reason that currently holds the head job back. Display only;
-    /// the runner owns acting on them.
+    /// Every reason that currently holds the head job back. The runner owns
+    /// acting on them; here they are shown, and no take is opened for an
+    /// attempt while there is one.
     func setPauseReasons(_ reasons: Set<StemsPauseReason>) {
         if reasons != pauseReasons { pauseReasons = reasons }
     }
@@ -582,12 +617,16 @@ final class StemJobQueue: ObservableObject {
     /// take has moved, belongs to the open session, was recovered after a
     /// crash, or was never finalized, and fails each that has used up its
     /// attempts. Returns nil before `load()` has finished, while an attempt
-    /// is in progress, while Stems is off, while the model isn't ready (jobs
-    /// keep waiting then), or when the take's volume doesn't answer in time
-    /// (the job keeps waiting for a later call).
+    /// is in progress, while Stems is off, while the model isn't ready or a
+    /// pause holds (jobs keep waiting then), or when the take's volume doesn't
+    /// answer in time (the job keeps waiting for a later call).
+    ///
+    /// Both reads of the take, its identity and then its header, run off the
+    /// main actor and are given up on after the same timeout. A timeout says
+    /// nothing about the take: the job waits, and is never dropped for it.
     func nextJobForAttempt() async -> StemJob? {
         while true {
-            guard canStartAttempt,
+            guard mayReadTakes,
                   let job = jobs.first(where: Self.isRunnable) else { return nil }
             if job.attempts >= StemsPolicy.maximumAttempts {
                 exhaust(job)
@@ -598,10 +637,13 @@ final class StemJobQueue: ObservableObject {
                 continue
             }
 
-            let read = await StemsBackgroundIO.readIdentity(atPath: job.takePath, using: dependencies.fileSystem)
+            let fileSystem = dependencies.fileSystem
+            let path = job.takePath
+            let read = await StemsBackgroundIO.readIdentity(atPath: path, using: fileSystem)
 
-            // The queue may have changed while the read was in flight.
-            guard canStartAttempt else { return nil }
+            // The queue may have changed, and a take may have started, while
+            // the read was in flight.
+            guard mayReadTakes else { return nil }
             guard jobs.first(where: { $0.id == job.id }) == job else { continue }
             let current: FileIdentity?
             switch read {
@@ -609,16 +651,35 @@ final class StemJobQueue: ObservableObject {
             case .missing: current = nil
             case .found(let identity): current = identity
             }
-            let verdict = StemsEligibility.atAttemptStart(
-                job,
-                currentIdentity: current,
-                sessionURL: dependencies.sessionURL(),
-                recoveredPaths: dependencies.recoveredPaths(),
-                isUnfinalized: { dependencies.isUnfinalized(job.takeURL, format) }
-            )
+            let refusal = attemptVerdict(for: job, currentIdentity: current, isUnfinalized: nil)
+            guard refusal == .eligible else {
+                drop(job, verdict: refusal)
+                continue
+            }
+
+            let header: Bool? = await StemsBackgroundIO.run(timeout: fileSystem.identityTimeout, orElse: nil) {
+                fileSystem.isUnfinalized(path, format)
+            }
+
+            // As after the first read, and the take may have been claimed too.
+            guard mayReadTakes else { return nil }
+            guard jobs.first(where: { $0.id == job.id }) == job else { continue }
+            guard let header else { return nil }
+            let verdict = attemptVerdict(for: job, currentIdentity: current, isUnfinalized: header)
             if verdict == .eligible { return job }
             drop(job, verdict: verdict)
         }
+    }
+
+    private func attemptVerdict(for job: StemJob, currentIdentity: FileIdentity?,
+                                isUnfinalized: Bool?) -> StemsEligibility.AttemptVerdict {
+        StemsEligibility.atAttemptStart(
+            job,
+            currentIdentity: currentIdentity,
+            sessionURL: dependencies.sessionURL(),
+            recoveredPaths: dependencies.recoveredPaths(),
+            isUnfinalized: isUnfinalized
+        )
     }
 
     /// Marks `jobID` as running. Returns nil if it can't start: not loaded,
@@ -665,7 +726,7 @@ final class StemJobQueue: ObservableObject {
         case .done(let folder):
             lastOutcome = StemLastOutcome(.done, date: now)
             if index == jobs.indices.last {
-                jobs[index].phase = .done(folderPath: folder.standardizedFileURL.path)
+                jobs[index].phase = .done(folderPath: StemPath.canonical(folder))
             } else {
                 jobs.remove(at: index)
             }
@@ -705,7 +766,7 @@ final class StemJobQueue: ObservableObject {
     func recordPendingCleanup(_ folder: URL) async -> Bool {
         guard isLoaded, !isLockedByNewerVersion,
               StemLayout.isTemporaryDirectoryName(folder.lastPathComponent) else { return false }
-        let url = folder.standardizedFileURL
+        let url = StemPath.folderURL(folder)
         let path = url.path
         let isNew = !pendingCleanup.contains(path)
         if isNew { pendingCleanup.append(path) }
@@ -720,7 +781,7 @@ final class StemJobQueue: ObservableObject {
 
     /// Forgets a temp folder once it has been deleted or committed.
     func clearPendingCleanup(_ folder: URL) {
-        let url = folder.standardizedFileURL
+        let url = StemPath.folderURL(folder)
         temporaryDirectoriesInUse.remove(url)
         guard pendingCleanup.contains(url.path) else { return }
         pendingCleanup.removeAll { $0 == url.path }
@@ -741,6 +802,11 @@ final class StemJobQueue: ObservableObject {
     private var canStartAttempt: Bool {
         isLoaded && isActive && currentAttempt == nil && dependencies.isModelReady()
     }
+
+    /// An attempt could start, and nothing holds it back. The pause reasons
+    /// are the runner's, set inside the transition that closes the recorder's
+    /// gate, so once a take has started no job's file is opened.
+    private var mayReadTakes: Bool { canStartAttempt && pauseReasons.isEmpty }
 
     /// Waiting, with its identity confirmed.
     private static func isRunnable(_ job: StemJob) -> Bool {

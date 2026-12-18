@@ -42,7 +42,7 @@ final class StemsAppRig {
 
     let spy = InstallSpy()
     let monitor = ScriptedConditionsMonitor([StemsAppRig.calm])
-    let files = FileSystemProbe(usesLiveSweep: true)
+    let files: FileSystemProbe
     let performer = RecordingPerformer(inner: StemRenderPerformer(availableBytes: StemRenderFixtures.plentyOfSpace))
     var hardware = StemsAppRig.sixteenGigabytes
     /// Holds the hardware read, and so everything after `connect`.
@@ -50,6 +50,9 @@ final class StemsAppRig {
     var predictions: GatedPrediction?
     /// Compile and load as the app does, on the GPU, instead of through `spy`.
     var usesTheAppsCoreML = false
+    /// A server with a model to download, and the catalog that offers it.
+    /// None, as shipped, by default.
+    var offer: DownloadHarness?
     private(set) var devLines: [String] = []
 
     // One set per launch.
@@ -61,7 +64,8 @@ final class StemsAppRig {
     private(set) var delegate = AppDelegate()
     private(set) var diagnostics: (@MainActor () -> StemsDiagnosticsSnapshot)?
 
-    init() throws {
+    init(identityTimeout: TimeInterval = StemsPolicy.identityTimeout) throws {
+        files = FileSystemProbe(usesLiveSweep: true, usesLiveHeaders: true, identityTimeout: identityTimeout)
         root = FileManager.default.temporaryDirectory
             .appendingPathComponent("stems-app-\(UUID().uuidString)", isDirectory: true).standardizedFileURL
         saveDirectory = root.appendingPathComponent("Save", isDirectory: true)
@@ -93,6 +97,10 @@ final class StemsAppRig {
         }
         environment.conditions = monitor
         environment.install = usesTheAppsCoreML ? .live : spy.environment
+        if let offer {
+            environment.catalog = offer.catalog
+            environment.download = offer.environment()
+        }
         environment.performer = performer
         environment.availableBytes = StemRenderFixtures.plentyOfSpace
         environment.fileSystem = files.seam()
@@ -179,6 +187,7 @@ final class StemsAppRig {
                 try? await Task.sleep(for: .milliseconds(5))
             }
         }
+        offer?.cleanup()
         defaults.removePersistentDomain(forName: defaultsDomain)
         try? FileManager.default.removeItem(at: root)
     }

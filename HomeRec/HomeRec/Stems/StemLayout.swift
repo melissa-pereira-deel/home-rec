@@ -201,7 +201,7 @@ nonisolated struct StemLayout: Sendable, Equatable {
         guard Set(stems).count == stems.count else { throw StemLayoutError.duplicateStems }
         guard mixURL.isFileURL else { throw StemLayoutError.invalidMixName }
 
-        let mix = mixURL.standardizedFileURL
+        let mix = StemPath.fileURL(mixURL)
         let fullBase = mix.deletingPathExtension().lastPathComponent
         let suffixes = stems.map { fileNameSuffix(for: $0, fileFormat: fileFormat) }
             + [folderNameSuffix(collisionSuffix: maximumCollisionSuffix)]
