@@ -71,9 +71,9 @@ nonisolated final class SpySink: ModelArchiveSink {
         self.largest = largest
     }
 
-    func write(_ data: Data) throws {
+    func append(_ data: Data) throws {
         if let failAt, size + Int64(data.count) > failAt { throw error }
-        try inner.write(data)
+        try inner.append(data)
         size += Int64(data.count)
         let now = size
         largest.withLock { $0 = max($0, now) }

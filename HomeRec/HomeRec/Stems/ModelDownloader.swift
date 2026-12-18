@@ -180,7 +180,7 @@ nonisolated protocol ModelDownloading: Sendable {
 /// Where the archive's bytes are written. Replaceable so a test can fill the
 /// disk at a chosen byte.
 nonisolated protocol ModelArchiveSink: AnyObject {
-    func write(_ data: Data) throws
+    func append(_ data: Data) throws
     /// Back to zero length, for a server that restarts instead of resuming.
     func truncate() throws
     /// Idempotent.
@@ -199,7 +199,7 @@ nonisolated final class FileHandleArchiveSink: ModelArchiveSink {
         handle = try FileHandle(forWritingTo: url)
     }
 
-    func write(_ data: Data) throws { try handle.write(contentsOf: data) }
+    func append(_ data: Data) throws { try handle.write(contentsOf: data) }
 
     func truncate() throws { try handle.truncate(atOffset: 0) }
 
@@ -592,7 +592,7 @@ private nonisolated struct TransferState {
         var offset = data.startIndex
         while offset < data.endIndex {
             let end = min(offset + ModelDownloader.maximumWriteBytes, data.endIndex)
-            do { try sink.write(data[offset..<end]) } catch { throw fileFailure(error) }
+            do { try sink.append(data[offset..<end]) } catch { throw fileFailure(error) }
             offset = end
         }
         received += Int64(data.count)
