@@ -353,6 +353,45 @@ printf 'enum Step { case wait(Int) }\nfunc f(_ g: Gate) async { await g.wait()\n
 run_check "$checkdocs"
 expect "an awaited wait and enum cases pass" 0 "No semaphores, sleeps or blocking waits"
 
+# --- hidden disk access --------------------------------------------------------
+# hidden_io NAME CODE: seeds a stems file with CODE and runs the check.
+hidden_io() {
+  fresh_copy "$1"
+  printf 'import Foundation\n%s\n' "$2" > "$case_dir/HomeRec/HomeRec/Stems/Seeded.swift"
+  run_check "$checkdocs"
+}
+hidden_ok="No URL is built or tidied by asking the disk"
+
+hidden_io bare-file-url 'let u = URL(fileURLWithPath: "/a")'
+expect "URL(fileURLWithPath:) without isDirectory: fails" 1 'Seeded.swift:2: URL(fileURLWithPath: "/a")'
+
+hidden_io nested-file-url 'let u = URL(fileURLWithPath: p(q, isDirectory: true))'
+expect "a nested call's isDirectory: does not count" 1 "Seeded.swift:2: URL(fileURLWithPath: p(q, isDirectory: true))"
+
+hidden_io bare-component 'let u = root
+    .appendingPathComponent(name(1))'
+expect "appendingPathComponent(_:) without isDirectory: fails" 1 "Seeded.swift:3: .appendingPathComponent(name(1))"
+
+hidden_io standardized 'let p = url.standardizedFileURL.path'
+expect "standardizedFileURL fails" 1 "Seeded.swift:2: .standardizedFileURL"
+
+hidden_io symlinks 'let p = url.resolvingSymlinksInPath().path'
+expect "resolvingSymlinksInPath fails" 1 "Seeded.swift:2: .resolvingSymlinksInPath"
+
+hidden_io told '// A URL(fileURLWithPath: "/a") in a comment, and .standardizedFileURL.
+let a = URL(
+    fileURLWithPath: path(of: b),
+    isDirectory: false
+)
+let c = a.appendingPathComponent("x", isDirectory: true) // not a.standardizedFileURL
+let d = (a.path as NSString).appendingPathComponent("x")'
+expect "told what it is, commented out, or only joining text, it passes" 0 "$hidden_ok"
+
+fresh_copy hidden-io-unsearchable
+mkdir -p "$case_dir/bin" && printf '#!/bin/sh\nexit 127\n' > "$case_dir/bin/perl" && chmod +x "$case_dir/bin/perl"
+PATH="$case_dir/bin:$PATH" run_check "$checkdocs"
+expect "a search that can't run fails" 1 "Could not search HomeRec/HomeRec/Stems/ for hidden disk access" "$hidden_ok"
+
 # --- --release and the live Privacy page -------------------------------------
 release=("$checkdocs" --release 0.0.0 "$work/none.dmg")
 
