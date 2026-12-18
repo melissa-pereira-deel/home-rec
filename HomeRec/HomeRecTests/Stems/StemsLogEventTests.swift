@@ -79,6 +79,15 @@ struct StemsLogEventTests {
         }
     }
 
+    /// `limit` is the job queue's: the oldest waiting job, dropped when the
+    /// queue is full. Logged through the default formatter, an undocumented
+    /// reason would trip the assertion in the test host.
+    @Test("Cancel reasons are the documented set, including the queue's capacity limit")
+    func cancelReasons() {
+        #expect(StemsLogEvent.cancel.documentedReasons == ["quit", "update", "off", "user", "moved", "space", "model", "limit"])
+        #expect(format(.cancel, ["job": "a1", "reason": "limit"]).complaints.isEmpty)
+    }
+
     @Test("Pause tokens are the six documented reasons")
     func pauseTokens() {
         #expect(StemsLogEvent.PauseToken.allCases.map(\.rawValue) == ["take", "lowpower", "memory", "battery", "sleep", "thermal"])
