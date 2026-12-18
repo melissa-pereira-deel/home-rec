@@ -16,6 +16,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     /// (BL-174). Wired alongside `menuBarController`.
     var terminationCoordinator: TerminationCoordinator?
 
+    /// A test host must not take focus or show in the Dock (see
+    /// `LaunchContext`). Set here, before launch finishes, because finishing
+    /// launch is when AppKit activates a regular app.
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        if let policy = LaunchContext.current.activationPolicy {
+            NSApp.setActivationPolicy(policy)
+        }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         // The design system is dark-only by intent — it has no light palette and
         // is not getting one — so the app stops following the system setting.

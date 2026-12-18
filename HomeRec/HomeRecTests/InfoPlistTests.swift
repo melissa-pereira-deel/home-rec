@@ -30,10 +30,34 @@ struct InfoPlistTests {
         appBundle.object(forInfoDictionaryKey: key) as? String
     }
 
+    /// Debug builds carry their own bundle ID (BL-188). macOS keys a privacy
+    /// grant on the bundle ID plus the signature, so a Debug build that shared
+    /// the shipped app's ID could replace the shipped app's Screen Recording
+    /// entry with one the shipped app can never match. The test host is a Debug
+    /// build; CI's Release job and `build-dmg.sh` produce the shipped ID.
+    private var expectedBundleIdentifier: String {
+        #if DEBUG
+        "com.mdebritto.HomeRec.debug"
+        #else
+        "com.mdebritto.HomeRec"
+        #endif
+    }
+
+    /// And their own name, for the same reason seen from the person's side: a
+    /// Debug copy called "Home Rec" is indistinguishable from the shipped app in
+    /// System Settings, the permission prompt, Spotlight and the Dock.
+    private var expectedDisplayName: String {
+        #if DEBUG
+        "Home Rec Debug"
+        #else
+        "Home Rec"
+        #endif
+    }
+
     @Test("Bundle identity keys are present in the built product")
     func identityKeysPresent() throws {
-        #expect(string("CFBundleIdentifier") == "com.mdebritto.HomeRec")
-        #expect(string("CFBundleDisplayName") == "Home Rec")
+        #expect(string("CFBundleIdentifier") == expectedBundleIdentifier)
+        #expect(string("CFBundleDisplayName") == expectedDisplayName)
         #expect(try #require(string("CFBundleShortVersionString")).isEmpty == false)
         #expect(try #require(string("CFBundleVersion")).isEmpty == false)
     }
@@ -219,7 +243,7 @@ struct InfoPlistTests {
 
         // The merge half. These are generated, not present in `Info.plist`; if
         // the file had replaced rather than merged, they would be gone.
-        #expect(string("CFBundleIdentifier") == "com.mdebritto.HomeRec")
+        #expect(string("CFBundleIdentifier") == expectedBundleIdentifier)
         #expect(string("LSMinimumSystemVersion") == "15.0")
     }
 
