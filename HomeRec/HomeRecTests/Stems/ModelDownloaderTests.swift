@@ -66,13 +66,15 @@ struct ModelDownloaderTests {
         #expect(request.url?.scheme == "https")
         #expect(request.httpMethod == "GET")
         #expect(request.httpBody == nil)
+        // Exactly the set the downloader documents, so a header added (or one
+        // the system would fill from the user's settings left unpinned) fails.
+        // `Accept-Language` is pinned so every Mac sends the same request.
         let headers = request.allHTTPHeaderFields ?? [:]
-        #expect(headers["User-Agent"] == ModelDownloader.userAgent(bundle: .main))
-        #expect(headers["Accept-Encoding"] == "identity")
-        #expect(headers["Cookie"] == nil)
-        #expect(headers["Authorization"] == nil)
-        #expect(headers["Range"] == nil)
-        #expect(Set(headers.keys).isSubset(of: ["User-Agent", "Accept-Encoding"]), "headers: \(headers)")
+        #expect(headers == [
+            "User-Agent": ModelDownloader.userAgent(bundle: .main),
+            "Accept-Encoding": "identity",
+            "Accept-Language": "en",
+        ], "headers: \(headers)")
     }
 
     @Test func theUserAgentNamesOnlyTheAppAndItsVersion() {
@@ -269,6 +271,13 @@ struct ModelDownloaderTests {
         #expect(requests[0].value(forHTTPHeaderField: "Range") == nil)
         #expect(requests[1].value(forHTTPHeaderField: "Range") == "bytes=\(cut)-")
         #expect(requests[1].value(forHTTPHeaderField: "If-Range") == "\"v1\"")
+        #expect(requests[1].allHTTPHeaderFields == [
+            "User-Agent": ModelDownloader.userAgent(bundle: .main),
+            "Accept-Encoding": "identity",
+            "Accept-Language": "en",
+            "Range": "bytes=\(cut)-",
+            "If-Range": "\"v1\"",
+        ], "a resume adds only Range and If-Range")
         #expect(h.sleeps.recorded == [.seconds(1)])
         #expect(zip(log.reports, log.reports.dropFirst()).allSatisfy { $0.received < $1.received })
     }

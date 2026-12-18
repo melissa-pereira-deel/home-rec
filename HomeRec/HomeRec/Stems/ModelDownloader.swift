@@ -18,13 +18,17 @@
 //
 //      User-Agent: Home Rec/<CFBundleShortVersionString>
 //      Accept-Encoding: identity
+//      Accept-Language: en
 //      Range: bytes=<received>-          a resume only
 //      If-Range: "<strong ETag>"         a resume only, when the first reply had one
 //
 //  `identity` keeps the byte counts, the hash and `Range` all about the same
-//  bytes. The system's networking stack adds its own defaults on top (`Accept`,
-//  `Accept-Language` from the user's language list, `Host`, connection
-//  headers); the app adds no cookie, credential, identifier or other header.
+//  bytes. `Accept-Language` is pinned because the system would otherwise fill
+//  it from the user's language list, which says something about the person
+//  and differs between Macs; pinned, every Mac on one version sends the same
+//  request. The system's networking stack still adds its own fixed defaults
+//  (`Accept`, `Host`, connection headers); the app adds no cookie,
+//  credential, identifier or other header.
 //  The session is ephemeral with cookies, cache and credential storage all
 //  off, so nothing from Safari or any other session can ride along and
 //  nothing from the host is kept.
@@ -449,6 +453,7 @@ private nonisolated struct Transfer: Sendable {
         request.httpShouldHandleCookies = false
         request.setValue(environment.userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        request.setValue("en", forHTTPHeaderField: "Accept-Language")
         let isResume = state.received > 0
         if isResume {
             request.setValue("bytes=\(state.received)-", forHTTPHeaderField: "Range")
