@@ -9,27 +9,32 @@
 //  disk when it returns, tests point it at a temporary folder, and all of the
 //  feature's state sits in one folder next to its models.
 //
-//  The store never throws into its caller. The queue calls it from the stop
-//  path of a take, and a full disk or a damaged file must cost at most the
-//  stems queue, never the recording.
+//  Every read and write runs on one private serial queue, never on the main
+//  actor and never on the Swift concurrency pool. The queue's state changes on
+//  the main actor, some of it on a take's stop path, where a write would put a
+//  file-system call between the file closing and the stop being reported. So
+//  the main actor only hands over a snapshot, and the serial queue writes the
+//  snapshots in the order they were handed over, so the last one wins.
+//
+//  The store never throws into its caller: a full disk or a damaged file must
+//  cost at most the stems queue, never the recording.
 //
 
 import Foundation
 import os
 
-@MainActor
-final class StemJobStore {
+nonisolated final class StemJobStore: Sendable {
 
     static let fileName = "queue.json"
 
-    /// `<Application Support>/Home Rec/Stems`, beside the models folder.
-    nonisolated static func directory(inApplicationSupport applicationSupport: URL) -> URL {
-        applicationSupport
-            .appendingPathComponent("Home Rec", isDirectory: true)
-            .appendingPathComponent("Stems", isDirectory: true)
+    /// `<app data folder>/Stems`, beside the models folder. The app data
+    /// folder is per build (`StemsComposition.defaultApplicationSupportDirectory`),
+    /// so a development build never shares a queue with the installed app.
+    static func directory(inAppDataFolder appDataFolder: URL) -> URL {
+        appDataFolder.appendingPathComponent("Stems", isDirectory: true)
     }
 
-    enum LoadResult: Equatable {
+    enum LoadResult: Equatable, Sendable {
         /// No file yet: an empty queue.
         case missing
         case loaded(StemQueueFile)
@@ -42,20 +47,50 @@ final class StemJobStore {
 
     let fileURL: URL
     private let directory: URL
-    private let fileManager: FileManager
-
+    private let io = DispatchQueue(label: "com.mdebritto.homerec.stems.queue-file", qos: .utility)
     /// Set once a newer schema is found. From then on this process never
     /// writes the file, whatever changes in memory.
-    private(set) var isReadOnly = false
+    private let readOnly = OSAllocatedUnfairLock(initialState: false)
 
-    init(directory: URL, fileManager: FileManager = .default) {
+    var isReadOnly: Bool { readOnly.withLock { $0 } }
+
+    init(directory: URL) {
         self.directory = directory
         self.fileURL = directory.appendingPathComponent(Self.fileName, isDirectory: false)
-        self.fileManager = fileManager
     }
 
+    /// Reads the file, after every write scheduled before the call. Blocking:
+    /// call it off the main actor, as `StemJobQueue.load()` does.
     func load() -> LoadResult {
-        guard fileManager.fileExists(atPath: fileURL.path) else { return .missing }
+        io.sync { readFile() }
+    }
+
+    /// Hands a snapshot to the writer and returns at once. Snapshots are
+    /// written in the order they were scheduled.
+    func scheduleSave(_ file: StemQueueFile) {
+        io.async { [self] in _ = writeFile(file) }
+    }
+
+    /// Writes a snapshot after every earlier one, and returns whether it is
+    /// on disk. For write-ahead records, where the caller must not go on
+    /// until the record is durable.
+    func save(_ file: StemQueueFile) async -> Bool {
+        await withCheckedContinuation { continuation in
+            io.async { [self] in continuation.resume(returning: writeFile(file)) }
+        }
+    }
+
+    /// Returns once every snapshot scheduled before the call is written.
+    func flush() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            io.async { continuation.resume() }
+        }
+    }
+
+    // MARK: - On the serial queue
+
+    private func readFile() -> LoadResult {
+        guard FileManager.default.fileExists(atPath: fileURL.path) else { return .missing }
         guard let data = try? Data(contentsOf: fileURL) else {
             Log.stems.error("The stems queue file exists but could not be read; starting a new one")
             return .corrupt
@@ -68,8 +103,8 @@ final class StemJobStore {
             return .corrupt
         }
         guard header.schema <= StemQueueFile.currentSchema else {
-            Log.stems.error("The stems queue was written by a newer version (schema \(header.schema, privacy: .public)); leaving it untouched")
-            isReadOnly = true
+            Log.stems.error("The stems queue was written by a newer version (schema \(header.schema, privacy: .public)); leaving it untouched and keeping Stems off")
+            readOnly.withLock { $0 = true }
             return .newerSchema(header.schema)
         }
         guard let file = try? decoder.decode(StemQueueFile.self, from: data) else {
@@ -79,15 +114,12 @@ final class StemJobStore {
         return .loaded(file)
     }
 
-    /// Writes the whole file atomically. Returns whether it is now on disk.
-    ///
     /// Errors are logged by code only: a localized description can carry the
     /// path, and with it the take's name.
-    @discardableResult
-    func save(_ file: StemQueueFile) -> Bool {
+    private func writeFile(_ file: StemQueueFile) -> Bool {
         guard !isReadOnly else { return false }
         do {
-            try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys]
             // The default date encoding is a full-precision number, which
@@ -102,7 +134,7 @@ final class StemJobStore {
         }
     }
 
-    nonisolated private struct SchemaHeader: Decodable {
+    private struct SchemaHeader: Decodable {
         let schema: Int
     }
 }

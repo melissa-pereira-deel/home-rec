@@ -3,9 +3,10 @@
 //  HomeRecTests
 //
 //  A per-test sandbox for the stems job queue: a temporary save folder and
-//  Application Support root, take files that are real regular files (so
-//  `FileIdentity` behaves as it does on a user's disk), and every external
-//  fact the queue reads as a plain variable the test sets.
+//  app data folder, take files that are real regular files (so `FileIdentity`
+//  behaves as it does on a user's disk), every external fact the queue reads
+//  as a plain variable, and a file-system probe that counts, can hold
+//  (a hung volume), and notices any call made on the main thread.
 //
 //  Nothing here touches `UserDefaults.standard`, the real save folder or the
 //  real Application Support.
@@ -16,30 +17,106 @@ import Foundation
 import AVFoundation
 @testable import HomeRec
 
+/// The queue's file-system seam, live underneath. Its calls arrive on GCD
+/// threads, so its state is behind a lock. `hold()` makes identity reads
+/// wait, as a hung network volume would, until `release()`. A call on the
+/// main thread never waits; it is counted, so a test can fail on it instead
+/// of hanging the test host.
+nonisolated final class FileSystemProbe: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var held = false
+    private var identityReads = 0
+    private var mainThreadCalls = 0
+    private var sweepCalls: [(directories: [URL], excluding: Set<URL>)] = []
+    /// Run the real sweeper after recording the call.
+    let usesLiveSweep: Bool
+    let identityTimeout: TimeInterval
+
+    init(usesLiveSweep: Bool = false, identityTimeout: TimeInterval = StemsPolicy.identityTimeout) {
+        self.usesLiveSweep = usesLiveSweep
+        self.identityTimeout = identityTimeout
+    }
+
+    func hold() { condition.withLock { held = true } }
+
+    func release() {
+        condition.withLock {
+            held = false
+            condition.broadcast()
+        }
+    }
+
+    var identityReadCount: Int { condition.withLock { identityReads } }
+    var mainThreadCallCount: Int { condition.withLock { mainThreadCalls } }
+    var sweeps: [(directories: [URL], excluding: Set<URL>)] { condition.withLock { sweepCalls } }
+
+    private func noteCall() -> Bool {
+        let onMain = Thread.isMainThread
+        if onMain { mainThreadCalls += 1 }
+        return onMain
+    }
+
+    func seam() -> StemQueueFileSystem {
+        StemQueueFileSystem(
+            identity: { [self] path in
+                condition.withLock {
+                    identityReads += 1
+                    if !noteCall() { while held { condition.wait() } }
+                }
+                return FileIdentity(atPath: path)
+            },
+            isRealDirectory: { [self] path in
+                condition.withLock { _ = noteCall() }
+                return StemQueueFileSystem.live.isRealDirectory(path)
+            },
+            directoryExists: { [self] path in
+                condition.withLock { _ = noteCall() }
+                return StemQueueFileSystem.live.directoryExists(path)
+            },
+            sweep: { [self] directories, excluding in
+                condition.withLock {
+                    _ = noteCall()
+                    sweepCalls.append((directories, excluding))
+                }
+                if usesLiveSweep { StemQueueFileSystem.live.sweep(directories, excluding) }
+            },
+            identityTimeout: identityTimeout
+        )
+    }
+}
+
 @MainActor
 final class StemJobQueueHarness {
     let root: URL
     let saveDirectory: URL
     let stemsDirectory: URL
+    let probe: FileSystemProbe
 
     var modelReady = true
     var sessionURL: URL?
     var recoveredPaths: Set<String> = []
     var unfinalizedPaths: Set<String> = []
     private(set) var unfinalizedChecks = 0
-    private(set) var sweeps: [[URL]] = []
-    var now = Date(timeIntervalSinceReferenceDate: 800_000_000)
+    /// Later than any file a test creates, so a provisional job persisted by
+    /// a test may adopt its take's identity at the next launch.
+    var now = Date().addingTimeInterval(3600)
 
-    init() throws {
+    init(probe: FileSystemProbe = FileSystemProbe()) throws {
+        self.probe = probe
         root = FileManager.default.temporaryDirectory
             .appendingPathComponent("stems-queue-\(UUID().uuidString)", isDirectory: true)
             .standardizedFileURL
         saveDirectory = root.appendingPathComponent("Save", isDirectory: true)
-        stemsDirectory = StemJobStore.directory(inApplicationSupport: root.appendingPathComponent("AppSupport", isDirectory: true))
+        let appData = StemsComposition.appDataFolder(
+            inApplicationSupport: root.appendingPathComponent("AppSupport", isDirectory: true),
+            isDebugBuild: true
+        )
+        stemsDirectory = StemJobStore.directory(inAppDataFolder: appData)
         try FileManager.default.createDirectory(at: saveDirectory, withIntermediateDirectories: true)
     }
 
     func cleanUp() {
+        probe.release()
         try? FileManager.default.removeItem(at: root)
     }
 
@@ -53,18 +130,25 @@ final class StemJobQueueHarness {
             sessionURL: { [weak self] in self?.sessionURL },
             recoveredPaths: { [weak self] in self?.recoveredPaths ?? [] },
             saveDirectory: { [weak self, saveDirectory] in self?.saveDirectory ?? saveDirectory },
-            sweepTempFolders: { [weak self] in self?.sweeps.append($0) },
             isUnfinalized: { [weak self] url, _ in
                 guard let self else { return true }
                 unfinalizedChecks += 1
                 return unfinalizedPaths.contains(url.standardizedFileURL.path)
             },
+            fileSystem: probe.seam(),
             now: { [weak self] in self?.now ?? Date(timeIntervalSinceReferenceDate: 0) }
         )
     }
 
+    /// A queue that has not loaded yet: the state right after launch.
     func makeQueue(isEnabled: Bool = true) -> StemJobQueue {
         StemJobQueue(directory: stemsDirectory, isEnabled: isEnabled, dependencies: dependencies())
+    }
+
+    func makeLoadedQueue(isEnabled: Bool = true) async -> StemJobQueue {
+        let queue = makeQueue(isEnabled: isEnabled)
+        await queue.load()
+        return queue
     }
 
     /// A regular file in the save folder, standing in for a closed take.
@@ -81,14 +165,16 @@ final class StemJobQueueHarness {
         sourceKind: AudioSourceKind = .systemAll,
         duration: TimeInterval = 12
     ) -> FinalizedTake {
-        FinalizedTake(closedFileAt: url, format: format, sourceKind: sourceKind, duration: duration)
+        FinalizedTake(url: url, format: format, sourceKind: sourceKind, duration: duration)
     }
 
-    /// Creates a take file and hands it to `queue` as a clean stop would.
+    /// Creates a take file, hands it to `queue` as a clean stop would, and
+    /// waits for its identity read and its write.
     @discardableResult
-    func finalizeNewTake(into queue: StemJobQueue, duration: TimeInterval = 12) throws -> URL {
-        let url = try makeTakeFile()
+    func finalizeNewTake(into queue: StemJobQueue, duration: TimeInterval = 12, in directory: URL? = nil) async throws -> URL {
+        let url = try makeTakeFile(in: directory)
         queue.takeDidFinalize(take(at: url, duration: duration))
+        await queue.waitUntilSettled()
         return url
     }
 
@@ -106,11 +192,18 @@ final class StemJobQueueHarness {
         try Data(text.utf8).write(to: queueFileURL)
     }
 
-    func makeTempFolder(in directory: URL? = nil) throws -> URL {
+    /// A temp folder with one file, both dated `age` seconds ago.
+    func makeTempFolder(in directory: URL? = nil, age: TimeInterval = 0) throws -> URL {
         let url = (directory ?? saveDirectory)
             .appendingPathComponent(".homerec-stems-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        try Data("partial".utf8).write(to: url.appendingPathComponent("recording_x - vocals.wav"))
+        let file = url.appendingPathComponent("recording_x - vocals.wav")
+        try Data("partial".utf8).write(to: file)
+        if age > 0 {
+            let date = Date().addingTimeInterval(-age)
+            try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
+            try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: url.path)
+        }
         return url.standardizedFileURL
     }
 

@@ -22,18 +22,9 @@ struct StemJobModelTests {
 
     private var identity: FileIdentity { FileIdentity(atPath: Self.identityPath)! }
 
-    private func take(
-        kind: AudioSourceKind = .systemAll,
-        duration: TimeInterval = 12,
-        hasFile: Bool = true
-    ) -> FinalizedTake {
-        FinalizedTake(
-            url: URL(fileURLWithPath: Self.identityPath),
-            format: .wav,
-            sourceKind: kind,
-            duration: duration,
-            identity: hasFile ? identity : nil
-        )
+    private func take(kind: AudioSourceKind = .systemAll, duration: TimeInterval = 12) -> FinalizedTake {
+        // A path that does not exist: the enqueue rules must not need a file.
+        FinalizedTake(url: URL(fileURLWithPath: "/nonexistent/recording_a.wav"), format: .wav, sourceKind: kind, duration: duration)
     }
 
     private func job(path: String = "/tmp/recording_a.wav", phase: StemJob.Phase = .queued) -> StemJob {
@@ -51,27 +42,25 @@ struct StemJobModelTests {
         let duration: TimeInterval
         let enabled: Bool
         let modelReady: Bool
-        let hasFile: Bool
         let expected: StemsEligibility.EnqueueVerdict
         var testDescription: String { name }
     }
 
     nonisolated static let enqueueRows: [EnqueueRow] = [
-        .init(name: "system audio, 12 s", kind: .systemAll, duration: 12, enabled: true, modelReady: true, hasFile: true, expected: .eligible),
-        .init(name: "one app, 12 s", kind: .app, duration: 12, enabled: true, modelReady: true, hasFile: true, expected: .eligible),
-        .init(name: "exactly 10 s", kind: .systemAll, duration: 10, enabled: true, modelReady: true, hasFile: true, expected: .eligible),
-        .init(name: "9.99 s", kind: .systemAll, duration: 9.99, enabled: true, modelReady: true, hasFile: true, expected: .tooShort),
-        .init(name: "not a number", kind: .systemAll, duration: .nan, enabled: true, modelReady: true, hasFile: true, expected: .tooShort),
-        .init(name: "microphone", kind: .microphone, duration: 60, enabled: true, modelReady: true, hasFile: true, expected: .microphone),
-        .init(name: "Stems off", kind: .systemAll, duration: 60, enabled: false, modelReady: true, hasFile: true, expected: .stemsOff),
-        .init(name: "model not ready", kind: .systemAll, duration: 60, enabled: true, modelReady: false, hasFile: true, expected: .modelNotReady),
-        .init(name: "no file", kind: .systemAll, duration: 60, enabled: true, modelReady: true, hasFile: false, expected: .noFile),
+        .init(name: "system audio, 12 s", kind: .systemAll, duration: 12, enabled: true, modelReady: true, expected: .eligible),
+        .init(name: "one app, 12 s", kind: .app, duration: 12, enabled: true, modelReady: true, expected: .eligible),
+        .init(name: "exactly 10 s", kind: .systemAll, duration: 10, enabled: true, modelReady: true, expected: .eligible),
+        .init(name: "9.99 s", kind: .systemAll, duration: 9.99, enabled: true, modelReady: true, expected: .tooShort),
+        .init(name: "not a number", kind: .systemAll, duration: .nan, enabled: true, modelReady: true, expected: .tooShort),
+        .init(name: "microphone", kind: .microphone, duration: 60, enabled: true, modelReady: true, expected: .microphone),
+        .init(name: "Stems off", kind: .systemAll, duration: 60, enabled: false, modelReady: true, expected: .stemsOff),
+        .init(name: "model not ready", kind: .systemAll, duration: 60, enabled: true, modelReady: false, expected: .modelNotReady),
     ]
 
     @Test("Enqueue eligibility table", arguments: enqueueRows)
     func enqueueEligibility(_ row: EnqueueRow) {
         let verdict = StemsEligibility.atEnqueue(
-            take(kind: row.kind, duration: row.duration, hasFile: row.hasFile),
+            take(kind: row.kind, duration: row.duration),
             isEnabled: row.enabled,
             isModelReady: row.modelReady
         )
@@ -197,6 +186,60 @@ struct StemJobModelTests {
         for failure in failures { #expect(StemsLogEvent.isValidValue(failure.logToken)) }
     }
 
+    // MARK: - Engine outcomes
+
+    struct EngineErrorRow: Sendable, CustomTestStringConvertible {
+        let error: SeparationError
+        let expected: StemAttemptResult
+        var testDescription: String { "\(error)" }
+    }
+
+    nonisolated static let engineErrorRows: [EngineErrorRow] = [
+        .init(error: .silentInput, expected: .skipped(.silent)),
+        .init(error: .inputUnreadable, expected: .skipped(.ineligible)),
+        .init(error: .unsupportedInput("5.1"), expected: .skipped(.ineligible)),
+        .init(error: .resamplingFailed, expected: .skipped(.ineligible)),
+        .init(error: .inputChanged, expected: .retryableFailure),
+        .init(error: .inferenceFailed(segment: 3), expected: .retryableFailure),
+        .init(error: .nonFiniteOutput(segment: 3), expected: .retryableFailure),
+        .init(error: .modelUnavailable, expected: .failed(.engine)),
+        .init(error: .modelContractMismatch, expected: .failed(.engine)),
+        .init(error: .busy, expected: .failed(.engine)),
+    ]
+
+    @Test("Every engine error maps to one attempt result", arguments: engineErrorRows)
+    func engineErrorMapping(_ row: EngineErrorRow) {
+        #expect(StemAttemptResult.forEngineError(row.error) == row.expected)
+    }
+
+    @Test("Skip reasons are documented stems.skip tokens")
+    func skipReasonsAreLogTokens() {
+        let reasons: [StemSkipReason] = [.silent, .short, .ineligible]
+        for reason in reasons {
+            #expect(StemsLogEvent.skip.documentedReasons?.contains(reason.rawValue) == true, "\(reason)")
+        }
+    }
+
+    // MARK: - Per-build storage
+
+    @Test("Debug and Release builds keep their stems state in different folders")
+    func appDataFolderPerBuild() {
+        let base = URL(fileURLWithPath: "/Users/someone/Library/Application Support", isDirectory: true)
+        let release = StemsComposition.appDataFolder(inApplicationSupport: base, isDebugBuild: false)
+        let debug = StemsComposition.appDataFolder(inApplicationSupport: base, isDebugBuild: true)
+        #expect(release.path == "/Users/someone/Library/Application Support/Home Rec")
+        #expect(debug.path == "/Users/someone/Library/Application Support/Home Rec Debug")
+        #expect(StemJobStore.directory(inAppDataFolder: release).path == "/Users/someone/Library/Application Support/Home Rec/Stems")
+        #expect(StemJobStore.directory(inAppDataFolder: debug).path == "/Users/someone/Library/Application Support/Home Rec Debug/Stems")
+    }
+
+    /// The test host is a Debug build, so the process default must be the
+    /// Debug folder: a test run never touches the installed app's queue.
+    @Test("This Debug process uses the Debug folder")
+    func defaultFolderIsDebugHere() {
+        #expect(StemsComposition.defaultApplicationSupportDirectory().lastPathComponent == "Home Rec Debug")
+    }
+
     // MARK: - Constants
 
     @Test("The stems reserve is the recording minimum plus exactly 1 GiB")
@@ -209,6 +252,7 @@ struct StemJobModelTests {
     func policyConstants() {
         #expect(StemsPolicy.minimumDuration == 10)
         #expect(StemsPolicy.maximumJobs == 50)
+        #expect(StemsPolicy.maximumAttempts == 3)
         #expect(StemsPolicy.isLongEnough(10))
         #expect(!StemsPolicy.isLongEnough(9.999))
     }

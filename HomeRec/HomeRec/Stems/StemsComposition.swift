@@ -32,9 +32,10 @@ enum StemsComposition {
 
     /// - Parameters:
     ///   - isEnabled: normally `StemsFeature.isEnabledForThisProcess`.
-    ///   - applicationSupportDirectory: the base Application Support URL that
-    ///     stems storage will live under (`Home Rec/Models`, `Home Rec/Stems`).
-    ///     Nothing is created or read there while disabled.
+    ///   - applicationSupportDirectory: this build's own data folder under
+    ///     Application Support (`defaultApplicationSupportDirectory()`); stems
+    ///     storage lives in its `Models` and `Stems` subfolders. Nothing is
+    ///     created or read there while disabled.
     ///   - fileManager: the file manager later components use for that storage.
     /// - Returns: `nil` when disabled, with no side effects: the file manager
     ///   is not called at all, not even to read.
@@ -53,12 +54,34 @@ enum StemsComposition {
         StemsComponents()
     }
 
-    /// Application Support for this process, resolved without creating it.
+    /// This build's own data folder under Application Support, resolved
+    /// without creating it: `Home Rec` for Release, `Home Rec Debug` for
+    /// Debug.
+    ///
+    /// Per build because a development build runs beside the installed app
+    /// (its own bundle ID and name, "Home Rec Debug"): sharing one folder, the
+    /// two would read and rewrite each other's job queue, and each would sweep
+    /// the other's temporary folders. Every stems store derives from this.
     ///
     /// `urls(for:in:)` only computes the path, unlike `url(for:in:appropriateFor:create:)`,
     /// so the launch call site can pass it to `make` and stay inert when disabled.
     static func defaultApplicationSupportDirectory(fileManager: FileManager = .default) -> URL {
-        fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        let applicationSupport = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support", isDirectory: true)
+        #if DEBUG
+        return appDataFolder(inApplicationSupport: applicationSupport, isDebugBuild: true)
+        #else
+        return appDataFolder(inApplicationSupport: applicationSupport, isDebugBuild: false)
+        #endif
+    }
+
+    /// The data folder's name for a build, as a pure function so both
+    /// branches are testable from one Debug test run.
+    nonisolated static func appDataFolderName(isDebugBuild: Bool) -> String {
+        isDebugBuild ? "Home Rec Debug" : "Home Rec"
+    }
+
+    nonisolated static func appDataFolder(inApplicationSupport applicationSupport: URL, isDebugBuild: Bool) -> URL {
+        applicationSupport.appendingPathComponent(appDataFolderName(isDebugBuild: isDebugBuild), isDirectory: true)
     }
 }
