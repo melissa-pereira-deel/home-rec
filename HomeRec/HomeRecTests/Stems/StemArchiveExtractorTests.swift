@@ -2,16 +2,17 @@
 //  StemArchiveExtractorTests.swift
 //  HomeRecTests
 //
-//  The model-archive extractor in `StemFixtures` is meant to be lifted into
-//  the installer, so it is tested as production code: every hostile entry is
-//  refused with its own error, before anything is written for it, and a
-//  failed extraction leaves no staging directory behind. The hostile archives
-//  are written by `StemFixtures.TestArchive` because AppleArchive's own
-//  decoder refuses some of them first, which would hide a missing check here.
+//  The installer's archive extractor against archives built to attack it:
+//  every hostile entry is refused with its own error, before anything is
+//  written for it, and a failed extraction leaves no staging directory behind.
+//  The hostile archives are written by `StemFixtures.TestArchive` because
+//  AppleArchive's own decoder refuses some of them first, which would hide a
+//  missing check here.
 //
 
 import Foundation
 import Testing
+@testable import HomeRec
 
 struct StemArchiveExtractorTests {
 
@@ -24,16 +25,17 @@ struct StemArchiveExtractorTests {
     /// Extracts `entries` into `<work>/staging` and returns the error, with
     /// `work` for checks on what was (not) written.
     private func failure(_ entries: [Entry], maxEntryBytes: Int = 1 << 20, maxTotalBytes: Int = 4 << 20,
+                         maxEntries: Int = 256, blockBytes: UInt64 = 4 << 20,
                          check: (URL) -> Void = { _ in }) throws -> Failure? {
         let work = try StemFixtures.makeTemporaryDirectory("extract")
         defer { try? FileManager.default.removeItem(at: work) }
         let archive = work.appendingPathComponent("test.aar")
-        try StemFixtures.TestArchive.write(entries, to: archive)
+        try StemFixtures.TestArchive.write(entries, to: archive, blockBytes: blockBytes)
         let staging = work.appendingPathComponent("staging")
         defer { check(work) }
         do {
             _ = try StemFixtures.extract(archive, into: staging, maxEntryBytes: maxEntryBytes,
-                                         maxTotalBytes: maxTotalBytes)
+                                         maxTotalBytes: maxTotalBytes, maxEntries: maxEntries)
             return nil
         } catch let error as Failure {
             // A failed extraction never leaves a half-written staging folder.
@@ -63,6 +65,77 @@ struct StemArchiveExtractorTests {
         }
         #expect(error == .unsafePath(path))
         #expect(!FileManager.default.fileExists(atPath: "/tmp/homerec-escape.txt"))
+    }
+
+    /// The component check sees `..` followed by a NUL and passes it; the
+    /// file system would see `..`.
+    @Test(arguments: ["model.mlpackage/..\0x", "model.mlpackage/a\nb", "model.mlpackage/\u{FFFD}"])
+    func pathsThatAreNotPrintableAreRefused(path: String) throws {
+        #expect(try failure([package, Entry(path: path, type: "F", data: Data("x".utf8))]) == .unsafePath(path))
+    }
+
+    @Test(arguments: ["model.mlpackage/Manifest.json", "model.mlpackage/MANIFEST.JSON"])
+    func aSecondEntryForTheSameFileIsRefusedAndNeverOverwrites(path: String) throws {
+        let second = Entry(path: path, type: "F", data: Data("replaced".utf8))
+        #expect(try failure([package, manifest, second]) == .duplicateEntry(path))
+    }
+
+    @Test func twoUnicodeSpellingsOfOneNameAreADuplicate() throws {
+        let composed = Entry(path: "model.mlpackage/caf\u{E9}", type: "F", data: Data("a".utf8))
+        let decomposed = Entry(path: "model.mlpackage/cafe\u{301}", type: "F", data: Data("b".utf8))
+        #expect(try failure([package, composed, decomposed]) == .duplicateEntry(decomposed.path))
+    }
+
+    @Test func aDirectoryListedTwiceOrOverAFileIsRefused() throws {
+        #expect(try failure([package, package]) == .duplicateEntry("model.mlpackage"))
+        let over = Entry(path: "model.mlpackage/manifest.json", type: "D")
+        #expect(try failure([package, manifest, over]) == .duplicateEntry("model.mlpackage/manifest.json"))
+    }
+
+    @Test(arguments: ["B", "C", "P", "S", "M", "W"])
+    func devicesPipesAndOtherTypesAreNeverCreated(type: String) throws {
+        let entry = Entry(path: "model.mlpackage/node", type: Character(type))
+        #expect(try failure([package, entry]) == .unsupportedEntry("model.mlpackage/node"))
+    }
+
+    @Test func moreEntriesThanTheCapAreRefused() throws {
+        let files = (0..<5).map { Entry(path: "model.mlpackage/f\($0)", type: "F", data: Data()) }
+        #expect(try failure([package] + files, maxEntries: 5) == .tooManyEntries)
+        #expect(try failure([package] + files, maxEntries: 6) == nil)
+    }
+
+    @Test(arguments: [.max, 1 << 40, (64 << 20) + 1, 0] as [UInt64])
+    func aHostileBlockSizeIsRefusedBeforeDecompression(blockBytes: UInt64) throws {
+        #expect(try failure([package, manifest], blockBytes: blockBytes) == .malformed)
+    }
+
+    @Test func bytesThatAreNotAnArchiveAreUnreadable() throws {
+        let work = try StemFixtures.makeTemporaryDirectory("garbage")
+        defer { try? FileManager.default.removeItem(at: work) }
+        let archive = work.appendingPathComponent("garbage.aar")
+        for bytes in [Data(), Data("pbz".utf8), Data(repeating: 0x41, count: 4096)] {
+            try bytes.write(to: archive)
+            #expect(throws: Failure.unreadable) {
+                _ = try StemFixtures.extract(archive, into: work.appendingPathComponent("staging"))
+            }
+        }
+    }
+
+    /// How a take that starts mid-extraction gets the disk back.
+    @Test(arguments: [0, 1, 3])
+    func anInterruptedExtractionStopsThereAndLeavesNothing(answersBeforeStop: Int) throws {
+        let work = try StemFixtures.makeTemporaryDirectory("interrupt")
+        defer { try? FileManager.default.removeItem(at: work) }
+        let staging = work.appendingPathComponent("staging")
+        var answers = 0
+        #expect(throws: Failure.interrupted) {
+            _ = try StemArchiveExtractor.extract(
+                StemFixtures.url(of: "standin-identity.aar"), into: staging,
+                limits: .init(maxEntryBytes: 1 << 20, maxTotalBytes: 4 << 20),
+                shouldContinue: { answers += 1; return answers <= answersBeforeStop })
+        }
+        #expect(answers == answersBeforeStop + 1, "asked again after being told to stop")
+        #expect(!FileManager.default.fileExists(atPath: staging.path))
     }
 
     @Test func aSymlinkIsNeverCreated() throws {
