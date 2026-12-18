@@ -221,6 +221,16 @@ struct StemsEndToEndTests {
 
         let next = try await rig.recordTake()
         #expect(rig.queue.status(for: next) == .none)
+
+        // A developer session is on whenever it has a model. At a first launch
+        // the store may say "none" before the install, and that turned the
+        // queue off just as this did.
+        #expect(rig.models.installLocalArchive(try rig.localArchive("bands")))
+        // The gate is closed for the delay after that take.
+        await waitUntil("the installer's delay") { rig.clock.sleeperCount > 0 }
+        rig.clock.advance(by: 5)
+        await waitUntil("the new model", timeout: ModelInstallRig.coreMLTimeout) { rig.models.isModelReady }
+        #expect(rig.queue.isEnabled)
     }
 
     /// The engine is built for each attempt from the model installed then.

@@ -92,8 +92,7 @@ struct StemsDevSessionTests {
         #expect(rig.names(in: rig.saveDirectory) == [take.lastPathComponent])
     }
 
-    /// The model starts missing, which turns the queue off; its arrival must
-    /// turn it on again, or a first run would never split anything.
+    /// A first run, from launch arguments to stems, as a developer reads it.
     @Test("The log follows the model and the job to the end, with no path in it, and the preference is untouched",
           .enabled(if: StemsCoreMLGate.isEnabled, "HR_COREML=0: Core ML tests are run on the dev Mac"))
     func progress() async throws {
