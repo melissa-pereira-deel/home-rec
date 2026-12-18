@@ -69,8 +69,6 @@ enum ResamplerMeasurements {
 
     // MARK: - Signals
 
-    static func stereo(_ mono: [Float]) -> [[Float]] { [mono, mono] }
-
     static func tone(frequency: Double, sampleRate: Double, frames: Int, amplitude: Double) -> [Float] {
         (0..<frames).map { Float(amplitude * sin(2 * .pi * frequency * Double($0) / sampleRate)) }
     }
