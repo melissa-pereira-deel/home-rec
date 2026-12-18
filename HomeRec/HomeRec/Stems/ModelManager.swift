@@ -278,6 +278,8 @@ final class ModelManager: ObservableObject, ModelInstalling {
 
     private func settle(failure: ModelInstallFailure? = nil) {
         current = nil
+        // From here on a failure is the operation's own, and stays on show.
+        isStoreUnread = false
         if let failure { lastInstallFailure = failure }
         if startOwedWarmUp() { return }
         if let failure, usable == nil {

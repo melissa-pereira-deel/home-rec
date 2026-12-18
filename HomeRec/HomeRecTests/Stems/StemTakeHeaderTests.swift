@@ -50,7 +50,7 @@ struct StemTakeHeaderTests {
         .init(name: "closed", format: .m4a, bytes: box("ftyp", payload: 20) + box("mdat", payload: 500) + box("moov", payload: 90), isUnfinalized: false),
         .init(name: "fragments", format: .m4a, bytes: box("ftyp", payload: 20) + box("moov", payload: 90) + box("moof", payload: 30) + box("mdat", payload: 500), isUnfinalized: true),
         .init(name: "a fragment after a 64-bit box", format: .m4a, bytes: box("ftyp", payload: 20) + longBox("mdat", payload: 500) + box("moof", payload: 30), isUnfinalized: true),
-        .init(name: "a 64-bit box too small to be one", format: .m4a, bytes: longBox("mdat", payload: 50, size: 15) + box("moof", payload: 30), isUnfinalized: false),
+        .init(name: "a 64-bit box too small to be one", format: .m4a, bytes: longBox("mdat", payload: 0, size: 12) + Data("moofmoof".utf8), isUnfinalized: false),
         .init(name: "a box that runs to the end", format: .m4a, bytes: box("mdat", payload: 50, size: 0) + box("moof", payload: 30), isUnfinalized: false),
         .init(name: "a box longer than the file", format: .m4a, bytes: box("mdat", payload: 50, size: 5_000) + box("moof", payload: 30), isUnfinalized: false),
         .init(name: "\"moof\" inside a box", format: .m4a, bytes: box("mdat", payload: 0, size: 24) + Data("moofmoofmoofmoof".utf8), isUnfinalized: false),

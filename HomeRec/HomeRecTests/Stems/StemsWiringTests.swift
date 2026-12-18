@@ -377,7 +377,8 @@ struct StemsModelWiringTests {
         #expect(rig.runner.attemptsStarted == 0, "a job got a cold model")
 
         load.open()
-        await rig.waitForOutcome(.done)
+        await waitUntil("the job to start", timeout: ModelInstallRig.coreMLTimeout) { rig.runner.attemptsStarted == 1 }
+        #expect(rig.models.isModelReady)
 
         rig.defaults.set(false, forKey: StemsFeature.enabledPreferenceKey)
         rig.components.stemsPreferenceDidChange()

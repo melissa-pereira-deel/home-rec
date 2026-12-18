@@ -676,6 +676,24 @@ struct ModelManagerLifecycleTests {
         #expect(log.phases == ["failed", isStillThere ? "installed" : "notInstalled"])
     }
 
+    @Test func anInstallThatFailsAfterAnUnreadableLaunchStaysOnShow() async throws {
+        let rig = try ModelInstallRig()
+        defer { rig.cleanup() }
+        await rig.install()
+        try setReadable(false, rig.store.root)
+        let next = rig.makeManager()
+        await rig.launch(next)
+        #expect(next.state == .failed(.other))
+        try setReadable(true, rig.store.root)
+        try FileManager.default.removeItem(at: rig.store.root)
+
+        rig.spy.set { $0.beforeCompile = { throw SeparationError.modelUnavailable } }
+        next.startDownload(rig.entry)
+        await waitUntil("the install to fail", timeout: ModelInstallRig.coreMLTimeout) { next.lastInstallFailure != nil }
+        await next.refresh()
+        #expect(next.state == .failed(.other), "the failure the user just saw was taken away")
+    }
+
     /// The load failed, and whether the folder is there can't be told: not
     /// "missing", which would clear the queue.
     @Test func aLoadThatFailsOnAnUnreadableStoreIsNotAMissingModel() async throws {
