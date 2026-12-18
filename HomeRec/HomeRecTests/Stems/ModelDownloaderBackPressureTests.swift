@@ -65,9 +65,20 @@ private nonisolated final class StuckDisk: @unchecked Sendable {
 @MainActor
 struct ModelDownloaderBackPressureTests {
 
+    /// Serves `size` bytes no more than 1 MiB ahead of the client, as a
+    /// connection would. What the client then fails to hold back is its own.
+    private static func harness(size: Int) -> DownloadHarness {
+        let payload = Data(repeating: 0xE3, count: size)
+        return DownloadHarness(payload: payload) { _, _ in
+            var reply = StubReply.ok(payload)
+            reply.window = 1 << 20
+            return reply
+        }
+    }
+
     @Test func aStuckDiskHoldsTheServerBackInsteadOfFillingMemory() async throws {
         let size = 24 << 20
-        let h = DownloadHarness(payload: Data(repeating: 0xE3, count: size))
+        let h = Self.harness(size: size)
         defer { h.cleanup() }
         let disk = StuckDisk()
         defer { disk.open() }
@@ -84,10 +95,9 @@ struct ModelDownloaderBackPressureTests {
         await settle()
         let buffered = h.server.bytesSent - disk.bytesWritten
 
-        // The loading system has more in hand when the task suspends (about
-        // 1 MiB measured); the allowance is wide, and still half of what an
-        // unbounded buffer holds.
-        let allowance: Int64 = 8 << 20
+        // Beyond the limit, only what was on its way when the task suspended:
+        // one window, and the last chunks joined into one delivery.
+        let allowance: Int64 = 4 << 20
         #expect(buffered <= Int64(ModelDownloader.maximumBufferedBytes) + allowance, "\(buffered) bytes in memory")
         #expect(h.server.stalls > 0)
 
@@ -100,7 +110,7 @@ struct ModelDownloaderBackPressureTests {
     }
 
     @Test func cancellingWhileTheServerIsHeldBackEndsPromptlyAndClean() async throws {
-        let h = DownloadHarness(payload: Data(repeating: 0xE3, count: 24 << 20))
+        let h = Self.harness(size: 24 << 20)
         defer { h.cleanup() }
         let disk = StuckDisk()
         defer { disk.open() }

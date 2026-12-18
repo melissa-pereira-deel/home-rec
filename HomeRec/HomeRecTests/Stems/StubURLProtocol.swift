@@ -55,6 +55,12 @@ nonisolated struct StubReply: Sendable {
     /// by one. Without it the loading system joins chunks whenever the client
     /// is slower than the stub, down to a single one on a busy machine.
     var clientWritten: (@Sendable () -> Int64)?
+    /// How far the body may run ahead of what the client's delegate has been
+    /// given, as a TCP receive window does. Nil pushes bytes as fast as memory
+    /// allows, which no network does: on a busy machine the whole body can be
+    /// in the loading system before the delegate has run once, and so before
+    /// the client had any chance to hold the server back.
+    var window: Int64?
 
     static func ok(_ body: Data, headers: [String: String] = [:]) -> StubReply {
         var reply = StubReply()
@@ -251,6 +257,15 @@ nonisolated final class StubURLProtocol: URLProtocol, @unchecked Sendable {
             }
             queue.asyncAfter(deadline: .now() + .milliseconds(1)) {
                 self.sendBody(reply, from: offset, hasPaused: hasPaused, server: server, endDeadline: deadline)
+            }
+            return
+        }
+        // `countOfBytesReceived` moves only when the delegate is given the
+        // bytes, not when they are pushed here (measured with the delegate's
+        // queue suspended: 24 MiB pushed, count 0).
+        if let window = reply.window, let task, Int64(offset) - task.countOfBytesReceived >= window {
+            queue.asyncAfter(deadline: .now() + .milliseconds(1)) {
+                self.sendBody(reply, from: offset, hasPaused: hasPaused, server: server)
             }
             return
         }
