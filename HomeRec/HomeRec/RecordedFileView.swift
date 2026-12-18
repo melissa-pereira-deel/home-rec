@@ -8,12 +8,13 @@ struct RecordedFileView: View {
     let reveal: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
     @State private var hoveringFile = false
     @State private var hoveringButton = false
     @FocusState private var fileFocused: Bool
 
     var body: some View {
-        VStack(spacing: compact ? 4 : 6) {
+        VStack(spacing: GlassSpacing.xs) {
             filename
             finderButton
         }
@@ -24,13 +25,13 @@ struct RecordedFileView: View {
         let highlighted = hoveringFile && drag != nil
         return Text(verbatim: label.displayName(url.lastPathComponent))
             .font(Font(label.font))
-            .foregroundStyle(.white.opacity(highlighted ? 1 : 0.88))
+            .foregroundStyle(.white.opacity(highlighted ? 1 : (contrast == .increased ? 0.78 : 0.62)))
             .lineLimit(1)
             .truncationMode(.middle)
             .padding(.horizontal, compact ? 6 : 12)
             .frame(height: compact ? 24 : 26)
-            .background(.white.opacity(highlighted ? 0.16 : 0.08), in: Capsule())
-            .overlay(Capsule().strokeBorder(.white.opacity(0.075), lineWidth: 0.75))
+            .background(.white.opacity(highlighted ? 0.16 : 0.06), in: Capsule())
+            .overlay(Capsule().strokeBorder(.white.opacity(0.06), lineWidth: 0.75))
             .shadow(color: .black.opacity(highlighted ? 0.20 : 0), radius: 3, y: 2)
             // Lift the artwork only. Keep the cursor rect and tooltip anchor fixed.
             .offset(y: highlighted && !reduceMotion ? -1 : 0)
@@ -58,7 +59,7 @@ struct RecordedFileView: View {
             Text("Show in Finder")
                 .font(.custom("Archivo", size: compact ? 11 : 12))
                 .fontWeight(.medium)
-                .foregroundStyle(.white.opacity(hoveringButton ? 1 : 0.72))
+                .foregroundStyle(.white.opacity(hoveringButton ? 1 : (contrast == .increased ? 0.90 : 0.72)))
                 .padding(.horizontal, 8)
                 .frame(height: 28)
                 .contentShape(Rectangle())

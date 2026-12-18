@@ -18,6 +18,28 @@ changing a control. It covers which buttons take symbols, what callers can
 customize, and how the destination menu, draggable filename and Finder action work in both
 the main window and menu bar popover.
 
+## Compact installation notice
+
+Use the [main window banner](../HomeRec/HomeRec/RecorderView.swift) for a
+dismissible installation advisory while the recorder is ready. The window
+supplies the message from `InstallLocation.explanation` and a dismiss action.
+Keep these as the only inputs. The standard message is “Home Rec isn't in
+your Applications folder.” Preserve the specific instructions on a read-only
+volume and let the text wrap. Permission guidance and blocking installation
+errors keep their own recovery controls. Keep the advisory out of the popover
+and live recording view.
+
+- Center the banner below the header. Use a 328 pt width, 36 pt minimum
+  height, 10 pt corners and a 12% `#FF9F36` fill. Use centered 11 pt Inter
+  in `#FFCF99`. Leave 40 pt from its lower edge to the status headline.
+- Use a single trailing `GlassIconButton` with a 9 pt xmark, 28 pt target,
+  4 pt trailing inset and accessible name “Dismiss installation notice”.
+  Reserve 36 pt on **both** sides of the text. Use 80% of the text color
+  for the glyph and the standard Glass feedback on hover and activation.
+- Dismiss for the current launch. Keep the 36 pt slot when empty so the
+  standard notice can disappear without moving Record. Avoid leading icons,
+  additional actions and custom colors at call sites.
+
 ## The shape of it
 
 ```

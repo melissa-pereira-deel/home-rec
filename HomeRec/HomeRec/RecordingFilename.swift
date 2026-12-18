@@ -7,8 +7,8 @@ struct RecordingFilename {
     let maxWidth: CGFloat
 
     init(compact: Bool) {
-        let size: CGFloat = compact ? 12 : 13
-        font = NSFont(name: "Archivo", size: size) ?? .systemFont(ofSize: size, weight: .medium)
+        let size: CGFloat = compact ? 10.5 : 11.5
+        font = NSFont(name: "Archivo", size: size) ?? .systemFont(ofSize: size, weight: .regular)
         maxWidth = compact ? 236 : 260
     }
 

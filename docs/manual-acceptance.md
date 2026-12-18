@@ -221,6 +221,11 @@ below. A Debug build cannot answer it.
       reopen. In the window and popover, **Show in Finder** selects that
       file. The filename stays still on hover and cannot be dragged. Move the file away and
       click the button. It disappears and stays gone after relaunch.
+- [ ] **Installation notice** — launch a release build from a writable folder
+      outside /Applications with permission granted. Check the compact amber
+      banner above the headline, a 40 pt gap and a centered message. Dismiss
+      it and verify Record stays put. Check that the read-only message wraps
+      and the disk-image block still provides recovery.
 - [ ] **Recording control layout** — compare both sizes with the
       [action and icon guide](action-buttons.md). Check a long folder name,
       exactly one folder and chevron, a centered filename above a text-only
@@ -236,10 +241,11 @@ below. A Debug build cannot answer it.
       holds the new take, then reset to Desktop.
 - [ ] **Drag the filename, click Show in Finder** — record and stop. In both
       views, check that the centered filename sits above the Finder action
-      without a caption. Hover for a slight lift and an open hand, then press
+      without a caption. Check the filename is slightly smaller and darker
+      than the Finder action at rest. Hover for a slight lift and an open hand, then press
       for a closed hand. Check that Reduce Motion suppresses the lift.
       Cancel a drag or click the filename. Finder should stay closed.
-      Check that only duration and size appear on hover or focus, even near
+      Check the 4 pt tooltip gap and duration and size on hover or focus, even near
       screen edges and with a truncated name. The tooltip should close on exit, mouse down or drag. Click Show
       in Finder or use ⌘O to select the recording. Drag the filename to a
       different Finder folder. A second drag should still work. Check that

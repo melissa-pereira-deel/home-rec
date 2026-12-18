@@ -69,6 +69,7 @@ struct RecordedFileViewTests {
     func nameLimits(compact: Bool) {
         let label = RecordingFilename(compact: compact)
         #expect(label.maxWidth == (compact ? 236 : 260))
+        #expect(label.font.pointSize == (compact ? 10.5 : 11.5))
         let standard = "recording_2026-12-18_15-09-54.wav"
         #expect(label.displayName(standard) == standard)
         let exact = String(repeating: "i", count: 32) + ".wav"

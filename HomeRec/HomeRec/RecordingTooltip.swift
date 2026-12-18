@@ -61,8 +61,9 @@ final class RecordingTooltipPresenter {
             let file = parent.convertToScreen(anchor.convert(anchor.bounds, to: nil))
             let width = min(size.width, visible.width, 340)
             let x = min(max(file.midX - width / 2, visible.minX), visible.maxX - width)
-            let above = file.maxY + 8
-            let y = above + size.height <= visible.maxY ? above : file.minY - size.height - 8
+            let gap = GlassSpacing.xs
+            let above = file.maxY + gap
+            let y = above + size.height <= visible.maxY ? above : file.minY - size.height - gap
             let frame = NSRect(x: x.rounded(), y: y, width: width, height: size.height)
             let panel = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
                                 backing: .buffered, defer: false)

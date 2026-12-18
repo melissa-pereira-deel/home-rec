@@ -73,19 +73,27 @@ between control frames, independent of the visible height of the text.
 | Destination height / horizontal inset per side | 28 / 10 | 28 / 10 |
 | Destination Archivo / medium folder symbol | 13 / 13 | 12 / 12 |
 | Semibold chevron / gap between label elements | 9 / 6 | 9 / 6 |
-| Gap from destination to filename group | 48 | 24 |
+| Gap from destination to filename group | 44 | 24 |
 | Filename capsule height / horizontal inset per side | 26 / 12 | 24 / 6 |
-| Filename Archivo size / maximum text width | 13 / 260 | 12 / 236 |
+| Filename Archivo size / maximum text width | 11.5 / 260 | 10.5 / 236 |
 | Filename hit height | 28 | 28 |
-| Gap from filename group to Finder target | 6 | 4 |
+| Gap from filename group to Finder target | 4 | 4 |
 | Finder label, Archivo medium | 12 | 11 |
 | Finder hit height / horizontal inset per side | 28 / 8 | 28 / 8 |
-| Minimum controls stack height | 138, top aligned | Content height |
+| Minimum controls stack height | 132, top aligned | Content height |
 
 Center the filename directly above Show in Finder. Keep the space between
 them clear of captions and icons. Use medium weight for the folder name
 and secondary ink for “Save to” and its chevron. Reserve the main-window
 space before a file exists so Record stays still.
+
+### Soft filename treatment
+
+Use regular Archivo for the filename. At rest it sits 0.5 pt below the Finder
+label in type size and uses quieter ink. Keep the full 28 pt hit height even
+for short names. Increase Contrast raises the resting filename and Finder
+opacities to 78% and 90% respectively. Only a draggable file brightens on
+hover. Keep the hover lift independent of tooltip placement.
 
 ### Filename length
 
@@ -107,7 +115,7 @@ actions instead of leaving disabled placeholders. Neither has a loading variant.
 
 | State | Save to | Filename | Show in Finder |
 |---|---|---|---|
-| Rest | Plain native menu, one target. | White text at 88%, fill at 8%, 0.75 pt white edge at 7.5%. | White text at 72%. Keep the surface clear. |
+| Rest | Plain native menu, one target. | White text at 62%, white fill at 6%, 0.75 pt white edge at 6%. | White text at 72%. Keep the surface clear. |
 | Hover | Native menu feedback. | An eligible file lifts 1 pt with a soft shadow, open hand, white text and 16% fill. Request details even for a restored file. | Pointing hand and white text. No plate or outline. |
 | Keyboard focus | Native menu navigation and dismissal. | Request the same details as hover. | Native keyboard activation and ⌘O. Preserve keyboard focus indication. |
 | Press and click | Choose Folder…, Open Folder, or Reset to Desktop for a custom location. Cancel preserves the choice. | Dismiss details on mouse down. Close the hand while pressing a draggable file. Clicking the file alone does nothing. | Native press and release select the last file in Finder. |
@@ -134,8 +142,8 @@ on one line, such as “02:34 · 29.6 MB”, in 10 pt at 72% white. Use size alo
 when duration is unavailable. Omit the tooltip if the file cannot be read.
 Keep the filename on the capsule, even when truncated. Use 10 × 6 pt insets,
 9 pt corners, an opaque 18.5% white background and a 0.8 pt
-white border at 22%. Keep it arrowless and noninteractive. Center it 8 pt above
-the filename group, flip below if needed, cap width at 340 pt and leave 6 pt at screen
+white border at 22%. Keep it arrowless and noninteractive. Center it 4 pt above
+the fixed 28 pt filename target, flip below with the same gap if needed, cap width at 340 pt and leave 6 pt at screen
 edges. Dismiss on loss of both hover and focus, mouse down or removal.
 
 ## Review changes
