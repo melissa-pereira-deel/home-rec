@@ -22,11 +22,6 @@ struct HTDemucsSpectrogramTests {
     /// lowest measurement and 28.7 dB over that mutation.
     static let parityThresholdDB = 100.0
 
-    /// Gate for "Swift's whole-signal round trip loses what torch's loses", in dB
-    /// of SNR difference. Measured |Δ| ≤ 7.7e-7 dB; nearest mutation (`pad1d`
-    /// zero-extension put on the wrong side) 8.2e-5 dB on the 1000-sample fixture.
-    /// 5e-6 dB is 16 dB above the former and 24 dB below the latter.
-    static let roundTripLossToleranceDB = 5e-6
 
     // MARK: - Forward
 
@@ -99,7 +94,7 @@ struct HTDemucsSpectrogramTests {
     // MARK: - Round trip
 
     /// Demucs's framing is not a perfect-reconstruction pair: it drops the Nyquist
-    /// bin and crops two edge frames, so white noise round-trips at only 17–34 dB
+    /// bin and crops two edge frames, so white noise round-trips at only 8.0–33.7 dB
     /// in PyTorch itself. The interior of a band-limited signal must come back
     /// exactly.
     @Test("inverse(forward(x)) is the identity away from the edges", arguments: [20_000, 66_150, 343_980])
@@ -118,18 +113,24 @@ struct HTDemucsSpectrogramTests {
     }
 
     /// The whole-signal round trip, edges and lost Nyquist energy included, must
-    /// lose exactly what Demucs's own round trip loses.
-    @Test("Whole-signal round trip loses what PyTorch's loses", arguments: [
-        "spec_small", "spec_tiny", "spec_htdemucs_tiny", "spec_htdemucs_short", "spec_htdemucs_segment",
+    /// reproduce Demucs's own `_ispec(_spec(x))` sample by sample: the lossy edges
+    /// (the first and last 1536 samples) are stored in full. Gate: the parity
+    /// threshold. Measured 135.0–138.2 dB; nearest mutation (symmetric Hann)
+    /// 73.1 dB, then a reflect pad that repeats the edge sample at 52.7 dB.
+    @Test("Whole-signal round trip equals PyTorch's, edges included", arguments: [
+        "spec_tiny", "spec_htdemucs_tiny", "spec_htdemucs_segment",
     ])
-    func roundTripMatchesTorchLoss(name: String) throws {
+    func roundTripMatchesTorch(name: String) throws {
         let ref = try #require(try F1Fixtures.reference().spectrograms[name])
-        let torchSNR = try #require(ref.torchRoundTripSnrDb)
+        let expected = try F1Fixtures.floats(try #require(ref.roundTripFile))
         let spectrogram = try HTDemucsSpectrogram(config: F1Fixtures.config(nfft: ref.nfft, hop: ref.hop))
         let x = F1Fixtures.signal(channels: 2, length: ref.length, seed: ref.seed)
         let y = roundTrip(spectrogram, x, length: ref.length)
-        let snr = F1Fixtures.snrDB(reference: x, test: y)
-        #expect(abs(snr - torchSNR) <= Self.roundTripLossToleranceDB, "\(name): Swift \(snr) dB, torch \(torchSNR) dB")
+        let ranges = try #require(ref.roundTripRanges)
+        let samples = ranges.isEmpty ? Array(0..<ref.length) : F1Fixtures.expand(ranges)
+        let actual = (0..<2).flatMap { c in samples.map { y[c * ref.length + $0] } }
+        let snr = F1Fixtures.snrDB(reference: expected, test: actual)
+        #expect(snr >= Self.parityThresholdDB, "\(name): \(snr) dB")
     }
 
     private func roundTrip(_ spectrogram: HTDemucsSpectrogram, _ x: [Float], length: Int) -> [Float] {
