@@ -12,13 +12,21 @@
 //  cancelled with `await run.cancel()` before the job returns or starts the
 //  next one, so whatever the job's caller does next, the engine is free.
 //
+//  Folder rule: the temporary folder belongs to the caller (the stems runner
+//  creates it, lists it for crash cleanup and discards it). The job writes
+//  only inside it, and on failure removes only the files it wrote there.
+//
 //  Progress is one fraction in [0, 1] that never goes down within the
 //  attempt, across the engine's own two passes (analysing, separating) and a
 //  possible re-run; see `StemRenderProgress`.
 //
 //  Threading: `run` is `@concurrent`, so it never runs on the caller's actor
-//  (the queue calls from the main actor), and the writer it creates lives and
-//  dies inside it. The job value itself is immutable and `Sendable`.
+//  (the queue calls from the main actor). It only awaits: the engine's blocks
+//  on the engine's own queue, and every blocking file operation (encoding,
+//  verification reads, deletes, syncs, free-space reads) on the writer's own
+//  serial queue (`StemWriterQueue`). A hung volume then strands one GCD
+//  thread, never a concurrency-pool thread beside a live take. The job value
+//  itself is immutable and `Sendable`.
 //
 
 import Foundation
@@ -78,8 +86,8 @@ nonisolated struct StemRenderJob: Sendable {
     ///   - request: filled from the mix, `outputGain` ignored (this job
     ///     chooses it).
     ///   - layout: planned for this mix with `engine.stems`. Its temporary
-    ///     folder must not exist yet; the caller should record it for cleanup
-    ///     before calling.
+    ///     folder must already exist, be empty, and be recorded for cleanup;
+    ///     the job never creates, renames or removes it.
     ///   - persistedGain: a gain an earlier attempt chose with the same model
     ///     (`StemJobQueue.outputGain(forJob:model:)`). Used as is, so pass A
     ///     is skipped: one engine run that clamps rather than re-runs.
@@ -91,7 +99,8 @@ nonisolated struct StemRenderJob: Sendable {
     /// - Returns: verified, flushed stems in the temporary folder.
     /// - Throws: `StemWriterError`, a `SeparationError` from the engine, or
     ///   `CancellationError`, unwrapped. On any throw the temporary folder is
-    ///   gone and the engine is free.
+    ///   left empty (the files this job wrote are removed) and the engine is
+    ///   free.
     @concurrent
     func run(
         _ request: SeparationRequest,
@@ -103,12 +112,11 @@ nonisolated struct StemRenderJob: Sendable {
     ) async throws -> StemRenderResult {
         guard request.frameCount > 0, request.channelCount > 0, request.sampleRate > 0,
               layout.stems == engine.stems else { throw StemWriterError.malformedOutput }
-        if layout.fileFormat == .wav16 {
-            let dataBytes = request.frameCount.multipliedReportingOverflow(by: Int64(request.channelCount) * 2)
-            guard !dataBytes.overflow, dataBytes.partialValue <= Int64(WAVWriter.maximumDataBytes) else {
-                throw StemWriterError.exceedsWAVSizeLimit
-            }
-        }
+        // The runner refuses these before the attempt; this is the job's own
+        // guard, for any other caller.
+        guard !StemWriter.exceedsSizeLimit(
+            frameCount: request.frameCount, channelCount: request.channelCount, format: layout.fileFormat
+        ) else { throw StemWriterError.exceedsWAVSizeLimit }
         let estimate = layout.estimatedBytes(frames: request.frameCount, channelCount: request.channelCount)
 
         var progress = StemRenderProgress(report: onProgress)
@@ -121,11 +129,10 @@ nonisolated struct StemRenderJob: Sendable {
 
         while true {
             try Task.checkCancellation()
-            try checkSpace(remaining: estimate, estimate: estimate, at: layout.mixURL)
 
             var passRequest = request
             passRequest.outputGain = gain
-            let writer = StemWriter(
+            let io = StemWriterQueue(StemWriter(
                 layout: layout,
                 frameCount: request.frameCount,
                 sampleRate: request.sampleRate,
@@ -133,38 +140,45 @@ nonisolated struct StemRenderJob: Sendable {
                 mode: mode,
                 ditherSeed: ditherSeed,
                 encoderFactory: encoderFactory
-            )
+            ))
+            try await io.perform { _ in try checkSpace(remaining: estimate, estimate: estimate, at: layout.mixURL) }
             let run = engine.separate(passRequest)
             engineRuns += 1
 
             let outcome: StemWriter.Outcome
             do {
-                try writer.open()
-                var checkedAt = writer.bytesWritten
+                try await io.perform { io in
+                    try io.writer.open()
+                    io.checkedAt = io.writer.bytesWritten
+                }
                 for try await event in run {
                     switch event {
                     case .progress(_, let fraction):
                         progress.engineReported(fraction)
                     case .block(let block):
-                        if writer.isEncoding, writer.bytesWritten - checkedAt >= diskCheckIntervalBytes {
-                            try checkSpace(remaining: estimate - writer.bytesWritten, estimate: estimate, at: layout.mixURL)
-                            checkedAt = writer.bytesWritten
+                        let passedCeiling = try await io.perform { io -> Bool in
+                            let writer = io.writer
+                            if writer.isEncoding, writer.bytesWritten - io.checkedAt >= diskCheckIntervalBytes {
+                                try checkSpace(remaining: estimate - writer.bytesWritten, estimate: estimate, at: layout.mixURL)
+                                io.checkedAt = writer.bytesWritten
+                            }
+                            let wasEncoding = writer.isEncoding
+                            try writer.append(block)
+                            return wasEncoding && !writer.isEncoding
                         }
-                        let wasEncoding = writer.isEncoding
-                        try writer.append(block)
-                        if wasEncoding, !writer.isEncoding {
+                        if passedCeiling {
                             // Pass A just passed the ceiling: a re-run follows.
                             progress.addPass()
                         }
                     }
                 }
-                outcome = try writer.finish()
+                outcome = try await io.perform { try $0.writer.finish() }
                 try Task.checkCancellation()
             } catch {
                 // A no-op on a run that already ended; otherwise it waits for
                 // the engine's cleanup, so the engine is free when we return.
                 await run.cancel()
-                writer.abort()
+                await io.perform { $0.writer.abort() }
                 throw error
             }
 
@@ -194,6 +208,50 @@ nonisolated struct StemRenderJob: Sendable {
         guard let available = availableBytes(mixURL),
               available - max(remaining, 0) >= DiskSpace.stemsReserveBytes else {
             throw StemWriterError.insufficientSpace(requiredBytes: estimate)
+        }
+    }
+}
+
+// MARK: - The writer's queue
+
+/// Confines one `StemWriter` to a serial GCD queue of its own at `.utility`
+/// and runs every blocking call on it, so file I/O never occupies a
+/// concurrency-pool thread. The same pattern as the engine's executor
+/// (`CoreMLSeparationEngine`): work that may block goes to a queue made for
+/// it, at a priority under the take's.
+///
+/// One per engine run: if a volume hangs, only that queue's thread waits, and
+/// a later attempt gets a fresh queue rather than one stuck behind it.
+///
+/// `@unchecked Sendable`: `writer` and `checkedAt` are touched only inside
+/// `perform`'s body, which runs on `queue`, one call at a time.
+nonisolated final class StemWriterQueue: @unchecked Sendable {
+    /// The label of every writer queue, so a test can tell it from the pool.
+    static let label = "com.mdebritto.HomeRec.stems.writer"
+
+    let writer: StemWriter
+    /// Bytes written at the last free-space check.
+    var checkedAt: Int64 = 0
+    private let queue = DispatchQueue(label: StemWriterQueue.label, qos: .utility, autoreleaseFrequency: .workItem)
+
+    init(_ writer: StemWriter) {
+        self.writer = writer
+    }
+
+    /// Runs `body` on the queue and returns its result. The continuation is
+    /// resumed exactly once, with whatever `body` returned or threw.
+    func perform<T: Sendable>(_ body: @escaping @Sendable (StemWriterQueue) throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            queue.async { continuation.resume(with: Result { try body(self) }) }
+        }
+    }
+
+    func perform(_ body: @escaping @Sendable (StemWriterQueue) -> Void) async {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                body(self)
+                continuation.resume()
+            }
         }
     }
 }

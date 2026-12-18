@@ -2,10 +2,12 @@
 //  StemRenderSafetyTests.swift
 //  HomeRecTests
 //
-//  Everything that ends a render early, and what it must leave behind: no
-//  temporary folder, no stems folder, and an engine that is free the moment
-//  the job returns. Covers the disk-reserve guard, encoder and verification
-//  failures, malformed engine output, the WAV size limit, and cancellation.
+//  Everything that ends a render early, and what it must leave behind: the
+//  caller's temporary folder, still there and empty (the runner owns it and
+//  discards it), no stems folder, and an engine that is free the moment the
+//  job returns. Covers the disk-reserve guard, encoder and verification
+//  failures, malformed engine output, the WAV size limit, cancellation, and
+//  the folder rule itself.
 //
 //  "Free the moment the job returns" is proved with the fake's
 //  `holdCleanup()`: while a run's cleanup is held the engine is still busy, so
@@ -91,7 +93,7 @@ struct StemRenderSafetyTests {
             #expect(!passes)
             #expect(error as? StemWriterError == .insufficientSpace(requiredBytes: estimate))
             #expect(engine.runsStarted == 0)
-            #expect(StemLayoutFixtures.allNames(in: directory).isEmpty)
+            #expect(StemRenderFixtures.leavesOnlyAnEmptyTemporaryFolder(in: directory))
         }
         // Measured on the mix's own volume.
         #expect(volumes.withLock { $0.first?.path } == request.mixURL.path)
@@ -107,7 +109,7 @@ struct StemRenderSafetyTests {
                 .run(request, layout: try StemRenderFixtures.layout(for: request, format: .wav), ditherSeed: 1)
         }
         #expect(engine.runsStarted == 0)
-        #expect(StemLayoutFixtures.allNames(in: directory).isEmpty)
+        #expect(StemRenderFixtures.leavesOnlyAnEmptyTemporaryFolder(in: directory))
     }
 
     /// The free space is re-read as output accumulates: here every 40 000
@@ -165,7 +167,7 @@ struct StemRenderSafetyTests {
         #expect(free.count == 4)
         #expect(free.allSatisfy { $0 >= DiskSpace.stemsReserveBytes }, "the reserve was never touched")
         #expect(engine.blocksProduced < 10)
-        #expect(StemLayoutFixtures.allNames(in: directory).isEmpty)
+        #expect(StemRenderFixtures.leavesOnlyAnEmptyTemporaryFolder(in: directory))
     }
 
     // MARK: Failures leave nothing behind
@@ -195,7 +197,7 @@ struct StemRenderSafetyTests {
         await #expect(throws: StemWriterError.writeFailed) {
             _ = try await job.run(request, layout: try StemRenderFixtures.layout(for: request, format: .wav), ditherSeed: 1)
         }
-        #expect(StemLayoutFixtures.allNames(in: directory).isEmpty)
+        #expect(StemRenderFixtures.leavesOnlyAnEmptyTemporaryFolder(in: directory))
         #expect(await StemRenderFixtures.engineAcceptsNewRun(engine))
         #expect(StemWriterError.writeFailed.failure == .writeFailed)
     }
@@ -218,12 +220,12 @@ struct StemRenderSafetyTests {
         #expect(error(outcome) as? StemWriterError == .writeFailed)
         // The last ending is the helper's own probe run.
         #expect(engine.ended.dropLast() == [.cancelled])
-        #expect(StemLayoutFixtures.allNames(in: directory).isEmpty)
+        #expect(StemRenderFixtures.leavesOnlyAnEmptyTemporaryFolder(in: directory))
     }
 
     /// A stem that reads back four bytes short is caught before the stems
-    /// are handed over, and nothing is left: no temporary folder, no stems
-    /// folder.
+    /// are handed over, and nothing is left: an empty temporary folder, no
+    /// stems folder.
     @Test func aStemTruncatedBeforeCommitFailsVerification() async throws {
         let directory = try StemLayoutFixtures.makeDirectory("verify")
         defer { StemLayoutFixtures.remove(directory) }
@@ -235,9 +237,9 @@ struct StemRenderSafetyTests {
             encoderFactory: ScriptedStemEncoder.factory(firstEncoder: .init(truncateBytes: 4))
         )
         await #expect(throws: StemWriterError.verificationFailed) {
-            _ = try await job.run(request, layout: try StemLayout.plan(forMix: mixURL, stems: engine.stems, format: .wav), ditherSeed: 1)
+            _ = try await job.run(request, layout: try StemRenderFixtures.layout(for: request, format: .wav, stems: engine.stems), ditherSeed: 1)
         }
-        #expect(StemLayoutFixtures.allNames(in: directory) == [mixURL.lastPathComponent])
+        #expect(StemRenderFixtures.leavesOnlyAnEmptyTemporaryFolder(in: directory, besides: [mixURL.lastPathComponent]))
         #expect(StemWriterError.verificationFailed.failure == .writeFailed)
     }
 
@@ -257,7 +259,7 @@ struct StemRenderSafetyTests {
         }
         #expect(error(outcome) as? StemWriterError == .malformedOutput)
         #expect(StemWriterError.malformedOutput.failure == .engine)
-        #expect(StemLayoutFixtures.allNames(in: directory).isEmpty)
+        #expect(StemRenderFixtures.leavesOnlyAnEmptyTemporaryFolder(in: directory))
     }
 
     @Test func aLayoutForOtherStemsIsRefusedBeforeAnyWork() async throws {
@@ -300,7 +302,7 @@ struct StemRenderSafetyTests {
             #expect(error as? StemWriterError == expected)
         }
         #expect(engine.runsStarted == 0)
-        #expect(StemLayoutFixtures.allNames(in: directory).isEmpty)
+        #expect(StemRenderFixtures.leavesOnlyAnEmptyTemporaryFolder(in: directory))
         // Skipped, not failed: no retry could ever fit.
         #expect(StemWriterError.exceedsWAVSizeLimit.failure == nil)
     }
@@ -329,7 +331,7 @@ struct StemRenderSafetyTests {
         // The last ending is the helper's own probe run.
         #expect(engine.ended.dropLast() == [.cancelled])
         #expect(engine.blocksProduced == 4)
-        #expect(StemLayoutFixtures.allNames(in: directory).isEmpty)
+        #expect(StemRenderFixtures.leavesOnlyAnEmptyTemporaryFolder(in: directory))
     }
 
     /// Pass A is read to its end before the re-run starts, so the re-run's
@@ -352,5 +354,72 @@ struct StemRenderSafetyTests {
         #expect(result.engineRuns == 2)
         #expect(engine.ended.dropLast() == [.finished, .finished])
         #expect(engine.maxConcurrentActiveRuns == 1)
+    }
+
+    // MARK: The folder is the caller's
+
+    /// The runner creates the folder; a job that finds none fails the write
+    /// rather than making one the runner never listed for cleanup.
+    @Test func aMissingFolderIsAWriteFailureAndIsNeverCreated() async throws {
+        let directory = try StemLayoutFixtures.makeDirectory("no-folder")
+        defer { StemLayoutFixtures.remove(directory) }
+        let request = StemRenderFixtures.request(mixIn: directory, frames: 10_000)
+        let layout = try StemLayout.plan(forMix: request.mixURL, stems: StemKind.standardSet, format: .wav)
+        let engine = FakeSeparationEngine(script: tenBlocks)
+
+        await #expect(throws: StemWriterError.writeFailed) {
+            _ = try await StemRenderJob(engine: engine, availableBytes: StemRenderFixtures.plentyOfSpace)
+                .run(request, layout: layout, ditherSeed: 1)
+        }
+        #expect(StemLayoutFixtures.allNames(in: directory).isEmpty, "no folder was made")
+        #expect(engine.blocksProduced == 0)
+        #expect(await StemRenderFixtures.engineAcceptsNewRun(engine))
+    }
+
+    /// Success after a clip re-run (pass A threw its files away) and a failure
+    /// both leave the very folder the caller made: same inode, never removed
+    /// and made again. Success holds exactly the stems; failure holds nothing.
+    @Test(arguments: [false, true])
+    func theCallersFolderIsTheSameFolderAfterTheJob(_ fails: Bool) async throws {
+        let directory = try StemLayoutFixtures.makeDirectory("same-folder")
+        defer { StemLayoutFixtures.remove(directory) }
+        let request = StemRenderFixtures.request(mixIn: directory, frames: 10_000)
+        let layout = try StemRenderFixtures.layout(for: request, format: .wav)
+        let inode = try #require(StemRenderFixtures.fileNumber(of: layout.temporaryDirectory))
+        var script = tenBlocks
+        script.gains = [.vocals: 0.4, .drums: 3.2, .bass: 0.2, .other: 0.1]
+        let engine = FakeSeparationEngine(script: script)
+        // The second run's first encoder fails, so the failure comes after
+        // pass A has already discarded its own files.
+        let made = OSAllocatedUnfairLock(initialState: 0)
+        let factory: StemRenderJob.EncoderFactory = { format in
+            let index = made.withLock { count -> Int in
+                defer { count += 1 }
+                return count
+            }
+            let inner = StemWriter.defaultEncoder(for: format)
+            return fails && index == 4 ? ScriptedStemEncoder(inner: inner, script: .init(failWrite: 2)) : inner
+        }
+
+        let outcome: Result<StemRenderResult, any Error>
+        do {
+            outcome = .success(try await StemRenderJob(
+                engine: engine, availableBytes: StemRenderFixtures.plentyOfSpace, encoderFactory: factory
+            ).run(request, layout: layout, ditherSeed: 1))
+        } catch {
+            outcome = .failure(error)
+        }
+
+        #expect(engine.runsStarted == 2)
+        #expect(StemRenderFixtures.fileNumber(of: layout.temporaryDirectory) == inode)
+        let inside = StemLayoutFixtures.allNames(in: layout.temporaryDirectory)
+        if fails {
+            #expect(error(outcome) as? StemWriterError == .writeFailed)
+            #expect(inside.isEmpty)
+        } else {
+            #expect((try? outcome.get())?.engineRuns == 2)
+            #expect(inside == Set(layout.stems.map(layout.fileName(for:))))
+        }
+        #expect(StemLayoutFixtures.allNames(in: directory) == [layout.temporaryDirectory.lastPathComponent])
     }
 }
