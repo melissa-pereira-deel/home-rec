@@ -202,6 +202,21 @@ jobs:
             -destination 'platform=macOS' \
             CODE_SIGNING_ALLOWED=NO
 
+      - name: Release binary has no Debug-only switch
+        # The Stems developer switch is compiled only under `#if DEBUG`, and
+        # every test runs Debug, so only the Release product itself can show
+        # the switch stayed out. The build above uses the default DerivedData,
+        # where a fresh runner holds exactly one HomeRec project; any other
+        # count is an error, never a skip.
+        run: |
+          shopt -s nullglob
+          apps=("$HOME"/Library/Developer/Xcode/DerivedData/HomeRec-*/Build/Products/Release/HomeRec.app)
+          if [ "${#apps[@]}" -ne 1 ]; then
+            echo "Expected one Release HomeRec.app in DerivedData, found ${#apps[@]}" >&2
+            exit 1
+          fi
+          scripts/check-release-binary.sh "${apps[0]}"
+
   docs-check:
     name: Docs check
     # BLOCKING gate (BL-160): `scripts/check-docs.sh`, which fails when the
