@@ -58,9 +58,10 @@ jobs:
     runs-on: macos-26
     # Without this, GitHub's default is SIX HOURS. A single hung test then
     # quietly consumes the runner budget and leaves no log to diagnose from.
-    # The suite completes in 2-3 minutes; 20 is generous headroom that still
-    # fails fast.
-    timeout-minutes: 20
+    # Both passes run one test at a time, the sanitizer one several times
+    # slower, so this is headroom over minutes, not a target. A single stuck
+    # test is ended much sooner by the per-test allowance below.
+    timeout-minutes: 45
 
     steps:
       - name: Checkout
@@ -80,6 +81,14 @@ jobs:
         # BLOCKING gate: full unit-test suite WITHOUT Thread Sanitizer. Covers all
         # correctness, including the AVAssetWriter-based encoder tests. No
         # TCC/Screen-Recording UI tests (can't run headless).
+        #
+        # One test at a time (`-parallel-testing-enabled NO`), as every local
+        # run does. Otherwise Swift Testing starts all ~950 together, and on a
+        # runner with a handful of cores the CPU-bound audio tests hold the
+        # concurrency threads for tens of seconds while unrelated tests time
+        # out waiting for a turn. It changes how many run at a time, never
+        # which. (SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH looks like a
+        # gentler choice, but xcodebuild ignores it.)
         run: |
           set -o pipefail
           xcodebuild test \
@@ -87,6 +96,7 @@ jobs:
             -scheme HomeRec \
             -destination 'platform=macOS' \
             -only-testing:HomeRecTests \
+            -parallel-testing-enabled NO \
             -test-timeouts-enabled YES \
             -default-test-execution-time-allowance 120 \
             -resultBundlePath TestResults-functional.xcresult \
@@ -113,7 +123,10 @@ jobs:
         # report from the outside, and the M4AEncoderTests / FLACEncoderTests
         # skips it justified are gone: both suites run clean under TSan.
         #
-        # Nothing is skipped, so the race check covers the whole unit suite. It
+        # One suite is skipped: CoreMLSeparationEngineMemoryTests asserts the
+        # process footprint, which TSan's own shadow memory decides here, and
+        # it is a third of the run. The other engine suites cover its code.
+        # Everything else runs, so the race check covers the unit suite. It
         # covers only what the suite exercises. That now includes the real
         # ScreenCaptureAudioManager's sample path: ScreenCaptureAudioManagerTests
         # feeds it buffers on its own capture queue while the main actor sets up
@@ -131,6 +144,8 @@ jobs:
             -scheme HomeRec \
             -destination 'platform=macOS' \
             -only-testing:HomeRecTests \
+            -skip-testing:HomeRecTests/CoreMLSeparationEngineMemoryTests \
+            -parallel-testing-enabled NO \
             -enableThreadSanitizer YES \
             -test-timeouts-enabled YES \
             -default-test-execution-time-allowance 300 \
@@ -202,6 +217,21 @@ jobs:
             -destination 'platform=macOS' \
             CODE_SIGNING_ALLOWED=NO
 
+      - name: Release binary has no Debug-only switch
+        # The Stems developer switch is compiled only under `#if DEBUG`, and
+        # every test runs Debug, so only the Release product itself can show
+        # the switch stayed out. The build above uses the default DerivedData,
+        # where a fresh runner holds exactly one HomeRec project; any other
+        # count is an error, never a skip.
+        run: |
+          shopt -s nullglob
+          apps=("$HOME"/Library/Developer/Xcode/DerivedData/HomeRec-*/Build/Products/Release/HomeRec.app)
+          if [ "${#apps[@]}" -ne 1 ]; then
+            echo "Expected one Release HomeRec.app in DerivedData, found ${#apps[@]}" >&2
+            exit 1
+          fi
+          scripts/check-release-binary.sh "${apps[0]}"
+
   docs-check:
     name: Docs check
     # BLOCKING gate (BL-160): `scripts/check-docs.sh`, which fails when the
@@ -239,3 +269,9 @@ jobs:
 
       - name: Check documented facts
         run: scripts/check-docs.sh
+
+      - name: Docs-check guards still fail when they should
+        # A guard that can no longer fail looks exactly like a passing one.
+        # This seeds each Stems violation into a temporary copy of the repo
+        # and expects check-docs.sh to catch it (BL-189j-a).
+        run: scripts/tests/check-docs-stems.sh

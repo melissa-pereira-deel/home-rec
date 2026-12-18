@@ -53,11 +53,16 @@ enum Diagnostics {
     #endif
 
     /// A shareable diagnostics report: environment header + recent app log entries.
+    ///
+    /// `stems` is the Stems section's state, nil (no section) while the
+    /// feature is dark. The default asks the registered provider, so the
+    /// menu actions need no change once the feature is built.
     @MainActor
     static func report(
         date: Date = Date(),
         logLines: [String]? = nil,
-        homeDirectory: String = NSHomeDirectory()
+        homeDirectory: String = NSHomeDirectory(),
+        stems: StemsDiagnosticsSnapshot? = StemsDiagnostics.current()
     ) -> String {
         let sanitize = reportSanitizer(homeDirectory: homeDirectory)
         return ([
@@ -65,7 +70,8 @@ enum Diagnostics {
             "App version: \(sanitize(appVersion))",
             "macOS: \(sanitize(systemVersion))",
             "Generated: \(ISO8601DateFormatter().string(from: date))"
-        ] + updaterLines(sanitize: sanitize) + logSection((logLines ?? recentLogLines()).map(sanitize)))
+        ] + updaterLines(sanitize: sanitize) + stemsLines(stems, sanitize: sanitize)
+          + logSection((logLines ?? recentLogLines()).map(sanitize)))
             .joined(separator: "\n")
     }
 
@@ -96,12 +102,15 @@ enum Diagnostics {
     private static let emailLogLineLimit = 40
 
     /// Keeps the newest log entries that fit the percent-encoded mailto budget.
+    /// The Stems section, when there is one, is state rather than log, so it
+    /// is kept whole and only the log is cut.
     @MainActor
     static func reportEmailURL(
         appVersion: String,
         systemVersion: String,
         logLines: [String],
-        homeDirectory: String = NSHomeDirectory()
+        homeDirectory: String = NSHomeDirectory(),
+        stems: StemsDiagnosticsSnapshot? = StemsDiagnostics.current()
     ) -> URL? {
         let sanitize = reportSanitizer(homeDirectory: homeDirectory)
         let header = [
@@ -111,7 +120,7 @@ enum Diagnostics {
             "---",
             "App version: \(bounded(sanitize(appVersion), to: 160))",
             "macOS: \(bounded(sanitize(systemVersion), to: 160))"
-        ] + updaterLines(sanitize: sanitize)
+        ] + updaterLines(sanitize: sanitize) + stemsLines(stems, sanitize: sanitize)
         var tail = logLines.suffix(emailLogLineLimit).map { bounded(sanitize($0), to: 450) }
         var trimmed = logLines.count > tail.count
         let linkPrefix = "mailto:\(supportAddress)?subject=\(mailtoEncoded("Home Rec problem report"))&body="
@@ -145,6 +154,15 @@ enum Diagnostics {
             "Code: \(failure.code)",
             "Description: \(bounded(sanitize(failure.description), to: 360))"
         ]
+    }
+
+    /// Each line is bounded like the updater's, so the section can't crowd
+    /// the log out of the e-mail whatever a future field holds. 240 encoded
+    /// bytes fits the longest line today (a 64-character model id and
+    /// version, and an `Int64.max` byte count) whole.
+    private static func stemsLines(_ snapshot: StemsDiagnosticsSnapshot?, sanitize: (String) -> String) -> [String] {
+        guard let snapshot else { return [] }
+        return [""] + StemsDiagnostics.lines(for: snapshot).map { bounded(sanitize($0), to: 240) }
     }
 
     /// Keeps entries intact when possible and truncates on character boundaries.

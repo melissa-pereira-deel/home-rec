@@ -84,13 +84,10 @@ struct HomeRecApp: App {
                     // outlives many takes.
                     if appDelegate.terminationCoordinator == nil {
                         appDelegate.terminationCoordinator = TerminationCoordinator(
-                            isSafeToQuit: { [weak viewModel] in
-                                // `true` when the view model is gone — see
-                                // AppDelegate. Deliberately the opposite default
-                                // from UpdaterController, which must answer
-                                // "don't replace the binary" when unsure.
-                                viewModel?.allowsProcessTermination ?? true
-                            },
+                            // The whole predicate, and why it answers `true`
+                            // when the view model is gone, is in AppSafetyGates;
+                            // the docs check pins this line to it.
+                            isSafeToQuit: { [weak viewModel] in AppSafetyGates.isSafeToQuit(viewModel) },
                             drain: { [weak viewModel] in
                                 await viewModel?.finishForTermination()
                             }

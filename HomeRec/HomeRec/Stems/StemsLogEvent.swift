@@ -82,7 +82,10 @@ nonisolated enum StemsLogEvent: String, CaseIterable, Sendable {
         case .fail: ["job", "reason"]
         case .skip: ["job", "reason"]
         case .sweep: ["removed"]
-        case .modelDownload: ["bytes", "reason"]
+        // `attempt`: the retry's number (1-based). `status`: the HTTP status of
+        // a failed reply. `content_length`: what the server declared, logged
+        // because the downloader never trusts it.
+        case .modelDownload: ["bytes", "reason", "attempt", "status", "content_length"]
         case .modelVerify: ["reason"]
         case .modelCompile: ["secs"]
         case .modelInstall: ["secs", "reason"]
@@ -98,6 +101,11 @@ nonisolated enum StemsLogEvent: String, CaseIterable, Sendable {
         // `limit`: the oldest waiting job, dropped when the queue is full.
         case .cancel: ["quit", "update", "off", "user", "moved", "space", "model", "limit"]
         case .skip: ["silent", "short", "ineligible", "recovered"]
+        // `ModelDownloadError.logReason`, for `fail` and `retry`. `withdrawn`
+        // is the host's 404 or 410; the integrity reasons are `insecure` (the
+        // pinned URL), `redirect`, `oversize`, `hash` and `range`.
+        case .modelDownload: ["offline", "withdrawn", "space", "insecure", "redirect", "oversize", "hash", "range",
+                              "truncated", "timeout", "http", "tls", "network", "file"]
         default: nil
         }
     }

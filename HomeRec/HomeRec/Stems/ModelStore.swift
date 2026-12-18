@@ -331,6 +331,10 @@ nonisolated struct ModelStore: Sendable {
         return FileManager.default.fileExists(atPath: root.path, isDirectory: &isDirectory) && isDirectory.boolValue
     }
 
+    /// Only ever sets the flag, never clears it. The system writes it once
+    /// at once and again a moment later on a background queue, and the late
+    /// writes of two opposite settings land in either order, so a clear made
+    /// anywhere in this process could later undo an exclusion made after it.
     private func applyBackupExclusion() throws {
         var url = root
         var values = URLResourceValues()

@@ -22,10 +22,10 @@ struct StemCommitTests {
         let mix: URL
         let layout: StemLayout
 
-        init(_ label: String, mixName: String = "recording_2026-12-17_10-00-00.wav", format: AudioFormat = .wav) throws {
+        init(_ label: String, mixName: String = "recording_2026-12-17_10-00-00.wav", format: AudioFormat = .wav) async throws {
             directory = try Fixtures.makeDirectory(label)
             mix = directory.appendingPathComponent(mixName)
-            try Fixtures.writeFinalized(format, to: mix)
+            try await Fixtures.writeFinalized(format, to: mix)
             layout = try StemLayout.plan(forMix: mix, stems: StemKind.standardSet, format: format)
         }
 
@@ -57,8 +57,8 @@ struct StemCommitTests {
 
     // MARK: - Temporary folder
 
-    @Test func theTemporaryFolderIsCreatedHiddenBesideTheMixAndNothingElse() throws {
-        let scene = try Scene("create")
+    @Test func theTemporaryFolderIsCreatedHiddenBesideTheMixAndNothingElse() async throws {
+        let scene = try await Scene("create")
         defer { scene.remove() }
         let before = Fixtures.allNames(in: scene.directory)
 
@@ -71,8 +71,8 @@ struct StemCommitTests {
         #expect(isDirectory.boolValue)
     }
 
-    @Test func creatingTheTemporaryFolderIsExclusive() throws {
-        let scene = try Scene("exclusive")
+    @Test func creatingTheTemporaryFolderIsExclusive() async throws {
+        let scene = try await Scene("exclusive")
         defer { scene.remove() }
         try scene.layout.createTemporaryDirectory()
         let marker = scene.layout.temporaryDirectory.appendingPathComponent("already here")
@@ -83,8 +83,8 @@ struct StemCommitTests {
         #expect(Fixtures.snapshot(of: scene.directory) == before)
     }
 
-    @Test func aMissingOrReadOnlyParentRefusesTheTemporaryFolder() throws {
-        let scene = try Scene("readonly")
+    @Test func aMissingOrReadOnlyParentRefusesTheTemporaryFolder() async throws {
+        let scene = try await Scene("readonly")
         defer {
             try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scene.directory.path)
             scene.remove()
@@ -106,8 +106,8 @@ struct StemCommitTests {
     /// The destination appears complete or not at all: the commit is exactly
     /// one rename, the destination does not exist up to that call, and right
     /// after it holds every stem. Nothing else in the save folder changes.
-    @Test func commitIsOneRenameAndTheFolderAppearsWhole() throws {
-        let scene = try Scene("single-rename")
+    @Test func commitIsOneRenameAndTheFolderAppearsWhole() async throws {
+        let scene = try await Scene("single-rename")
         defer { scene.remove() }
         let prepared = try scene.prepare()
         let visibleBefore = Fixtures.visibleNames(in: scene.directory)
@@ -142,8 +142,8 @@ struct StemCommitTests {
         }
     }
 
-    @Test func anExistingForeignFolderIsSkippedAndLeftByteForByte() throws {
-        let scene = try Scene("foreign")
+    @Test func anExistingForeignFolderIsSkippedAndLeftByteForByte() async throws {
+        let scene = try await Scene("foreign")
         defer { scene.remove() }
         try Fixtures.makeForeignFolder(at: scene.folder(0))
         let foreign = Fixtures.snapshot(of: scene.folder(0))
@@ -174,8 +174,8 @@ struct StemCommitTests {
     /// itself: the exclusive rename refuses it (`EEXIST`) instead of replacing
     /// it, and the commit takes the next name.
     @Test(arguments: intruders)
-    func aDestinationCreatedJustBeforeTheRenameIsNeverReplaced(_ intruder: Intruder) throws {
-        let scene = try Scene("race")
+    func aDestinationCreatedJustBeforeTheRenameIsNeverReplaced(_ intruder: Intruder) async throws {
+        let scene = try await Scene("race")
         defer { scene.remove() }
         let prepared = try scene.prepare()
         var intruded: [String: String]?
@@ -203,8 +203,8 @@ struct StemCommitTests {
     /// On a volume without `RENAME_EXCL`, the fallback also refuses an
     /// existing destination.
     @Test(arguments: intruders)
-    func theFallbackForVolumesWithoutExclusiveRenameAlsoRefusesToReplace(_ intruder: Intruder) throws {
-        let scene = try Scene("enotsup")
+    func theFallbackForVolumesWithoutExclusiveRenameAlsoRefusesToReplace(_ intruder: Intruder) async throws {
+        let scene = try await Scene("enotsup")
         defer { scene.remove() }
         try intruder.make(scene.folder(0))
         let foreign = Fixtures.snapshot(of: scene.folder(0))
@@ -224,8 +224,8 @@ struct StemCommitTests {
         #expect(!FileManager.default.fileExists(atPath: scene.layout.temporaryDirectory.path))
     }
 
-    @Test func whenEveryNameIsTakenNothingMovesAndTheStemsStayPrepared() throws {
-        let scene = try Scene("full")
+    @Test func whenEveryNameIsTakenNothingMovesAndTheStemsStayPrepared() async throws {
+        let scene = try await Scene("full")
         defer { scene.remove() }
         for suffix in 0...StemLayout.maximumCollisionSuffix {
             try FileManager.default.createDirectory(at: scene.folder(suffix), withIntermediateDirectories: false)
@@ -237,8 +237,8 @@ struct StemCommitTests {
         #expect(Fixtures.snapshot(of: scene.directory) == before)
     }
 
-    @Test func anyOtherRenameFailureStopsAtOnceAndKeepsTheTemporaryFolder() throws {
-        let scene = try Scene("eacces")
+    @Test func anyOtherRenameFailureStopsAtOnceAndKeepsTheTemporaryFolder() async throws {
+        let scene = try await Scene("eacces")
         defer { scene.remove() }
         let prepared = try scene.prepare()
         let before = Fixtures.snapshot(of: scene.directory)
@@ -251,8 +251,8 @@ struct StemCommitTests {
         #expect(Fixtures.snapshot(of: scene.directory) == before)
     }
 
-    @Test func aMissingTemporaryFolderFailsWithoutCreatingAnything() throws {
-        let scene = try Scene("missing")
+    @Test func aMissingTemporaryFolderFailsWithoutCreatingAnything() async throws {
+        let scene = try await Scene("missing")
         defer { scene.remove() }
         let before = Fixtures.snapshot(of: scene.directory)
 
@@ -264,8 +264,8 @@ struct StemCommitTests {
 
     /// The job queue may hold prepared stems while a take records and commit
     /// them afterwards. Whatever appeared in the meantime is respected.
-    @Test func aHeldCommitStillWorksLaterAndReportsWhereItWent() throws {
-        let scene = try Scene("held")
+    @Test func aHeldCommitStillWorksLaterAndReportsWhereItWent() async throws {
+        let scene = try await Scene("held")
         defer { scene.remove() }
         let prepared = try scene.prepare()
         // Meanwhile, the user made folders with both of the first names.
@@ -280,8 +280,8 @@ struct StemCommitTests {
 
     // MARK: - Already done
 
-    @Test func aCompleteEarlierCommitIsFoundAndNothingIsWritten() throws {
-        let scene = try Scene("done")
+    @Test func aCompleteEarlierCommitIsFoundAndNothingIsWritten() async throws {
+        let scene = try await Scene("done")
         defer { scene.remove() }
         let first = try StemLayout.commit(try scene.prepare())
         // Finder's own hidden file does not make the folder foreign.
@@ -295,8 +295,8 @@ struct StemCommitTests {
         #expect(Fixtures.snapshot(of: scene.directory) == before)
     }
 
-    @Test func anEarlierCommitUnderACollisionSuffixIsFoundToo() throws {
-        let scene = try Scene("done-suffix")
+    @Test func anEarlierCommitUnderACollisionSuffixIsFoundToo() async throws {
+        let scene = try await Scene("done-suffix")
         defer { scene.remove() }
         try Fixtures.makeForeignFolder(at: scene.folder(0))
         let first = try StemLayout.commit(try scene.prepare())
@@ -336,8 +336,8 @@ struct StemCommitTests {
     /// An incomplete or foreign folder is not "done": the next commit takes
     /// `" (1)"` and the folder is left exactly as it was.
     @Test(arguments: damages)
-    func anIncompleteOrForeignFolderIsNotDoneAndIsLeftAlone(_ damage: Damage) throws {
-        let scene = try Scene("not-done")
+    func anIncompleteOrForeignFolderIsNotDoneAndIsLeftAlone(_ damage: Damage) async throws {
+        let scene = try await Scene("not-done")
         defer { scene.remove() }
         let first = try StemLayout.commit(try scene.prepare())
         try damage.apply(first, scene.layout)
@@ -351,8 +351,8 @@ struct StemCommitTests {
         #expect(Fixtures.snapshot(of: first) == damaged)
     }
 
-    @Test func aFolderForADifferentLengthOrRateIsNotDone() throws {
-        let scene = try Scene("other-length")
+    @Test func aFolderForADifferentLengthOrRateIsNotDone() async throws {
+        let scene = try await Scene("other-length")
         defer { scene.remove() }
         _ = try StemLayout.commit(try scene.prepare())
 
@@ -362,8 +362,8 @@ struct StemCommitTests {
 
     // MARK: - Discard
 
-    @Test func discardRemovesTheTemporaryFolderAndIsIdempotent() throws {
-        let scene = try Scene("discard")
+    @Test func discardRemovesTheTemporaryFolderAndIsIdempotent() async throws {
+        let scene = try await Scene("discard")
         defer { scene.remove() }
         _ = try scene.prepare()
         let before = Fixtures.allNames(in: scene.directory)
@@ -374,8 +374,8 @@ struct StemCommitTests {
         #expect(Fixtures.allNames(in: scene.directory) == before.subtracting([scene.layout.temporaryDirectory.lastPathComponent]))
     }
 
-    @Test func discardRefusesAnythingNotNamedLikeATemporaryFolder() throws {
-        let scene = try Scene("discard-refuse")
+    @Test func discardRefusesAnythingNotNamedLikeATemporaryFolder() async throws {
+        let scene = try await Scene("discard-refuse")
         defer { scene.remove() }
         let lookalikes = [".homerec-stems-notauuid", ".homerec-stems-\(UUID().uuidString)x", "recording_2026-12-17_10-00-00 stems"]
         for name in lookalikes {

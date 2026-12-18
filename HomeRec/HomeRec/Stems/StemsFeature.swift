@@ -26,14 +26,20 @@ nonisolated enum StemsFeature {
     #if DEBUG
     /// Launch argument / defaults key for the Debug-only developer switch.
     ///
-    /// Passing `-StemsDevEnabled YES` as a launch argument lands in the
-    /// defaults argument domain, so one `UserDefaults` read covers both the
-    /// scheme argument and a persistent `defaults write` on the Debug bundle.
+    /// Passing `-HomeRecStemsDevEnabled YES` as a launch argument lands in
+    /// the defaults argument domain, so one `UserDefaults` read covers both
+    /// the scheme argument and a persistent `defaults write` on the Debug
+    /// bundle.
     ///
     /// Compiled only into Debug, so a Release binary does not contain the
     /// key's string at all: the switch is absent by construction, and a CI
     /// check can prove it by searching the Release binary for the key.
-    static let devEnabledDefaultsKey = "StemsDevEnabled"
+    ///
+    /// The key must stay longer than 15 UTF-8 bytes. Swift stores a string of
+    /// 15 bytes or fewer inside the value itself, so under `-O` its bytes are
+    /// built from immediates in code and never appear contiguously in the
+    /// binary; the search would then pass even if Release read the key.
+    static let devEnabledDefaultsKey = "HomeRecStemsDevEnabled"
     #endif
 
     /// Whether the feature is on in this process.

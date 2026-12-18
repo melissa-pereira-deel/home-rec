@@ -20,6 +20,13 @@
 //  Swift concurrency pool, which must not block), writes go through the
 //  store's serial queue, and the main actor only applies what they found.
 //
+//  One exception, in the runner: committing finished stems is a rename made
+//  on the main actor, in the same turn as its last re-checks, so a take's
+//  start can never interleave with it. It is made only right after an
+//  off-main identity read of the same take answered within the runner's
+//  `Policy.commitReadLimit` (250 ms); a slower volume holds the stems and is
+//  asked again later instead.
+//
 //  What this type does not do: run anything. It never touches the engine and
 //  never opens a take. The runner (`StemJobRunning`) asks it for the next job,
 //  reports the attempt's progress and outcome back, and is told synchronously

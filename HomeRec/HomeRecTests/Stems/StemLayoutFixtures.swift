@@ -53,11 +53,11 @@ nonisolated enum StemLayoutFixtures {
     }
 
     /// Writes and finalizes a file of `bufferCount` buffers.
-    static func writeFinalized(_ format: AudioFormat, to url: URL, bufferCount: Int = 8) throws {
+    static func writeFinalized(_ format: AudioFormat, to url: URL, bufferCount: Int = 8) async throws {
         let encoder = try format.makeEncoder()
         try encoder.createFile(at: url, sampleRate: sampleRate, channels: channels)
         for index in 0..<bufferCount { try encoder.writeBuffer(buffer(index)) }
-        try encoder.finalize()
+        try await encoder.finalizeAndWaitForClose()
     }
 
     /// Leaves at `url` what a crash in the middle of writing it would: the file
