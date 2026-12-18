@@ -25,6 +25,10 @@ class PermissionManager: PermissionProviding {
 
     /// A connection failure or missing display tells us nothing about consent.
     static func screenStatus(for error: Error) -> PermissionStatus {
+        // Setup throws directly, but stream startup wraps the same denial.
+        if case ScreenCaptureAudioError.startCaptureFailed(let underlying) = error {
+            return screenStatus(for: underlying)
+        }
         let error = error as NSError
         return error.domain == SCStreamErrorDomain && error.code == SCStreamError.Code.userDeclined.rawValue
             ? .denied : .checkFailed

@@ -19,7 +19,10 @@ struct PermissionRecoveryTests {
     func errorClassification() {
         let denial = SCStreamError.Code.userDeclined.rawValue
         #expect(PermissionManager.screenStatus(for: NSError(domain: SCStreamErrorDomain, code: denial)) == .denied)
-        #expect(PermissionManager.screenStatus(for: NSError(domain: "Other", code: denial)) == .checkFailed)
+        let unrelated = NSError(domain: "Other", code: denial)
+        #expect(PermissionManager.screenStatus(for: unrelated) == .checkFailed)
+        let wrapped = ScreenCaptureAudioError.startCaptureFailed(unrelated)
+        #expect(PermissionManager.screenStatus(for: wrapped) == .checkFailed)
         #expect(PermissionManager.screenStatus(for: NSError(domain: SCStreamErrorDomain, code: -3811)) == .checkFailed)
     }
 
@@ -96,10 +99,11 @@ struct PermissionRecoveryTests {
         #expect(permissions.openSettingsCount == 1)
     }
 
-    @Test("A revoked grant at capture start returns to permission recovery")
-    func revokedAfterLaunch() async {
+    @Test("A revoked grant during setup or stream start returns to permission recovery", arguments: [false, true])
+    func revokedAfterLaunch(wrapped: Bool) async {
         let controller = MockRecordingControlling()
-        controller.startError = NSError(domain: SCStreamErrorDomain, code: SCStreamError.Code.userDeclined.rawValue)
+        let denial = NSError(domain: SCStreamErrorDomain, code: SCStreamError.Code.userDeclined.rawValue)
+        controller.startError = wrapped ? ScreenCaptureAudioError.startCaptureFailed(denial) : denial
         let model = RecorderViewModel(controller: controller, permissions: MockPermissionProviding(.granted),
                                       notificationCenter: NotificationCenter())
         await model.startRecording()
