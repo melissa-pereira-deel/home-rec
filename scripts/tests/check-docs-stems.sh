@@ -14,13 +14,16 @@
 # Release mode is exercised against local URLs only (a file:// page, and a
 # closed port for the fetch failure), so this never touches the network. Its
 # cases assert the Stems lines only: the rest of --release needs a real DMG
-# and tag, which a temporary copy does not have.
+# and tag, which a temporary copy does not have. check-docs.sh accepts a
+# non-HTTPS Privacy URL only when HOME_REC_CHECK_DOCS_HARNESS=1, which is set
+# here for every case; the one case that proves the refusal unsets it.
 #
 # Plain shell, portable between GNU and BSD tools, like check-docs.sh.
 
 set -uo pipefail
 
 repo=$(cd "$(dirname "$0")/../.." && pwd)
+export HOME_REC_CHECK_DOCS_HARNESS=1
 work=$(mktemp -d "${TMPDIR:-/tmp}/check-docs-stems.XXXXXX") || exit 2
 trap 'rm -rf "$work"' EXIT
 
@@ -224,6 +227,54 @@ printf '\nlet seededStemsCheck = StemJobRunner.self\n' >> "$case_dir/HomeRec/Hom
 run_check "$checkdocs"
 expect "a quit path naming stems fails" 1 "Quit or the update gate refers to stems"
 
+fresh_copy gates-file
+replace HomeRec/HomeRec/AppSafetyGates.swift "viewModel?.allowsProcessTermination ?? true" \
+  "(viewModel?.allowsProcessTermination ?? true) && !stemQueue.isRunning"
+run_check "$checkdocs"
+expect "the quit predicate itself naming stems fails" 1 "AppSafetyGates.swift:"
+
+fresh_copy gates-system-same-line
+printf '\nlet seededInstallGate = stemQueue.isRunning && systemIdle\n' >> "$case_dir/HomeRec/HomeRec/UpdaterController.swift"
+run_check "$checkdocs"
+expect "\"system\" on the same line does not hide a stems reference" 1 "UpdaterController.swift:"
+
+fresh_copy gates-system-only
+printf '\nlet seededSubsystem = "com.apple.system.Filesystem"\n' >> "$case_dir/HomeRec/HomeRec/AppSafetyGates.swift"
+run_check "$checkdocs"
+expect "\"system\" alone is not a stems reference" 0 "Quit and the update gate name nothing from stems"
+
+fresh_copy gates-missing
+rm "$case_dir/HomeRec/HomeRec/AppSafetyGates.swift"
+stage
+run_check "$checkdocs"
+expect "a missing gates file fails" 1 "Quit and update gate files are missing, so they cannot be checked for stems: HomeRec/HomeRec/AppSafetyGates.swift"
+
+fresh_copy quit-call-site
+replace HomeRec/HomeRec/HomeRecApp.swift "AppSafetyGates.isSafeToQuit(viewModel) }," \
+  "AppSafetyGates.isSafeToQuit(viewModel) && !queue.isRunning },"
+run_check "$checkdocs"
+expect "a quit call site that adds to the predicate fails" 1 "HomeRec/HomeRec/HomeRecApp.swift must pass \`isSafeToQuit:"
+
+fresh_copy install-call-site-inline
+replace HomeRec/HomeRec/MenuBarController.swift "isSafeToInstall: { [weak viewModel] in AppSafetyGates.isSafeToInstall(viewModel) }" \
+  "isSafeToInstall: { [weak viewModel] in
+                viewModel?.allowsProcessTermination ?? false
+            }"
+run_check "$checkdocs"
+expect "an update call site that rebuilds the predicate inline fails" 1 "HomeRec/HomeRec/MenuBarController.swift must pass \`isSafeToInstall:"
+
+# --- the Release-binary check's needle ---------------------------------------
+fresh_copy dev-key-renamed
+replace HomeRec/HomeRec/Stems/StemsFeature.swift '"HomeRecStemsDevEnabled"' '"HomeRecStemsDeveloperMode"'
+run_check "$checkdocs"
+expect "renaming the developer key in Swift alone fails" 1 "does not list the developer key \"HomeRecStemsDeveloperMode\""
+
+fresh_copy dev-key-both-renamed
+replace HomeRec/HomeRec/Stems/StemsFeature.swift '"HomeRecStemsDevEnabled"' '"HomeRecStemsDeveloperMode"'
+replace scripts/check-release-binary.sh "  HomeRecStemsDevEnabled" "  HomeRecStemsDeveloperMode"
+run_check "$checkdocs"
+expect "renaming it in both places passes" 0 "searches for the developer key \"HomeRecStemsDeveloperMode\""
+
 # --- fixtures and weights ----------------------------------------------------
 fresh_copy audio
 printf 'RIFF' > "$case_dir/HomeRec/HomeRecTests/Fixtures/Stems/take.WAV"
@@ -302,6 +353,18 @@ fresh_copy release-unreachable
 flip_on
 HOME_REC_PRIVACY_URL="http://127.0.0.1:9/privacy" run_check "${release[@]}"
 expect "--release fails closed when the fetch fails" 1 "✗ Could not fetch http://127.0.0.1:9/privacy"
+
+fresh_copy release-non-https-override
+flip_on
+HOME_REC_CHECK_DOCS_HARNESS= HOME_REC_PRIVACY_URL="file://$work/new.html" run_check "${release[@]}"
+expect "--release refuses a non-HTTPS override outside the harness" 1 \
+  "✗ HOME_REC_PRIVACY_URL is file://$work/new.html, not an https:// URL" "✓ Privacy page"
+
+fresh_copy release-https-override
+flip_on
+HOME_REC_CHECK_DOCS_HARNESS= HOME_REC_PRIVACY_URL="https://127.0.0.1:9/privacy" run_check "${release[@]}"
+expect "--release accepts an https:// override outside the harness, and still fails closed" 1 \
+  "✗ Could not fetch https://127.0.0.1:9/privacy" "not an https:// URL"
 
 fresh_copy release-missing-file
 flip_on

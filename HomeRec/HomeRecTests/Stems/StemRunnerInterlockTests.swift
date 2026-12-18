@@ -4,9 +4,10 @@
 //
 //  Quit and updates with a stems job running. Both are guard tests: they wire
 //  the real `TerminationCoordinator`, `UpdaterController` and
-//  `RelaunchPostponement` to the recorder's own predicate, exactly as the app
-//  does, and prove a running job changes none of their answers. If someone
-//  ever "helps" by making quit or an update wait for stems, these fail.
+//  `RelaunchPostponement` to the app's own predicates (`AppSafetyGates`),
+//  exactly as the app does, and prove a running job changes none of their
+//  answers. If someone ever "helps" by making quit or an update wait for
+//  stems, these fail.
 //
 
 import Testing
@@ -40,7 +41,7 @@ struct StemRunnerInterlockTests {
     /// and the drain is the recorder's.
     private func coordinator(_ rig: StemRunnerRig, drain: Counter, replies: Replies) -> TerminationCoordinator {
         TerminationCoordinator(
-            isSafeToQuit: { [weak viewModel = rig.viewModel] in viewModel?.allowsProcessTermination ?? true },
+            isSafeToQuit: { [weak viewModel = rig.viewModel] in AppSafetyGates.isSafeToQuit(viewModel) },
             drain: { [weak viewModel = rig.viewModel] in
                 drain.hit()
                 await viewModel?.finishForTermination()
@@ -134,7 +135,7 @@ struct StemRunnerInterlockTests {
 
         let checker = Checker()
         let isSafeToInstall: @MainActor () -> Bool = { [weak viewModel = rig.viewModel] in
-            viewModel?.allowsProcessTermination ?? false
+            AppSafetyGates.isSafeToInstall(viewModel)
         }
         let updater = UpdaterController(
             installLocation: .applications,
