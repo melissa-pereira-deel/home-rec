@@ -157,4 +157,70 @@ struct StemRenderJobTests {
         #expect(values.count == expected.count)
         for (value, want) in zip(values, expected) { #expect(abs(value - want) < 1e-12) }
     }
+
+    // MARK: Threading
+
+    /// Records the dispatch queue of every call it sees, and forwards to the
+    /// real encoder.
+    private final class QueueProbeEncoder: AudioFileEncoder {
+        private let inner: any AudioFileEncoder
+        private let labels: OSAllocatedUnfairLock<[String]>
+
+        init(inner: any AudioFileEncoder, labels: OSAllocatedUnfairLock<[String]>) {
+            self.inner = inner
+            self.labels = labels
+        }
+
+        private func note() {
+            let label = String(cString: __dispatch_queue_get_label(nil))
+            labels.withLock { $0.append(label) }
+        }
+
+        func createFile(at url: URL, sampleRate: Double, channels: Int) throws {
+            note()
+            try inner.createFile(at: url, sampleRate: sampleRate, channels: channels)
+        }
+
+        func writeBuffer(_ buffer: AVAudioPCMBuffer) throws {
+            note()
+            try inner.writeBuffer(buffer)
+        }
+
+        func finalize() throws {
+            note()
+            try inner.finalize()
+        }
+    }
+
+    /// Every blocking call (create, write, finalize, the free-space reads),
+    /// across a clipping pass A and its re-run, happens on the writer's own
+    /// serial queue, never on a concurrency-pool thread.
+    @Test func everyBlockingCallRunsOnTheWritersQueue() async throws {
+        let directory = try StemLayoutFixtures.makeDirectory("queue")
+        defer { StemLayoutFixtures.remove(directory) }
+        var script = FakeSeparationEngine.Script()
+        script.gains = [.vocals: 0.4, .drums: 3.2, .bass: 0.2, .other: 0.1]
+        script.blockFrames = 2_000
+        let request = StemRenderFixtures.request(mixIn: directory, frames: 10_000)
+        let labels = OSAllocatedUnfairLock(initialState: [String]())
+        let spaceLabels = OSAllocatedUnfairLock(initialState: [String]())
+
+        let result = try await StemRenderJob(
+            engine: FakeSeparationEngine(script: script),
+            availableBytes: { _ in
+                let label = String(cString: __dispatch_queue_get_label(nil))
+                spaceLabels.withLock { $0.append(label) }
+                return Int64(1) << 50
+            },
+            diskCheckIntervalBytes: 0,
+            encoderFactory: { QueueProbeEncoder(inner: StemWriter.defaultEncoder(for: $0), labels: labels) }
+        ).run(request, layout: try StemRenderFixtures.layout(for: request, format: .wav), ditherSeed: 1)
+
+        #expect(result.engineRuns == 2)
+        let seen = labels.withLock { $0 }
+        let space = spaceLabels.withLock { $0 }
+        #expect(seen.count >= 8 + 20, "both passes' creates, the re-run's writes and finalizes")
+        #expect(space.count >= 2)
+        #expect(Set(seen + space) == [StemWriterQueue.label])
+    }
 }

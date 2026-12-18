@@ -27,8 +27,9 @@
 //  clamps instead and counts what it clamped. There is never a third run.
 //
 //  Threading: like the encoders it drives (`AudioFileEncoder.swift`), it is
-//  not thread-safe and not `Sendable`. It belongs to the render job's task,
-//  which is the only thing that touches it.
+//  not thread-safe and not `Sendable`. Every call blocks on file I/O, so the
+//  render job confines it to its own serial queue (`StemWriterQueue`), the
+//  only thing that touches it.
 //
 
 import AVFoundation
@@ -304,10 +305,12 @@ nonisolated final class StemWriter {
         for stem in layout.stems {
             try verify(layout.temporaryFileURL(for: stem))
         }
+        // One `fsync` per file, then one full flush: `F_FULLFSYNC` empties the
+        // whole drive's cache, so once is enough for every file before it.
         for stem in layout.stems {
-            try Self.flush(layout.temporaryFileURL(for: stem))
+            try Self.flush(layout.temporaryFileURL(for: stem), full: false)
         }
-        try Self.flush(layout.temporaryDirectory)
+        try Self.flush(layout.temporaryDirectory, full: true)
         state = .finished
         return .prepared(PreparedStems(verifiedLayout: layout), clampedSamples: clampedSamples)
     }
@@ -401,17 +404,17 @@ nonisolated final class StemWriter {
         }
     }
 
-    /// Flushes a file or folder to stable storage. `F_FULLFSYNC` where the
-    /// volume supports it (it also empties the drive's cache, which `fsync`
-    /// does not on macOS); plain `fsync` where it doesn't (some network
-    /// volumes).
-    private static func flush(_ url: URL) throws {
+    /// Flushes a file or folder to stable storage. `full` adds `F_FULLFSYNC`
+    /// where the volume supports it (it also empties the drive's cache, which
+    /// `fsync` does not on macOS), falling back to plain `fsync` where it
+    /// doesn't (some network volumes).
+    private static func flush(_ url: URL, full: Bool) throws {
         let flushed = url.withUnsafeFileSystemRepresentation { path -> Bool in
             guard let path else { return false }
             let descriptor = Darwin.open(path, O_RDONLY)
             guard descriptor >= 0 else { return false }
             defer { close(descriptor) }
-            return fcntl(descriptor, F_FULLFSYNC) == 0 || fsync(descriptor) == 0
+            return (full && fcntl(descriptor, F_FULLFSYNC) == 0) || fsync(descriptor) == 0
         }
         guard flushed else { throw StemWriterError.writeFailed }
     }
