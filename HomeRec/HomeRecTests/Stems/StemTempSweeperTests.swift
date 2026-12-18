@@ -116,6 +116,30 @@ struct StemTempSweeperTests {
         #expect(StemTempSweeper.sweep(in: [directory], excluding: [], now: now).map(\.path) == [orphan.path])
     }
 
+    /// Named one by one, with Stems off: the same rules, and nothing beside
+    /// them is even listed.
+    @Test func listedFoldersAreRemovedByTheSameRulesAndTheirNeighboursAreNot() throws {
+        let directory = try Fixtures.makeDirectory("sweep-listed")
+        defer { Fixtures.remove(directory) }
+        let listed = try makeOrphan(in: directory)
+        let neighbour = try makeOrphan(in: directory)
+        let held = try makeOrphan(in: directory)
+        let users = directory.appendingPathComponent("My stems", isDirectory: true)
+        try Fixtures.makeForeignFolder(at: users)
+        let link = directory.appendingPathComponent(".homerec-stems-\(UUID().uuidString)")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: users)
+        let gone = directory.appendingPathComponent(".homerec-stems-\(UUID().uuidString)", isDirectory: true)
+
+        #expect(StemTempSweeper.sweep(listed: [listed], excluding: []).isEmpty, "not idle long enough")
+        let removed = StemTempSweeper.sweep(listed: [listed, held, users, link, gone], excluding: [held], now: later)
+
+        #expect(removed == [listed])
+        #expect(!FileManager.default.fileExists(atPath: listed.path))
+        for kept in [neighbour, held, users, link] {
+            #expect(FileManager.default.fileExists(atPath: kept.path), "\(kept.lastPathComponent)")
+        }
+    }
+
     @Test func sweepsEveryGivenFolderAndSkipsMissingOnes() throws {
         let first = try Fixtures.makeDirectory("sweep-a")
         let second = try Fixtures.makeDirectory("sweep-b")

@@ -163,7 +163,7 @@ nonisolated enum StemArchiveExtractor {
             let components = header.path.split(separator: "/", omittingEmptySubsequences: false)
             guard isSafe(header.path, components: components) else { throw Failure.unsafePath(header.path) }
             let identity = header.path.precomposedStringWithCanonicalMapping.lowercased()
-            let target = directory.appendingPathComponent(header.path)
+            let target = directory.appendingPathComponent(header.path, isDirectory: header.type == UInt8(ascii: "D"))
 
             switch header.type {
             case UInt8(ascii: "D"):

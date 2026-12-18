@@ -75,6 +75,7 @@ struct StemsEndToEndTests {
         #expect(rig.temporaryFolders.isEmpty)
         await rig.queue.waitUntilSettled()
         #expect(try rig.readQueueFile().pendingCleanup.isEmpty)
+        #expect(rig.files.headerReadCount == 1)
         #expect(rig.files.mainThreadCallCount == 0, "a file-system call ran on the main thread")
         #expect(rig.spy.modelsAlive == 0, "a model is still in memory")
         #expect(rig.performer.works.count == 1)

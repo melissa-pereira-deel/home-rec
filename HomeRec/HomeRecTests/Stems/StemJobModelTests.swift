@@ -71,32 +71,28 @@ struct StemJobModelTests {
 
     @Test("A job whose take is unchanged and unclaimed may start")
     func attemptEligible() {
-        var reads = 0
-        let verdict = StemsEligibility.atAttemptStart(
-            job(), currentIdentity: identity, sessionURL: nil, recoveredPaths: [],
-            isUnfinalized: { reads += 1; return false }
-        )
-        #expect(verdict == .eligible)
-        #expect(reads == 1)
+        for header in [nil, false] {
+            let verdict = StemsEligibility.atAttemptStart(
+                job(), currentIdentity: identity, sessionURL: nil, recoveredPaths: [], isUnfinalized: header
+            )
+            #expect(verdict == .eligible)
+        }
     }
 
-    @Test("A different or missing file is moved, and its header is never read")
+    @Test("A different or missing file is moved, whatever its header says")
     func attemptMoved() {
-        var reads = 0
         let missing = StemsEligibility.atAttemptStart(
-            job(), currentIdentity: nil, sessionURL: nil, recoveredPaths: [],
-            isUnfinalized: { reads += 1; return false }
+            job(), currentIdentity: nil, sessionURL: nil, recoveredPaths: [], isUnfinalized: true
         )
         #expect(missing == .moved)
-        #expect(reads == 0)
     }
 
     @Test("The session's own file is refused")
     func attemptOwnedBySession() {
         let verdict = StemsEligibility.atAttemptStart(
             job(path: "/tmp/recording_a.wav"), currentIdentity: identity,
-            sessionURL: URL(fileURLWithPath: "/tmp/./recording_a.wav"), recoveredPaths: [],
-            isUnfinalized: { false }
+            sessionURL: URL(fileURLWithPath: "/private/tmp/./recording_a.wav", isDirectory: false),
+            recoveredPaths: [], isUnfinalized: false
         )
         #expect(verdict == .ownedBySession)
     }
@@ -105,7 +101,7 @@ struct StemJobModelTests {
     func attemptRecovered() {
         let verdict = StemsEligibility.atAttemptStart(
             job(path: "/tmp/recording_a.wav"), currentIdentity: identity, sessionURL: nil,
-            recoveredPaths: ["/tmp/recording_a.wav"], isUnfinalized: { false }
+            recoveredPaths: ["/private/tmp/recording_a.wav"], isUnfinalized: false
         )
         #expect(verdict == .recovered)
     }
@@ -114,24 +110,18 @@ struct StemJobModelTests {
     func attemptUnfinalized() {
         let verdict = StemsEligibility.atAttemptStart(
             job(), currentIdentity: identity, sessionURL: nil, recoveredPaths: [],
-            isUnfinalized: { true }
+            isUnfinalized: true
         )
         #expect(verdict == .unfinalized)
     }
 
-    /// The default detector against real encoder output: a clean close
-    /// passes, a crash snapshot is refused.
-    @Test("The default unfinalized check uses the format's own detector")
-    func defaultUnfinalizedDetector() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("stems-unfinalized-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let pair = try StemsWAVFixtures.makeFinalizedAndCrashed(in: dir)
-
-        #expect(StemsEligibility.isUnfinalized(pair.finalized, format: .wav) == false)
-        #expect(StemsEligibility.isUnfinalized(pair.crashed, format: .wav) == true)
-        // Unreadable counts as unfinalized: a doubt never opens the file.
-        #expect(StemsEligibility.isUnfinalized(dir.appendingPathComponent("missing.wav"), format: .wav) == true)
+    /// What `URL` makes of a path shows whether it asked the disk: told
+    /// nothing, it finds out that this one is a folder and adds a slash.
+    @Test("A job's take URL is built without asking the disk what is there")
+    func takeURLReadsNothing() {
+        let folder = NSTemporaryDirectory()
+        #expect(URL(fileURLWithPath: StemPath.canonical(folder)).hasDirectoryPath, "the folder must exist")
+        #expect(!job(path: StemPath.canonical(folder)).takeURL.hasDirectoryPath)
     }
 
     // MARK: - Status projection

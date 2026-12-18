@@ -23,13 +23,14 @@
 //     holding through a long take can be older; removing it costs that copy
 //     its commit, never a recording.
 //
-//  It looks only at the direct entries of the folders it is given; it never
-//  recurses, and never touches the folders themselves.
+//  It looks only at the direct entries of the folders it is given, or only at
+//  the temporary folders named to it; it never recurses, and never touches the
+//  folders they are in.
 //
-//  The job queue calls it once at launch, before it resumes the queue, with
-//  the parent folder of every persisted job plus the current save location,
-//  after deleting its own write-ahead cleanup list (which covers its own
-//  orphans immediately, whatever their age).
+//  The job queue calls it once at launch, before it resumes the queue: with
+//  the current save location and the parent folder of every persisted job and
+//  listed temporary folder, or, while Stems is off, with the listed temporary
+//  folders alone.
 //
 //  Synchronous file I/O, so `nonisolated`: call it off the main actor.
 //
@@ -59,25 +60,44 @@ nonisolated enum StemTempSweeper {
         minimumIdle: TimeInterval = defaultMinimumIdle,
         now: Date = Date()
     ) -> [URL] {
-        let fileManager = FileManager.default
+        let entries = directories.lazy.flatMap { directory in
+            (try? FileManager.default.contentsOfDirectory(
+                at: directory, includingPropertiesForKeys: nil, options: []
+            )) ?? []
+        }
+        return removeOrphans(among: entries, excluding: excluding, minimumIdle: minimumIdle, now: now)
+    }
+
+    /// Removes those of `folders` that are orphaned temporary folders, by the
+    /// same rules, without listing the folders they are in: that is what macOS
+    /// asks the user's permission for, and at a launch with Stems off there is
+    /// no reason they would recognise.
+    ///
+    /// - Parameter folders: temporary folders this app recorded.
+    @discardableResult
+    static func sweep(
+        listed folders: [URL],
+        excluding: Set<URL>,
+        minimumIdle: TimeInterval = defaultMinimumIdle,
+        now: Date = Date()
+    ) -> [URL] {
+        removeOrphans(among: folders, excluding: excluding, minimumIdle: minimumIdle, now: now)
+    }
+
+    private static func removeOrphans(among entries: some Sequence<URL>, excluding: Set<URL>,
+                                      minimumIdle: TimeInterval, now: Date) -> [URL] {
         let inUse = Set(excluding.map(resolvedPath))
         let idleBefore = now.addingTimeInterval(-minimumIdle)
         var removed: [URL] = []
 
-        for directory in directories {
-            guard let entries = try? fileManager.contentsOfDirectory(
-                at: directory, includingPropertiesForKeys: nil, options: []
-            ) else { continue }
-
-            for entry in entries {
-                guard StemLayout.isTemporaryDirectoryName(entry.lastPathComponent),
-                      itemType(atPath: entry.path) == .typeDirectory,
-                      !inUse.contains(resolvedPath(entry)),
-                      let lastChange = lastChange(inside: entry),
-                      lastChange <= idleBefore else { continue }
-                if (try? fileManager.removeItem(at: entry)) != nil {
-                    removed.append(entry)
-                }
+        for entry in entries {
+            guard StemLayout.isTemporaryDirectoryName(entry.lastPathComponent),
+                  itemType(atPath: entry.path) == .typeDirectory,
+                  !inUse.contains(resolvedPath(entry)),
+                  let lastChange = lastChange(inside: entry),
+                  lastChange <= idleBefore else { continue }
+            if (try? FileManager.default.removeItem(at: entry)) != nil {
+                removed.append(entry)
             }
         }
 
@@ -94,7 +114,7 @@ nonisolated enum StemTempSweeper {
         guard var newest = modificationDate(atPath: folder.path),
               let names = try? fileManager.contentsOfDirectory(atPath: folder.path) else { return nil }
         for name in names {
-            guard let date = modificationDate(atPath: folder.appendingPathComponent(name).path) else { return nil }
+            guard let date = modificationDate(atPath: folder.appendingPathComponent(name, isDirectory: false).path) else { return nil }
             newest = max(newest, date)
         }
         return newest
@@ -117,7 +137,7 @@ nonisolated enum StemTempSweeper {
             guard let path, let real = realpath(path, nil) else { return nil }
             defer { free(real) }
             return String(cString: real)
-        } ?? parent.standardizedFileURL.path
+        } ?? StemPath.canonical(parent)
         return (resolvedParent as NSString).appendingPathComponent(url.lastPathComponent)
     }
 }

@@ -186,8 +186,8 @@ nonisolated struct StemJob: Codable, Equatable, Sendable, Identifiable {
     }
 
     let id: UUID
-    /// Standardized absolute path. The app isn't sandboxed, so a plain path
-    /// is enough, as for the last recording.
+    /// Absolute path, as `StemPath.canonical` spells it. The app isn't
+    /// sandboxed, so a plain path is enough, as for the last recording.
     let takePath: String
     /// The take as it closed. A file at `takePath` with any other identity is
     /// a different file, and the job no longer applies to it.
@@ -205,7 +205,9 @@ nonisolated struct StemJob: Codable, Equatable, Sendable, Identifiable {
     var phase: Phase
     var gain: StemJobGain?
 
-    var takeURL: URL { URL(fileURLWithPath: takePath) }
+    /// Says that it is a file: left out, `URL` would ask the disk, and this is
+    /// read on the main actor.
+    var takeURL: URL { URL(fileURLWithPath: takePath, isDirectory: false) }
     var format: AudioFormat? { AudioFormat(rawValue: formatRawValue) }
 
     private enum CodingKeys: String, CodingKey {
@@ -312,33 +314,23 @@ nonisolated enum StemsEligibility {
     /// Re-checks a persisted job before an attempt opens its take, because
     /// the queue outlives launches and the file may have changed since.
     ///
-    /// `isUnfinalized` reads the file's header, so it is called last, and
-    /// only when every cheaper check has passed.
+    /// Pure, and run on the main actor: the facts about the file are read
+    /// before, off it.
+    ///
+    /// - Parameter isUnfinalized: what the file's header says; nil when it has
+    ///   not been read yet. The caller asks without it first, so that a file
+    ///   refused for a cheaper reason is never opened.
     static func atAttemptStart(
         _ job: StemJob,
         currentIdentity: FileIdentity?,
         sessionURL: URL?,
         recoveredPaths: Set<String>,
-        isUnfinalized: () -> Bool
+        isUnfinalized: Bool?
     ) -> AttemptVerdict {
         guard let currentIdentity, currentIdentity == job.identity else { return .moved }
-        if let sessionURL, sessionURL.standardizedFileURL.path == job.takePath { return .ownedBySession }
-        if recoveredPaths.contains(where: { URL(fileURLWithPath: $0).standardizedFileURL.path == job.takePath }) {
-            return .recovered
-        }
-        if isUnfinalized() { return .unfinalized }
+        if let sessionURL, StemPath.canonical(sessionURL) == job.takePath { return .ownedBySession }
+        if recoveredPaths.contains(where: { StemPath.canonical($0) == job.takePath }) { return .recovered }
+        if isUnfinalized == true { return .unfinalized }
         return .eligible
-    }
-
-    /// The default unfinalized check: the format's own recovery detector.
-    /// An unreadable file counts as unfinalized, so a doubt never opens it.
-    ///
-    /// Main-actor only because the detectors' conformances are (the target's
-    /// default isolation), which is why the queue calls it only right after
-    /// an off-main identity read has answered in time.
-    @MainActor
-    static func isUnfinalized(_ url: URL, format: AudioFormat) -> Bool {
-        guard let recovery = format.recovery else { return false }
-        return (try? recovery.isUnfinalized(at: url)) != false
     }
 }

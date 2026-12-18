@@ -50,7 +50,7 @@ final class StemsDevSession {
                     self = .refused("the archive's path must be absolute")
                     return
                 }
-                let archive = LocalModelArchive(url: URL(fileURLWithPath: expanded), expectedSHA256: sha256)
+                let archive = LocalModelArchive(url: URL(fileURLWithPath: expanded, isDirectory: false), expectedSHA256: sha256)
                 guard ModelCatalog.isSHA256Hex(archive.expectedSHA256) else {
                     self = .refused("the SHA-256 is not 64 hexadecimal digits")
                     return

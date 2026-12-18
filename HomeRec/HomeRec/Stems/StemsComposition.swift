@@ -20,12 +20,12 @@
 //                the Stems preference from defaults. No file, no request, and
 //                no observer but two for the app's termination.
 //      connect   once the recorder exists. Subscribes the runner and the
-//                installer to the recorder's gate, in that turn, then asks
-//                what this Mac is on a utility thread.
+//                installer to the recorder's gate and hooks the recorder, in
+//                that turn, then asks what this Mac is on a utility thread.
 //      start     when that has answered, and only on a Mac that can split
-//                stems. Hooks the recorder, then starts the machine-state
-//                policy, the model manager, the runner and the queue's load;
-//                each does its reading on threads of its own.
+//                stems (on any other the hook is taken back). Starts the
+//                machine-state policy, the model manager, the runner and the
+//                queue's load; each does its reading on threads of its own.
 //
 //  The order inside `connect` and `start` is the safety argument. The gates
 //  come first, so nothing that could load a model ever runs without knowing
@@ -102,6 +102,10 @@ final class StemsComponents {
 
     private let environment: StemsEnvironment
     private let links: Links
+    /// Whether Stems should be on: the user's preference, or a developer
+    /// session. Asked whenever it matters and never kept, so that there is no
+    /// second copy of the user's choice to go stale.
+    private let isStemsWanted: @MainActor () -> Bool
     private var isConnected = false
     private var modelStates: AnyCancellable?
     private var activationObserver: (any NSObjectProtocol)?
@@ -122,6 +126,14 @@ final class StemsComponents {
         let links = Links()
         self.links = links
 
+        let defaults = environment.defaults
+        var isStemsWanted: @MainActor () -> Bool = { defaults.bool(forKey: StemsFeature.enabledPreferenceKey) }
+        #if DEBUG
+        devSession = StemsDevSession(defaults: defaults, write: environment.devLog)
+        if devSession?.turnsStemsOn == true { isStemsWanted = { true } }
+        #endif
+        self.isStemsWanted = isStemsWanted
+
         let store = ModelStore(root: ModelStore.root(inAppDataFolder: applicationSupportDirectory))
         let models = ModelManager(
             store: store,
@@ -129,6 +141,7 @@ final class StemsComponents {
             downloader: ModelDownloader(store: store, environment: environment.download),
             environment: environment.install,
             notificationCenter: environment.notificationCenter,
+            wantsModel: isStemsWanted(),
             policy: environment.runPolicy,
             clock: environment.clock,
             uptime: environment.uptime,
@@ -138,18 +151,9 @@ final class StemsComponents {
         )
         self.models = models
 
-        // Read here and nowhere else. Later changes go through
-        // `queue.setEnabled`, from whatever writes the preference.
-        var isStemsOn = environment.defaults.bool(forKey: StemsFeature.enabledPreferenceKey)
-        #if DEBUG
-        devSession = StemsDevSession(defaults: environment.defaults, write: environment.devLog)
-        if devSession?.turnsStemsOn == true { isStemsOn = true }
-        #endif
-
-        let defaults = environment.defaults
         queue = StemJobQueue(
             directory: StemJobStore.directory(inAppDataFolder: applicationSupportDirectory),
-            isEnabled: isStemsOn,
+            isEnabled: isStemsWanted(),
             dependencies: StemJobQueue.Dependencies(
                 isModelInstalled: { [weak models] in models?.isModelInstalled ?? false },
                 isModelReady: { [weak models] in models?.isModelReady ?? false },
@@ -189,26 +193,35 @@ final class StemsComponents {
     /// The gates are subscribed before this returns, with the recorder's
     /// publisher as it is. A `receive(on:)` would move both out of the
     /// transition that opens a take, and let a model load start beside it.
+    ///
+    /// The hook is set in the same turn, before anything is known about this
+    /// Mac: the recorder looks for it as a take starts, so one started a moment
+    /// after launch would otherwise be missed however late it ends. Until the
+    /// store has been read the queue refuses every take for want of a model,
+    /// which on an unsupported Mac is for good.
     func connect(to recorder: RecorderViewModel) {
         guard !isConnected else { return }
         isConnected = true
         links.recordingURL = recorder.recordingURLProvider
         models.bind(recordingGate: recorder.allowsProcessTerminationPublisher)
         runner.bind(recordingGate: recorder.allowsProcessTerminationPublisher)
+        recorder.onTakeFinalized = { [weak queue] take in queue?.takeDidFinalize(take) }
 
         let readHardware = environment.readHardware
         Task(priority: .utility) { [weak self, weak recorder] in
             let capability = await StemsBackgroundIO.run { CapabilityProbe.capability(for: readHardware()) }
             guard let self else { return }
             self.capability = capability
-            guard let tier = capability.tier, let recorder, !runner.isTerminating else { return }
-            start(on: tier, recorder: recorder)
+            guard let tier = capability.tier else {
+                recorder?.onTakeFinalized = nil
+                return
+            }
+            guard recorder != nil, !runner.isTerminating else { return }
+            start(on: tier)
         }
     }
 
-    private func start(on tier: StemsTier, recorder: RecorderViewModel) {
-        recorder.onTakeFinalized = { [weak queue] take in queue?.takeDidFinalize(take) }
-
+    private func start(on tier: StemsTier) {
         let machinePolicy = StemsMachineStatePolicy(
             policy: environment.runPolicy,
             tier: tier,
@@ -231,7 +244,7 @@ final class StemsComponents {
             forName: NSApplication.didBecomeActiveNotification, object: nil, queue: nil
         ) { [weak self] _ in
             // AppKit posts it on the main thread.
-            MainActor.assumeIsolated { self?.refreshModels() }
+            MainActor.assumeIsolated { self?.appDidBecomeActive() }
         }
         #if DEBUG
         devSession?.begin(with: models, queue: queue)
@@ -245,9 +258,30 @@ final class StemsComponents {
         }
     }
 
+    // MARK: Following the preference
+
+    /// Applies the Stems preference. For whatever writes it, right after
+    /// writing; nothing here ever does.
+    ///
+    /// Turning it on with a model that an OS update left cold warms that model
+    /// first. The jobs wait for it, and takes that finish meanwhile join them.
+    func stemsPreferenceDidChange() {
+        let isWanted = isStemsWanted()
+        models.setWantsModel(isWanted)
+        if queue.isEnabled != isWanted { queue.setEnabled(isWanted) }
+        applyModelState()
+    }
+
     // MARK: Following the model
 
     /// Tells the queue and the runner what the model's state means for them.
+    ///
+    /// The queue turns off when the model goes, and back on when there is one
+    /// again if the preference still says On: after a first download, one that
+    /// was cancelled and repeated, or a folder put back in the Finder. The
+    /// preference itself is left alone. If its owner turns it off when the
+    /// model goes, as the Settings row is to do, the queue stays off until the
+    /// user turns Stems on again.
     ///
     /// Only a model that is really gone clears the queue. While one is being
     /// prepared, or has failed in a way that may pass, the jobs wait. The
@@ -264,19 +298,21 @@ final class StemsComponents {
         case .notInstalled, .unavailable:
             queue.modelBecameUnavailable()
         case .installed:
-            #if DEBUG
-            // Its queue was turned off if there was no model at launch.
-            if devSession?.turnsStemsOn == true, !queue.isEnabled { queue.setEnabled(true) }
-            #endif
+            if isStemsWanted(), !queue.isEnabled { queue.setEnabled(true) }
             runner.jobsDidBecomeRunnable()
         case .downloading, .preparing, .failed:
             break
         }
     }
 
-    /// The model's folder may have been deleted, or put back, in the Finder.
-    private func refreshModels() {
-        Task(priority: .utility) { [models] in await models.refresh() }
+    /// The model's folder may have been deleted, or put back, in the Finder,
+    /// and a share that didn't answer may be back. The models first, so that
+    /// no attempt starts on one that has just gone.
+    private func appDidBecomeActive() {
+        Task(priority: .utility) { [models, runner] in
+            await models.refresh()
+            runner.jobsDidBecomeRunnable()
+        }
     }
 
     /// An engine for the model installed at this moment. Called for every
@@ -369,7 +405,7 @@ enum StemsComposition {
     /// so the launch call site can pass it to `make` and stay inert when disabled.
     nonisolated static func defaultApplicationSupportDirectory(fileManager: FileManager = .default) -> URL {
         let applicationSupport = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support", isDirectory: true)
+            ?? URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).appendingPathComponent("Library/Application Support", isDirectory: true)
         #if DEBUG
         return appDataFolder(inApplicationSupport: applicationSupport, isDebugBuild: true)
         #else

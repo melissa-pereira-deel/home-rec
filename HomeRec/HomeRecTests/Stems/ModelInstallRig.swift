@@ -172,11 +172,11 @@ final class ModelInstallRig {
 
     /// A manager over the same store, as the next launch would build it.
     func makeManager(store: ModelStore? = nil, catalog: ModelCatalog? = nil,
-                     supported: Set<String> = ModelContract.supported) -> ModelManager {
+                     supported: Set<String> = ModelContract.supported, wantsModel: Bool = true) -> ModelManager {
         let manager = ModelManager(
             store: store ?? harness.store, catalog: catalog ?? harness.catalog,
             downloader: harness.downloader(), supported: supported, environment: spy.environment,
-            notificationCenter: center, policy: policy, clock: clock, uptime: { [clock] in clock.now },
+            notificationCenter: center, wantsModel: wantsModel, policy: policy, clock: clock, uptime: { [clock] in clock.now },
             isModelInUse: { [weak self] in self?.isModelInUse ?? false })
         manager.bind(recordingGate: takeGate.eraseToAnyPublisher())
         return manager

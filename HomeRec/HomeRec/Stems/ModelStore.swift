@@ -357,9 +357,39 @@ nonisolated struct ModelStore: Sendable {
         (try? FileManager.default.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType) == .typeSymbolicLink
     }
 
-    private var rootExists: Bool {
-        var isDirectory: ObjCBool = false
-        return FileManager.default.fileExists(atPath: root.path, isDirectory: &isDirectory) && isDirectory.boolValue
+    private var rootExists: Bool { (try? Self.isDirectory(root)) == true }
+
+    /// Whether a folder (or a link to one) is at `url`; false when nothing is.
+    ///
+    /// Throws when the disk gave no answer, which `fileExists` reports as
+    /// "nothing there". The difference decides whether jobs are dropped.
+    private static func isDirectory(_ url: URL) throws -> Bool {
+        var info = stat()
+        guard stat(url.path, &info) != 0 else { return info.st_mode & S_IFMT == S_IFDIR }
+        guard errno == ENOENT || errno == ENOTDIR else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        return false
+    }
+
+    /// What `read` found, or nil if what it looks for does not exist.
+    private static func unlessAbsent<T>(_ read: () throws -> T) throws -> T? {
+        do {
+            return try read()
+        } catch {
+            guard isAbsence(error) else { throw error }
+            return nil
+        }
+    }
+
+    private static func isAbsence(_ error: any Error) -> Bool {
+        let error = error as NSError
+        switch error.domain {
+        case NSCocoaErrorDomain where error.code == CocoaError.fileReadNoSuchFile.rawValue
+            || error.code == CocoaError.fileNoSuchFile.rawValue: return true
+        case NSPOSIXErrorDomain: return error.code == Int(ENOENT) || error.code == Int(ENOTDIR)
+        default: return (error.userInfo[NSUnderlyingErrorKey] as? NSError).map(isAbsence) ?? false
+        }
     }
 
     /// Only ever sets the flag, never clears it. The system writes it once
@@ -386,23 +416,42 @@ nonisolated struct ModelStore: Sendable {
     /// Order: the catalog's recommended model if installed exactly as pinned
     /// (same id, version and archive digest), then other exact catalog
     /// matches in catalog order, then everything else, newest install first.
-    func installedModels(in catalog: ModelCatalog, supported: Set<String> = ModelContract.supported) -> [InstalledModel] {
-        guard rootExists else { return [] }
+    ///
+    /// - Throws: when nothing usable was found but something could not be
+    ///   read. An empty list therefore means that there is no model, and the
+    ///   queue may drop its jobs on it. A model that was found is returned
+    ///   whatever else is unreadable, or one damaged folder would hide it for
+    ///   good.
+    func installedModels(in catalog: ModelCatalog,
+                         supported: Set<String> = ModelContract.supported) throws -> [InstalledModel] {
         let fileManager = FileManager.default
         var found: [InstalledModel] = []
-        let ids = (try? fileManager.contentsOfDirectory(atPath: root.path)) ?? []
-        for id in ids where Self.isSafePathComponent(id) && !catalog.revokedModelIDs.contains(id) {
+        var unread: (any Error)?
+        /// The names in `directory`: none if it isn't there or isn't a folder.
+        func names(in directory: URL) -> [String] {
+            do {
+                return try Self.unlessAbsent { try fileManager.contentsOfDirectory(atPath: directory.path) } ?? []
+            } catch {
+                unread = error
+                return []
+            }
+        }
+        for id in names(in: root) where Self.isSafePathComponent(id) && !catalog.revokedModelIDs.contains(id) {
             let idDirectory = root.appending(path: id, directoryHint: .isDirectory)
             guard !Self.isSymbolicLink(idDirectory) else { continue }
-            let versions = (try? fileManager.contentsOfDirectory(atPath: idDirectory.path)) ?? []
-            for version in versions where Self.isSafePathComponent(version) {
+            for version in names(in: idDirectory) where Self.isSafePathComponent(version) {
                 let directory = idDirectory.appending(path: version, directoryHint: .isDirectory)
                 guard !Self.isSymbolicLink(directory) else { continue }
-                if let model = validModel(at: directory, id: id, version: version, supported: supported) {
-                    found.append(model)
+                do {
+                    if let model = try validModel(at: directory, id: id, version: version, supported: supported) {
+                        found.append(model)
+                    }
+                } catch {
+                    unread = error
                 }
             }
         }
+        if found.isEmpty, let unread { throw unread }
         return found.sorted { lhs, rhs in
             let l = catalogRank(lhs, in: catalog, supported: supported)
             let r = catalogRank(rhs, in: catalog, supported: supported)
@@ -415,8 +464,8 @@ nonisolated struct ModelStore: Sendable {
     }
 
     /// The model separation should use, if any.
-    func activeModel(in catalog: ModelCatalog, supported: Set<String> = ModelContract.supported) -> InstalledModel? {
-        installedModels(in: catalog, supported: supported).first
+    func activeModel(in catalog: ModelCatalog, supported: Set<String> = ModelContract.supported) throws -> InstalledModel? {
+        try installedModels(in: catalog, supported: supported).first
     }
 
     /// Whether `model` is the catalog's entry installed exactly as pinned.
@@ -433,21 +482,26 @@ nonisolated struct ModelStore: Sendable {
         return catalog.offerable(supported: supported).firstIndex { $0.id == model.id && $0.version == model.version } ?? Int.max - 1
     }
 
-    private func validModel(at directory: URL, id: String, version: String, supported: Set<String>) -> InstalledModel? {
-        guard let receipt = Self.readReceipt(in: directory),
+    private func validModel(at directory: URL, id: String, version: String,
+                            supported: Set<String>) throws -> InstalledModel? {
+        guard let receipt = try Self.receipt(in: directory),
               receipt.id == id, receipt.version == version,
               supported.contains(receipt.contract) else { return nil }
         let model = InstalledModel(receipt: receipt, directory: directory)
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: model.compiledURL.path, isDirectory: &isDirectory),
-              isDirectory.boolValue else { return nil }
-        return model
+        return try Self.isDirectory(model.compiledURL) ? model : nil
     }
+
+    /// Whether `model`'s folder is certainly gone, rather than merely
+    /// unreadable at this moment.
+    func isGone(_ model: InstalledModel) -> Bool { (try? Self.isDirectory(model.directory)) == false }
 
     /// The receipt in `directory`, or `nil` if it is missing, unreadable or
     /// of a schema this build does not know.
-    static func readReceipt(in directory: URL) -> ModelReceipt? {
-        guard let data = try? Data(contentsOf: directory.appending(path: receiptName)),
+    static func readReceipt(in directory: URL) -> ModelReceipt? { try? receipt(in: directory) }
+
+    /// The same, but throwing when the file is there and could not be read.
+    private static func receipt(in directory: URL) throws -> ModelReceipt? {
+        guard let data = try unlessAbsent({ try Data(contentsOf: directory.appending(path: receiptName)) }),
               let receipt = try? makeDecoder().decode(ModelReceipt.self, from: data),
               receipt.schema == ModelReceipt.currentSchema else { return nil }
         return receipt

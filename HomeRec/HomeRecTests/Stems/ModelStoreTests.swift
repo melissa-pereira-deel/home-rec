@@ -22,8 +22,8 @@ struct ModelStoreTests {
         let store = temp.store
         let catalog = ModelCatalog(entries: [F.entry()])
 
-        #expect(store.installedModels(in: catalog, supported: F.supported) == [])
-        #expect(store.activeModel(in: catalog, supported: F.supported) == nil)
+        #expect(try store.installedModels(in: catalog, supported: F.supported) == [])
+        #expect(try store.activeModel(in: catalog, supported: F.supported) == nil)
         #expect(store.acknowledgment(for: "htdemucs-4s") == nil)
         #expect(store.mustAskForAcknowledgment(of: F.entry()))
         #expect(throws: ModelDownloadRefusal.termsNotAcknowledged) {
@@ -109,7 +109,7 @@ struct ModelStoreTests {
 
         #expect(throws: POSIXError.self) { try temp.install(F.receipt(for: F.entry())) }
         #expect(!temp.exists("htdemucs-4s/1.0.0"))
-        #expect(temp.store.installedModels(in: ModelCatalog(entries: [F.entry()]), supported: F.supported) == [])
+        #expect(try temp.store.installedModels(in: ModelCatalog(entries: [F.entry()]), supported: F.supported) == [])
         let leftovers = try temp.contents().filter { $0.hasPrefix(".staging-") }
         #expect(leftovers.count == 1)
 
@@ -188,7 +188,7 @@ struct ModelStoreTests {
         #expect(try temp.contents() == ["htdemucs-4s", ModelStore.acknowledgmentsName])
         #expect(try temp.snapshot(of: kept.directory) == keptBefore)
         #expect(try Data(contentsOf: temp.root.appending(path: ModelStore.acknowledgmentsName)) == acknowledgmentsBefore)
-        #expect(temp.store.activeModel(in: catalog, supported: F.supported) == kept)
+        #expect(try temp.store.activeModel(in: catalog, supported: F.supported) == kept)
     }
 
     @Test func launchMaintenanceDeletesARevokedInstalledModel() throws {
@@ -201,7 +201,7 @@ struct ModelStoreTests {
         try temp.store.performLaunchMaintenance(revoked: catalog.revokedModelIDs)
 
         #expect(!temp.exists("old"))
-        let active = temp.store.activeModel(in: catalog, supported: F.supported)
+        let active = try temp.store.activeModel(in: catalog, supported: F.supported)
         #expect(catalog.launchState(installed: active, supported: F.supported) == .unavailable)
     }
 
@@ -213,7 +213,7 @@ struct ModelStoreTests {
         let entry = F.entry()
         let catalog = ModelCatalog(entries: [entry])
         let model = try temp.install(F.receipt(for: entry))
-        #expect(temp.store.activeModel(in: catalog, supported: F.supported) == model)
+        #expect(try temp.store.activeModel(in: catalog, supported: F.supported) == model)
         #expect(temp.store.isExactCatalogMatch(model, in: catalog, supported: F.supported))
         #expect(catalog.launchState(installed: model, supported: F.supported) == .installed(version: "1.0.0"))
     }
@@ -223,7 +223,7 @@ struct ModelStoreTests {
         defer { temp.cleanup() }
         let catalog = ModelCatalog(entries: [F.entry(version: "1.0.0")])
         let old = try temp.install(F.receipt(for: F.entry(version: "0.9.0", sha256: F.sha("9"))))
-        #expect(temp.store.activeModel(in: catalog, supported: F.supported) == old)
+        #expect(try temp.store.activeModel(in: catalog, supported: F.supported) == old)
         #expect(!temp.store.isExactCatalogMatch(old, in: catalog, supported: F.supported))
     }
 
@@ -231,14 +231,14 @@ struct ModelStoreTests {
         let temp = TemporaryModelStore()
         defer { temp.cleanup() }
         try temp.install(F.receipt(for: F.entry(contract: "retired-v0")))
-        #expect(temp.store.installedModels(in: ModelCatalog(entries: []), supported: F.supported) == [])
+        #expect(try temp.store.installedModels(in: ModelCatalog(entries: []), supported: F.supported) == [])
     }
 
     @Test func aMissingCompiledModelIsNotUsable() throws {
         let temp = TemporaryModelStore()
         defer { temp.cleanup() }
         try temp.install(F.receipt(for: F.entry()), compiled: false)
-        #expect(temp.store.installedModels(in: ModelCatalog(entries: [F.entry()]), supported: F.supported) == [])
+        #expect(try temp.store.installedModels(in: ModelCatalog(entries: [F.entry()]), supported: F.supported) == [])
     }
 
     @Test func aRevokedIdIsNotUsableEvenBeforeTheSweep() throws {
@@ -246,7 +246,7 @@ struct ModelStoreTests {
         defer { temp.cleanup() }
         try temp.install(F.receipt(for: F.entry()))
         let catalog = ModelCatalog(entries: [], revokedModelIDs: ["htdemucs-4s"])
-        #expect(temp.store.installedModels(in: catalog, supported: F.supported) == [])
+        #expect(try temp.store.installedModels(in: catalog, supported: F.supported) == [])
     }
 
     @Test func aCorruptFutureOrMisplacedReceiptIsNotUsable() throws {
@@ -257,16 +257,51 @@ struct ModelStoreTests {
         let receiptURL = model.directory.appending(path: ModelStore.receiptName)
 
         try Data("{ not json".utf8).write(to: receiptURL)
-        #expect(temp.store.installedModels(in: catalog, supported: F.supported) == [])
+        #expect(try temp.store.installedModels(in: catalog, supported: F.supported) == [])
 
         try writeReceiptJSON(at: receiptURL, mutate: { $0["schema"] = 2 })
-        #expect(temp.store.installedModels(in: catalog, supported: F.supported) == [])
+        #expect(try temp.store.installedModels(in: catalog, supported: F.supported) == [])
 
         try writeReceiptJSON(at: receiptURL, mutate: { $0["version"] = "2.0.0" })
-        #expect(temp.store.installedModels(in: catalog, supported: F.supported) == [])
+        #expect(try temp.store.installedModels(in: catalog, supported: F.supported) == [])
 
         try FileManager.default.removeItem(at: receiptURL)
-        #expect(temp.store.installedModels(in: catalog, supported: F.supported) == [])
+        #expect(try temp.store.installedModels(in: catalog, supported: F.supported) == [])
+    }
+
+    enum Unreadable: String, CaseIterable, Sendable { case store, id, version, receipt }
+
+    /// "Could not read" must never look like "there is no model": the queue
+    /// drops its jobs on that.
+    @Test(arguments: Unreadable.allCases)
+    func aStoreThatCannotBeReadIsNotAnEmptyOne(_ what: Unreadable) throws {
+        let temp = TemporaryModelStore()
+        defer { temp.cleanup() }
+        let catalog = ModelCatalog(entries: [F.entry()])
+        let model = try temp.install(F.receipt(for: F.entry()))
+        let blocked = switch what {
+        case .store: temp.root
+        case .id: model.directory.deletingLastPathComponent()
+        case .version: model.directory
+        case .receipt: model.directory.appending(path: ModelStore.receiptName)
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: blocked.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: blocked.path) }
+
+        #expect(throws: (any Error).self) { try temp.store.installedModels(in: catalog, supported: F.supported) }
+        #expect(!temp.store.isGone(model))
+
+        // One that can be read is found beside it, where it can be looked for.
+        if what != .store {
+            let other = try temp.install(F.receipt(for: F.entry(id: "other")))
+            #expect(try temp.store.activeModel(in: catalog, supported: F.supported) == other)
+        }
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: blocked.path)
+        #expect(try temp.store.installedModels(in: catalog, supported: F.supported).contains(model))
+        try FileManager.default.removeItem(at: model.directory)
+        #expect(temp.store.isGone(model))
+        #expect(try !temp.store.installedModels(in: catalog, supported: F.supported).contains(model))
     }
 
     @Test func aReceiptWithUnknownFieldsAndSourceStillReads() throws {
@@ -278,7 +313,7 @@ struct ModelStoreTests {
             $0["addedInAFutureBuild"] = ["nested": true]
             $0["source"] = "importedFromSomewhereNew"
         }
-        let read = try #require(temp.store.activeModel(in: catalog, supported: F.supported))
+        let read = try #require(try temp.store.activeModel(in: catalog, supported: F.supported))
         #expect(read.receipt.source == .localArchive)
         #expect(!temp.store.isExactCatalogMatch(read, in: catalog, supported: F.supported))
     }
@@ -309,7 +344,7 @@ struct ModelStoreTests {
         try temp.install(F.receipt(for: a))
         try temp.install(F.receipt(for: c))
 
-        let order = temp.store.installedModels(in: catalog, supported: F.supported).map(\.id)
+        let order = try temp.store.installedModels(in: catalog, supported: F.supported).map(\.id)
         #expect(order == ["c", "a", "b", "newer-local", "older-local"])
     }
 
@@ -322,7 +357,7 @@ struct ModelStoreTests {
         let local = try temp.install(F.receipt(for: entry, source: ModelInstallSource.localArchive(temp.base).receiptSource))
 
         #expect(local.receipt.source == .localArchive)
-        #expect(temp.store.activeModel(in: catalog, supported: F.supported) == local)
+        #expect(try temp.store.activeModel(in: catalog, supported: F.supported) == local)
         #expect(!temp.store.isExactCatalogMatch(local, in: catalog, supported: F.supported))
     }
 
