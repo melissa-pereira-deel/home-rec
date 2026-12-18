@@ -28,6 +28,19 @@ nonisolated enum StemsPolicy {
     /// dropped, so a backlog can't grow without bound while the Mac is busy.
     static let maximumJobs = 50
 
+    /// Attempts a job gets before a retryable engine failure becomes final:
+    /// the first, plus two retries. An attempt counts from the moment it
+    /// starts, so one that crashes the app still counts and a take that
+    /// crashes the engine can't loop forever across launches. An attempt
+    /// that is interrupted (a pause, a quit, an update, a new take) is given
+    /// back: stepping aside is never the job's fault.
+    static let maximumAttempts = 3
+
+    /// How long a take's identity read (`stat`) may take before the queue
+    /// gives up on it. A volume that slow is treated as gone: a finished take
+    /// is dropped, and an attempt waits for a later chance.
+    static let identityTimeout: TimeInterval = 10
+
     /// Whether a take of this length is long enough to split. Shared by the
     /// enqueue check (clock duration) and the attempt-start check (the file's
     /// own length), so the boundary is the same in both.
@@ -134,34 +147,17 @@ nonisolated enum StemJobStatus: Equatable, Sendable {
 
 /// A take whose file closed cleanly, as the recorder hands it to the queue.
 ///
-/// Cheap by construction: the URL comes from the session owner, the format
-/// and source kind were captured at start, the duration from the injected
-/// clock, and the identity is one `stat`. Nothing here opens or reads the
-/// take, because it is built on the stop path.
+/// Values only, and no file-system call to make one: the URL comes from the
+/// session owner, the format and source kind were captured at start, and the
+/// duration from the injected clock. It is built on the stop path, on the
+/// main actor, where a `stat` on a hung network volume would hold up the
+/// transition and the quit deadline; the queue reads the file's identity
+/// later, off the main actor.
 nonisolated struct FinalizedTake: Sendable, Equatable {
     let url: URL
     let format: AudioFormat
     let sourceKind: AudioSourceKind
     let duration: TimeInterval
-    /// Nil when no regular file was at `url` when the take closed.
-    let identity: FileIdentity?
-
-    init(url: URL, format: AudioFormat, sourceKind: AudioSourceKind, duration: TimeInterval, identity: FileIdentity?) {
-        self.url = url
-        self.format = format
-        self.sourceKind = sourceKind
-        self.duration = duration
-        self.identity = identity
-    }
-
-    /// Captures the identity of the file just closed at `url` (a `stat`, not
-    /// a read).
-    init(closedFileAt url: URL, format: AudioFormat, sourceKind: AudioSourceKind, duration: TimeInterval) {
-        self.init(
-            url: url, format: format, sourceKind: sourceKind, duration: duration,
-            identity: FileIdentity(atPath: url.standardizedFileURL.path)
-        )
-    }
 }
 
 // MARK: - Persisted job
@@ -195,11 +191,16 @@ nonisolated struct StemJob: Codable, Equatable, Sendable, Identifiable {
     let takePath: String
     /// The take as it closed. A file at `takePath` with any other identity is
     /// a different file, and the job no longer applies to it.
-    let identity: FileIdentity
+    ///
+    /// Nil while the job is provisional: enqueued on the stop path, before
+    /// the identity read off the main actor has answered. A provisional job
+    /// never starts an attempt.
+    var identity: FileIdentity?
     /// `AudioFormat`'s raw value; `AudioFormat` itself is not `Codable`.
     let formatRawValue: String
     let enqueuedAt: Date
-    /// Attempts started so far, for diagnostics.
+    /// Attempts counted against `StemsPolicy.maximumAttempts`: started and
+    /// not given back by an interruption.
     var attempts: Int
     var phase: Phase
     var gain: StemJobGain?
@@ -276,12 +277,13 @@ nonisolated enum StemsEligibility {
         /// recorded through an input has nothing to separate.
         case microphone
         case tooShort
-        /// No regular file at the take's path when it closed.
-        case noFile
     }
 
-    /// Decides at the moment a take closes cleanly. Failed, recovered and
-    /// interrupted takes never get here: only a clean Stop calls the hook.
+    /// Decides at the moment a take closes cleanly, from values alone: no
+    /// file-system call, so a refusal costs the stop path nothing. Failed,
+    /// recovered and interrupted takes never get here: only a clean Stop
+    /// calls the hook. Whether the file is really there is settled after,
+    /// off the main actor.
     static func atEnqueue(_ take: FinalizedTake, isEnabled: Bool, isModelReady: Bool) -> EnqueueVerdict {
         guard isEnabled else { return .stemsOff }
         guard isModelReady else { return .modelNotReady }
@@ -292,7 +294,6 @@ nonisolated enum StemsEligibility {
         case .microphone: return .microphone
         }
         guard StemsPolicy.isLongEnough(take.duration) else { return .tooShort }
-        guard take.identity != nil else { return .noFile }
         return .eligible
     }
 
@@ -331,7 +332,10 @@ nonisolated enum StemsEligibility {
 
     /// The default unfinalized check: the format's own recovery detector.
     /// An unreadable file counts as unfinalized, so a doubt never opens it.
-    /// Main-actor because the detectors are.
+    ///
+    /// Main-actor only because the detectors' conformances are (the target's
+    /// default isolation), which is why the queue calls it only right after
+    /// an off-main identity read has answered in time.
     @MainActor
     static func isUnfinalized(_ url: URL, format: AudioFormat) -> Bool {
         guard let recovery = format.recovery else { return false }
