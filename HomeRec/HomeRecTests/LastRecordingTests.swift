@@ -101,7 +101,9 @@ struct LastRecordingTests {
         #expect(first.state == .idle)
 
         let relaunched = f.makeViewModel(MockRecordingControlling())
+        #expect(first.recordingDrag?.url == controller.fileURL)
         #expect(relaunched.lastRecordingURL == controller.fileURL)
+        #expect(relaunched.recordingDrag == nil)
     }
 
     @Test("A take that is still open is not remembered over the last closed one")

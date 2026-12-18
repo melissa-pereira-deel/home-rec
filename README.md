@@ -118,7 +118,7 @@ If you want to build it yourself:
 3. **Click "Start recording"** — use the main window or the menu bar popover. Recording starts immediately; the live timer and waveform confirm audio is flowing.
 4. **Play audio** from any app on your Mac — or talk, if you selected a microphone.
 5. **Click "Stop recording"** when done — from either the window or the menu bar.
-6. **Use your recording** — Once saving finishes, drag the file from the menu bar popover and drop it somewhere else. The file is also in your chosen save location (defaults to Desktop) as `recording_YYYY-MM-DD_HH-MM-SS.wav` (or `.flac` / `.m4a`), with a "Reveal in Finder" button to locate it.
+6. **Use your recording** — Once saving finishes, click the waveform in the Mac menu bar. Drag the highlighted filename beside **Reveal** into a Finder folder or another app. After restarting Home Rec, use **Reveal** to drag the remembered file from Finder. The file is also in your chosen save location (defaults to Desktop) as `recording_YYYY-MM-DD_HH-MM-SS.wav` (or `.flac` / `.m4a`), with a "Reveal in Finder" button to locate it.
 
 > **Tip:** Close the main window and keep recording from the menu bar. The app stays alive as long as the icon is visible. Quit via the popover or ⌘Q.
 

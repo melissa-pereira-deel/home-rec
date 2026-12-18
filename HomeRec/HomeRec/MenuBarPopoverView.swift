@@ -142,7 +142,7 @@ struct MenuBarPopoverView: View {
                 HStack {
                     RecordedFileView(
                         fileName: url.lastPathComponent,
-                        dragURL: viewModel.recordingDragURL
+                        drag: viewModel.recordingDrag
                     )
 
                     GlassPillButton(

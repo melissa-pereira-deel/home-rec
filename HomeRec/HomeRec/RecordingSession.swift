@@ -8,4 +8,5 @@ struct RecordingSession: Sendable {
     let id = UUID()
     /// The file reserved for this take, including while capture starts or stops.
     let fileURL: URL
+    var file: RecordingDrag?
 }

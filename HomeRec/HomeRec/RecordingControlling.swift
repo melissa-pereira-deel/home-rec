@@ -19,6 +19,8 @@ protocol RecordingControlling: AnyObject {
     var isRecording: Bool { get }
     /// Owned output, including start, stop and failure cleanup; nil after release.
     var recordingURL: URL? { get }
+    /// File identity sampled when the encoder created this take.
+    var recordingFile: RecordingDrag? { get }
     /// Start recording in the given output `format` (BL-015), returning the file URL.
     /// The format is captured here, at start, and fixed for the recording.
     func startRecording(format: AudioFormat) async throws -> URL
