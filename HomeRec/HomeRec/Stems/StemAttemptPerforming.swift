@@ -91,6 +91,16 @@ nonisolated enum StemAttemptError: Error, Sendable, Equatable {
     case writeFailed
     /// The disk guard tripped. Carries the space the job needs.
     case insufficientSpace(requiredBytes: Int64)
+    /// The engine's blocks did not match the request: a missing or extra
+    /// stem, the wrong rate or channel count, a gap, a short run, a sample
+    /// that is not finite. The engine's failure, found by the writer, and not
+    /// one a retry is expected to fix.
+    case malformedOutput
+    /// The stems could never be written in their format (WAV stems of an M4A
+    /// take past WAV's size limit). A skip, not a failure: no retry can fit.
+    /// The runner refuses such a take before the attempt starts; this is the
+    /// writer's own guard behind it.
+    case exceedsWAVSizeLimit
 }
 
 /// Performs one attempt: separates `work.request` with `work.engine` and
@@ -143,6 +153,10 @@ nonisolated enum StemAttemptEnding {
             case .insufficientSpace(let bytes):
                 let failure = StemsFailure.insufficientSpace(requiredBytes: bytes)
                 return (.failed(failure), failure.logToken)
+            case .malformedOutput:
+                return (.failed(.engine), StemsFailure.engine.logToken)
+            case .exceedsWAVSizeLimit:
+                return (.skipped(.ineligible), StemSkipReason.ineligible.rawValue)
             }
         default:
             return (.failed(.writeFailed), StemsFailure.writeFailed.logToken)
