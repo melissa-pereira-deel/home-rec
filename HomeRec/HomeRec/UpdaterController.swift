@@ -92,13 +92,13 @@ final class UpdaterController {
     ///
     /// A unit-test host must not: it has no user to update, and Sparkle's
     /// machinery — network, XPC helpers, modal alerts — is pure side effect in a
-    /// test run. Xcode sets `XCTestConfigurationFilePath` when it injects a test
-    /// bundle, which is exactly the situation `TEST_HOST` creates.
+    /// test run. The test-host rule itself lives in `LaunchContext`, so the
+    /// updater and the rest of the launch can never disagree about it.
     ///
     /// Pure and `nonisolated` so it is assertable without building an
     /// `SPUUpdater`, which reaches the network.
     nonisolated static func shouldRunUpdater(in environment: [String: String]) -> Bool {
-        environment["XCTestConfigurationFilePath"] == nil
+        LaunchContext.from(environment: environment) == .app
     }
 
     /// False when the updater never started, so the menu row can be disabled

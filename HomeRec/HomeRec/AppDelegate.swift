@@ -37,6 +37,15 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         )
     }
 
+    /// A test host must not take focus or show in the Dock (see
+    /// `LaunchContext`). Set here, before launch finishes, because finishing
+    /// launch is when AppKit activates a regular app.
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        if let policy = LaunchContext.current.activationPolicy {
+            NSApp.setActivationPolicy(policy)
+        }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         composeStems()
 
