@@ -49,15 +49,15 @@ struct StemJobQueueTests {
         let kind: AudioSourceKind
         let duration: TimeInterval
         let enabled: Bool
-        let modelReady: Bool
+        let modelInstalled: Bool
         var testDescription: String { name }
     }
 
     nonisolated static let refusals: [RefusalRow] = [
-        .init(name: "microphone", kind: .microphone, duration: 60, enabled: true, modelReady: true),
-        .init(name: "9.9 s", kind: .systemAll, duration: 9.9, enabled: true, modelReady: true),
-        .init(name: "Stems off", kind: .systemAll, duration: 60, enabled: false, modelReady: true),
-        .init(name: "model not ready", kind: .app, duration: 60, enabled: true, modelReady: false),
+        .init(name: "microphone", kind: .microphone, duration: 60, enabled: true, modelInstalled: true),
+        .init(name: "9.9 s", kind: .systemAll, duration: 9.9, enabled: true, modelInstalled: true),
+        .init(name: "Stems off", kind: .systemAll, duration: 60, enabled: false, modelInstalled: true),
+        .init(name: "no model installed", kind: .app, duration: 60, enabled: true, modelInstalled: false),
     ]
 
     /// The cheap checks run first, on values alone: a refused take costs no
@@ -66,7 +66,7 @@ struct StemJobQueueTests {
     func ineligibleTakeEnqueuesNothing(_ row: RefusalRow) async throws {
         let h = try StemJobQueueHarness()
         defer { h.cleanUp() }
-        h.modelReady = row.modelReady
+        h.modelInstalled = row.modelInstalled
         let queue = await h.makeLoadedQueue(isEnabled: row.enabled)
         let url = try h.makeTakeFile()
 
@@ -504,6 +504,25 @@ struct StemJobQueueTests {
         await second.waitUntilSettled()
         #expect(try h.readQueueFile().jobs[0].gain == nil, "the stale gain is forgotten on disk too")
         #expect(second.outputGain(forJob: jobID, model: modelA) == nil)
+    }
+
+    /// The model being warmed after an OS update: there, but not to be loaded
+    /// yet. Refusing the take would lose its stems for good.
+    @Test("A take that finishes while the installed model is not ready is queued, and waits")
+    func aTakeFinishedWhileTheModelIsNotReadyIsQueued() async throws {
+        let h = try StemJobQueueHarness()
+        defer { h.cleanUp() }
+        h.modelReady = false
+        let queue = await h.makeLoadedQueue()
+        let url = try await h.finalizeNewTake(into: queue)
+
+        #expect(queue.jobs.map(\.takePath) == [url.path])
+        #expect(queue.status(for: url) == .queued)
+        #expect(await queue.nextJobForAttempt() == nil)
+        #expect(queue.beginAttempt(jobID: try #require(queue.jobs.first?.id)) == nil)
+
+        h.modelReady = true
+        #expect(await queue.nextJobForAttempt()?.takePath == url.path)
     }
 
     @Test("While the model is not ready, jobs wait and none is dropped")

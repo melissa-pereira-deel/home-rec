@@ -71,6 +71,11 @@ protocol ModelInstalling: AnyObject {
     /// Stops a download or preparation. The state returns to `.notInstalled`
     /// at once, even if a compile in flight finishes later; its result is
     /// discarded.
+    ///
+    /// If a usable model was already there, it is kept, and the state returns
+    /// to `.installed` once the cancelled work has ended rather than at once:
+    /// a compile or load in flight can't be interrupted, and `.installed`
+    /// promises that the model can be used now.
     func cancel()
 }
 

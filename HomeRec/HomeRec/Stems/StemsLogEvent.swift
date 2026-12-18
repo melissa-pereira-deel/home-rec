@@ -62,7 +62,7 @@ nonisolated enum StemsLogEvent: String, CaseIterable, Sendable {
         switch self {
         case .modelDownload: ["start", "retry", "cancel", "done", "fail"]
         case .modelVerify: ["ok", "fail"]
-        case .modelInstall: ["extract", "probe", "warmup", "done", "fail"]
+        case .modelInstall: ["extract", "probe", "warmup", "cancel", "done", "fail"]
         case .modelLoad: ["recompile"]
         default: []
         }
@@ -106,6 +106,11 @@ nonisolated enum StemsLogEvent: String, CaseIterable, Sendable {
         // pinned URL), `redirect`, `oversize`, `hash` and `range`.
         case .modelDownload: ["offline", "withdrawn", "space", "insecure", "redirect", "oversize", "hash", "range",
                               "truncated", "timeout", "http", "tls", "network", "file"]
+        // `ModelInstallError.logReason`. `hash` and `size` are the archive on
+        // disk, `archive` what extraction refused, `layout` a package without
+        // its parts; `compile` to `nonfinite` are Core ML's answers in order.
+        case .modelInstall: ["hash", "size", "archive", "layout", "compile", "contract", "load", "predict", "nonfinite",
+                             "space", "file", "terms", "missing"]
         default: nil
         }
     }

@@ -314,6 +314,24 @@ struct ModelDownloaderTests {
         #expect(zip(log.reports, log.reports.dropFirst()).allSatisfy { $0.received < $1.received })
     }
 
+    /// The bytes written again are as many as the first time, and need the
+    /// same checks.
+    @Test func aRestartFromZeroStartsTheDiskChecksOverToo() async throws {
+        let h = resumeHarness { _, payload, _ in .ok(payload) }
+        defer { h.cleanup() }
+        let checks = CallCounter()
+        let interval: Int64 = 512 << 10
+
+        _ = try await h.download(with: h.downloader(h.environment(available: { _ in
+            checks.increment()
+            return 1 << 50
+        }, diskRecheckInterval: interval)))
+
+        // Before the transfer, twice in the 40 % that arrived first, and at
+        // every interval of the whole archive.
+        #expect(checks.value == 1 + 2 + h.payload.count / Int(interval))
+    }
+
     @Test func aShortReplyOverOneMegabyteResumes() async throws {
         let h = resumeHarness(second: { request, payload, _ in Self.partialContent(payload, for: request) },
                               firstEnd: nil)
