@@ -87,7 +87,7 @@ final class FakeSeparationEngine: SeparationEngine {
         var parked: Waiter?
         var cancelledWaiters: Set<UUID> = []
         var holdsCleanup = false
-        var cleanupWaiter: Waiter?
+        var cleanupWaiters: [Waiter] = []
     }
 
     private struct Park: Sendable {
@@ -147,8 +147,10 @@ final class FakeSeparationEngine: SeparationEngine {
     var ended: [Ended] { state.withLock { $0.ended } }
     /// True while a run is suspended at the gate set by `park(beforeBlock:)`.
     var isParked: Bool { state.withLock { $0.parked != nil } }
-    /// True while a run's cleanup is held by `holdCleanup()`.
-    var isCleaningUp: Bool { state.withLock { $0.cleanupWaiter != nil } }
+    /// True while at least one run's cleanup is held by `holdCleanup()`.
+    var isCleaningUp: Bool { state.withLock { !$0.cleanupWaiters.isEmpty } }
+    /// How many runs' cleanups are held by `holdCleanup()` right now.
+    var cleanupsHeld: Int { state.withLock { $0.cleanupWaiters.count } }
 
     // MARK: Gates
 
@@ -178,19 +180,20 @@ final class FakeSeparationEngine: SeparationEngine {
         waiter?.continuation.resume()
     }
 
-    /// Every run's cleanup suspends until `releaseCleanup()`, so a test can
+    /// Every run's cleanup (however many end meanwhile) suspends until
+    /// `releaseCleanup()`, so a test can
     /// prove a consumer does not see the end of a run before it completes.
     func holdCleanup() {
         state.withLock { $0.holdsCleanup = true }
     }
 
     func releaseCleanup() {
-        let waiter = state.withLock { state -> Waiter? in
+        let waiters = state.withLock { state -> [Waiter] in
             state.holdsCleanup = false
-            defer { state.cleanupWaiter = nil }
-            return state.cleanupWaiter
+            defer { state.cleanupWaiters = [] }
+            return state.cleanupWaiters
         }
-        waiter?.continuation.resume()
+        waiters.forEach { $0.continuation.resume() }
     }
 
     // MARK: Synthetic mix
@@ -285,7 +288,7 @@ final class FakeSeparationEngine: SeparationEngine {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             let resumeNow: Bool = state.withLock { state in
                 guard state.holdsCleanup else { return true }
-                state.cleanupWaiter = Waiter(id: id, continuation: continuation)
+                state.cleanupWaiters.append(Waiter(id: id, continuation: continuation))
                 return false
             }
             if resumeNow { continuation.resume() }
