@@ -39,12 +39,17 @@ nonisolated struct StubReply: Sendable {
     /// Stop after this many body bytes until `StubServer.release()`.
     var pauseAfter: Int?
     /// Holds the end of the reply (clean or `endError`) until this is true,
-    /// checked every millisecond for up to ten seconds.
+    /// checked every millisecond for up to `StubURLProtocol.holdLimit`.
     ///
     /// The URL loading system may drop bytes it has not yet handed to the
     /// delegate when a connection fails, so without this a test cannot know
     /// how much the client had when the connection dropped.
     var holdEndUntil: (@Sendable () -> Bool)?
+    /// The bytes the client has written so far. When set, each chunk waits
+    /// until every earlier one is written, so the client sees the chunks one
+    /// by one. Without it the loading system joins chunks whenever the client
+    /// is slower than the stub, down to a single one on a busy machine.
+    var clientWritten: (@Sendable () -> Int64)?
 
     static func ok(_ body: Data, headers: [String: String] = [:]) -> StubReply {
         var reply = StubReply()
@@ -141,6 +146,9 @@ nonisolated final class StubURLProtocol: URLProtocol, @unchecked Sendable {
     // instance is handed to a private serial queue for delivery; the only
     // state it adds, `stopped`, is behind a lock.
     private let stopped = OSAllocatedUnfairLock(initialState: false)
+    /// Ends a hold nobody will ever release. Far above any scheduling delay:
+    /// reaching it means the client is stuck, not slow.
+    static let holdLimit: DispatchTimeInterval = .seconds(60)
     private let queue = DispatchQueue(label: "StubURLProtocol.delivery")
 
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -194,7 +202,7 @@ nonisolated final class StubURLProtocol: URLProtocol, @unchecked Sendable {
             return
         }
         guard offset < limit else {
-            let deadline = endDeadline ?? .now() + .seconds(10)
+            let deadline = endDeadline ?? .now() + Self.holdLimit
             if let hold = reply.holdEndUntil, !hold(), DispatchTime.now() < deadline {
                 queue.asyncAfter(deadline: .now() + .milliseconds(1)) {
                     self.sendBody(reply, from: offset, hasPaused: hasPaused, server: server, endDeadline: deadline)
@@ -205,6 +213,17 @@ nonisolated final class StubURLProtocol: URLProtocol, @unchecked Sendable {
                 client?.urlProtocol(self, didFailWithError: URLError(error))
             } else {
                 client?.urlProtocolDidFinishLoading(self)
+            }
+            return
+        }
+        if let written = reply.clientWritten, written() < Int64(offset) {
+            let deadline = endDeadline ?? .now() + Self.holdLimit
+            guard DispatchTime.now() < deadline else {
+                client?.urlProtocol(self, didFailWithError: URLError(.timedOut))
+                return
+            }
+            queue.asyncAfter(deadline: .now() + .milliseconds(1)) {
+                self.sendBody(reply, from: offset, hasPaused: hasPaused, server: server, endDeadline: deadline)
             }
             return
         }
