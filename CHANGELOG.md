@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Drag a recording straight out of the menu-bar popover** — Once a take has finished saving, drag its name from the last-recording row into Finder, your DAW, or a chat, instead of revealing it in Finder first. Reveal works as before. Only the recording you made since opening Home Rec can be dragged; a recording remembered from before a relaunch is shown but not draggable yet.
+- **Drag a recording straight out of the menu-bar popover** — Once a take has finished saving, drag its name from the last-recording row into Finder, your DAW, or a chat, instead of revealing it in Finder first. Reveal works as before.
 
 ### Changed
 

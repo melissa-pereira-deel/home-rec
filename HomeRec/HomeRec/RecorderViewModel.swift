@@ -67,18 +67,12 @@ class RecorderViewModel: ObservableObject {
     /// Whether a recording is actively capturing. Derived from `state`.
     var isRecording: Bool { state == .recording }
 
+    /// The take the popover row may offer as a drag, gated on state only.
+    /// This is read on every redraw, so it never touches the disk: a sleeping
+    /// external drive or a network folder would stall the popover. Whether the
+    /// file is still there is checked when a drag starts.
     var recordingDragURL: URL? {
-        guard state.allowsCaptureSourceChange,
-              var url = completedRecordingURL else {
-            return nil
-        }
-        url.removeAllCachedResourceValues()
-        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isReadableKey]),
-              values.isRegularFile == true,
-              values.isReadable == true else {
-            return nil
-        }
-        return url
+        state.allowsCaptureSourceChange ? completedRecordingURL : nil
     }
 
     /// A live read of session ownership for recovery, independent of UI state.
@@ -457,7 +451,6 @@ class RecorderViewModel: ObservableObject {
 
         guard !isQuitting else { return }
         transition(to: .starting)
-        completedRecordingURL = nil
 
         // Drain a failed take's teardown before asking for the file back.
         //
@@ -538,6 +531,9 @@ class RecorderViewModel: ObservableObject {
             // Start recording in the selected format (captured here, at start).
             let fileURL = try await controller.startRecording(format: selectedFormat)
             lastRecordingURL = fileURL
+            // Cleared only once a new take really exists. A start that fails
+            // before this leaves the previous take shown, and still draggable.
+            completedRecordingURL = nil
             recordingStartTime = clock.now
             duration = 0
             longRecordingWarned = false

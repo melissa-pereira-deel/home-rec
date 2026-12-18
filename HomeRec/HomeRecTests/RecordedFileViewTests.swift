@@ -17,4 +17,15 @@ struct RecordedFileViewTests {
         #expect(URL(string: representation) == url)
         #expect(pasteboard.propertyList(forType: NSPasteboard.PasteboardType("NSFilenamesPboardType")) as? [String] == [url.path])
     }
+
+    @Test("A drag starts only while the saved file is still there")
+    func dragNeedsTheFile() throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("RecordedFileViewTests-\(UUID().uuidString).wav")
+        try Data().write(to: url)
+        #expect(RecordedFileView.canStartDrag(of: url))
+
+        try FileManager.default.removeItem(at: url)
+        #expect(!RecordedFileView.canStartDrag(of: url))
+    }
 }

@@ -28,6 +28,13 @@ struct RecordedFileView: View {
         .accessibilityLabel("Last recording: \(fileName)")
     }
 
+    /// Checked when a drag starts, not when the row draws, so a slow volume
+    /// can't stall the popover. A take moved or deleted since it was saved
+    /// starts no drag.
+    static func canStartDrag(of url: URL) -> Bool {
+        FileManager.default.isReadableFile(atPath: url.path)
+    }
+
     static func pasteboardItem(for url: URL) -> NSPasteboardItem {
         let item = NSPasteboardItem()
         item.setString(url.absoluteString, forType: .fileURL)
@@ -74,7 +81,7 @@ private final class RecordedFileDragView: NSView, NSDraggingSource {
         guard let mouseDownPoint,
               hypot(point.x - mouseDownPoint.x, point.y - mouseDownPoint.y) >= 3,
               let url,
-              FileManager.default.isReadableFile(atPath: url.path) else {
+              RecordedFileView.canStartDrag(of: url) else {
             return
         }
         self.mouseDownPoint = nil
