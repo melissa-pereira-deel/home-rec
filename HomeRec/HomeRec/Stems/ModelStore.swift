@@ -90,6 +90,14 @@ nonisolated struct InstalledModel: Equatable, Sendable {
     /// `<root>/<id>/<version>`.
     let directory: URL
 
+    /// Only the store makes these, from a directory it listed or committed:
+    /// its delete operations trust `directory`, so it must never be a path
+    /// a caller assembled.
+    fileprivate init(receipt: ModelReceipt, directory: URL) {
+        self.receipt = receipt
+        self.directory = directory
+    }
+
     var id: String { receipt.id }
     var version: String { receipt.version }
     var contract: String { receipt.contract }
@@ -151,6 +159,36 @@ nonisolated enum ModelStoreError: Error, Equatable, Sendable {
     case notAStagingDirectory
     /// `commit` was given a staging directory without a compiled model.
     case missingCompiledModel
+    /// A model directory that is not exactly `<root>/<id>/<version>` inside
+    /// this store, or that reaches outside it through a symbolic link.
+    case notInStore
+}
+
+/// The file operations a commit is built from.
+///
+/// Replaceable so a test can make the volume refuse the atomic rename flags,
+/// or stop a commit dead after any step, as a crash or a power cut would.
+nonisolated struct ModelStoreFileOperations: Sendable {
+    /// `renamex_np(2)` with the given flags.
+    var renamex: @Sendable (URL, URL, UInt32) throws -> Void
+    /// A plain move, for volumes that refuse those flags.
+    var move: @Sendable (URL, URL) throws -> Void
+    /// Called after each step of a commit. A throw here returns from the
+    /// commit at once, with no cleanup, standing in for a crash at that point.
+    var checkpoint: @Sendable (ModelStore.CommitStep) throws -> Void
+
+    static let system = ModelStoreFileOperations(
+        renamex: { from, to, flags in
+            let result = from.withUnsafeFileSystemRepresentation { source in
+                to.withUnsafeFileSystemRepresentation { destination in
+                    renamex_np(source, destination, flags)
+                }
+            }
+            if result != 0 { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        },
+        move: { try FileManager.default.moveItem(at: $0, to: $1) },
+        checkpoint: { _ in }
+    )
 }
 
 // MARK: - Store
@@ -167,19 +205,30 @@ nonisolated struct ModelStore: Sendable {
     /// The models directory. Nothing is created here until an install begins.
     let root: URL
 
-    private let moveItem: @Sendable (URL, URL) throws -> Void
+    private let fileOperations: ModelStoreFileOperations
     private let now: @Sendable () -> Date
+
+    /// The points a commit passes, in order, for `ModelStoreFileOperations.checkpoint`.
+    nonisolated enum CommitStep: Equatable, Sendable {
+        /// The receipt is in staging; nothing has moved.
+        case receiptWritten
+        /// The new version was swapped into place; the old one sits in staging.
+        case swapped
+        /// Fallback only: the old version was renamed aside to trash.
+        case oldVersionMovedAside
+        /// The new version is in place; trash or staging is not yet deleted.
+        case committed
+    }
 
     /// - Parameters:
     ///   - root: the models directory; tests pass a temporary one.
-    ///   - moveItem: the rename used to commit, replaceable so a test can
-    ///     fail a commit at its last step.
+    ///   - fileOperations: the renames a commit uses, replaceable by tests.
     ///   - now: the clock stamped on acknowledgments.
     init(root: URL,
-         moveItem: @escaping @Sendable (URL, URL) throws -> Void = { try FileManager.default.moveItem(at: $0, to: $1) },
+         fileOperations: ModelStoreFileOperations = .system,
          now: @escaping @Sendable () -> Date = { Date() }) {
         self.root = root
-        self.moveItem = moveItem
+        self.fileOperations = fileOperations
         self.now = now
     }
 
@@ -233,9 +282,17 @@ nonisolated struct ModelStore: Sendable {
     /// Deletes leftovers of interrupted work (staging, trash, partial
     /// downloads) and every model whose id is revoked. Valid version
     /// directories and the acknowledgments are never touched.
+    ///
+    /// A trash directory is first put back if its version is missing: on a
+    /// volume without atomic swap, a commit that dies between renaming the
+    /// old version aside and renaming the new one in leaves the only copy of
+    /// the model in trash, and deleting it would lose a working model.
     func sweep(revoked: Set<String>) throws {
         guard rootExists else { return }
         let fileManager = FileManager.default
+        for name in try fileManager.contentsOfDirectory(atPath: root.path) where name.hasPrefix(Self.trashPrefix) {
+            restoreIfOrphaned(trash: root.appending(path: name, directoryHint: .isDirectory))
+        }
         for name in try fileManager.contentsOfDirectory(atPath: root.path) {
             let isLeftover = name.hasPrefix(Self.stagingPrefix) || name.hasPrefix(Self.trashPrefix)
                 || name.hasSuffix(Self.partialSuffix)
@@ -243,6 +300,29 @@ nonisolated struct ModelStore: Sendable {
                 try fileManager.removeItem(at: root.appending(path: name))
             }
         }
+    }
+
+    /// Moves `trash` back to `<id>/<version>` (named by its own receipt) when
+    /// nothing is there.
+    private func restoreIfOrphaned(trash: URL) {
+        guard let receipt = Self.readReceipt(in: trash),
+              Self.isSafePathComponent(receipt.id), Self.isSafePathComponent(receipt.version) else { return }
+        let fileManager = FileManager.default
+        let idDirectory = root.appending(path: receipt.id, directoryHint: .isDirectory)
+        guard !Self.isSymbolicLink(idDirectory) else { return }
+        let target = idDirectory.appending(path: receipt.version, directoryHint: .isDirectory)
+        guard !Self.itemExists(target) else { return }
+        try? fileManager.createDirectory(at: idDirectory, withIntermediateDirectories: true)
+        try? fileManager.moveItem(at: trash, to: target)
+    }
+
+    /// Whether anything, a dangling link included, is at `url`.
+    private static func itemExists(_ url: URL) -> Bool {
+        (try? FileManager.default.attributesOfItem(atPath: url.path)) != nil
+    }
+
+    private static func isSymbolicLink(_ url: URL) -> Bool {
+        (try? FileManager.default.attributesOfItem(atPath: url.path)[.type] as? FileAttributeType) == .typeSymbolicLink
     }
 
     private var rootExists: Bool {
@@ -277,9 +357,11 @@ nonisolated struct ModelStore: Sendable {
         let ids = (try? fileManager.contentsOfDirectory(atPath: root.path)) ?? []
         for id in ids where Self.isSafePathComponent(id) && !catalog.revokedModelIDs.contains(id) {
             let idDirectory = root.appending(path: id, directoryHint: .isDirectory)
+            guard !Self.isSymbolicLink(idDirectory) else { continue }
             let versions = (try? fileManager.contentsOfDirectory(atPath: idDirectory.path)) ?? []
             for version in versions where Self.isSafePathComponent(version) {
                 let directory = idDirectory.appending(path: version, directoryHint: .isDirectory)
+                guard !Self.isSymbolicLink(directory) else { continue }
                 if let model = validModel(at: directory, id: id, version: version, supported: supported) {
                     found.append(model)
                 }
@@ -348,11 +430,18 @@ nonisolated struct ModelStore: Sendable {
 
     /// Moves a complete staging directory into `<id>/<version>`.
     ///
-    /// The receipt is written into staging last, and the directory then
-    /// appears under its final name in one rename, so a version directory
-    /// either does not exist or is complete: an interrupted commit leaves
-    /// only staging, which the next sweep deletes. An existing version is
-    /// first renamed aside to trash, and put back if the final rename fails.
+    /// The receipt is written into staging last, so a version directory
+    /// either does not exist or is complete. The move itself is one atomic
+    /// step at every instant a crash could land:
+    /// - no version yet: `renamex_np(RENAME_EXCL)`;
+    /// - replacing one (a re-download, or a recompile after an OS upgrade):
+    ///   `renamex_np(RENAME_SWAP)`, after which staging holds the old version
+    ///   and is deleted. There is never a moment with neither in place.
+    ///
+    /// A volume that refuses those flags gets two plain renames through
+    /// trash. A crash between them leaves the old version in trash, and the
+    /// sweep puts it back, so a model is never lost, only possibly not yet
+    /// replaced.
     @discardableResult
     func commit(staging: URL, receipt: ModelReceipt) throws -> InstalledModel {
         guard Self.isSafePathComponent(receipt.id) else { throw ModelStoreError.unsafeName(receipt.id) }
@@ -365,27 +454,70 @@ nonisolated struct ModelStore: Sendable {
         guard fileManager.fileExists(atPath: staging.appending(path: Self.compiledName).path, isDirectory: &isDirectory),
               isDirectory.boolValue else { throw ModelStoreError.missingCompiledModel }
 
-        let encoder = Self.makeEncoder()
-        try encoder.encode(receipt).write(to: staging.appending(path: Self.receiptName), options: .atomic)
+        try Self.makeEncoder().encode(receipt).write(to: staging.appending(path: Self.receiptName), options: .atomic)
+        try fileOperations.checkpoint(.receiptWritten)
 
         let idDirectory = root.appending(path: receipt.id, directoryHint: .isDirectory)
+        guard !Self.isSymbolicLink(idDirectory) else { throw ModelStoreError.notInStore }
         try fileManager.createDirectory(at: idDirectory, withIntermediateDirectories: true)
         let target = idDirectory.appending(path: receipt.version, directoryHint: .isDirectory)
+        let committed = InstalledModel(receipt: receipt, directory: target)
 
-        var trash: URL?
-        if fileManager.fileExists(atPath: target.path) {
-            let aside = root.appending(path: Self.trashPrefix + UUID().uuidString, directoryHint: .isDirectory)
-            try moveItem(target, aside)
-            trash = aside
+        if !Self.itemExists(target) {
+            do {
+                try fileOperations.renamex(staging, target, UInt32(RENAME_EXCL))
+            } catch let error as POSIXError where Self.isUnsupportedFlag(error) {
+                try fileOperations.move(staging, target)
+            }
+            try fileOperations.checkpoint(.committed)
+            return committed
         }
+
         do {
-            try moveItem(staging, target)
+            try fileOperations.renamex(staging, target, UInt32(RENAME_SWAP))
+            try fileOperations.checkpoint(.swapped)
+            try fileOperations.checkpoint(.committed)
+            try? fileManager.removeItem(at: staging)   // now the old version
+            return committed
+        } catch let error as POSIXError where Self.isUnsupportedFlag(error) {
+            // Fall through to the two-rename path below.
+        }
+
+        let trash = root.appending(path: Self.trashPrefix + UUID().uuidString, directoryHint: .isDirectory)
+        try fileOperations.move(target, trash)
+        try fileOperations.checkpoint(.oldVersionMovedAside)
+        do {
+            try fileOperations.move(staging, target)
         } catch {
-            if let trash { try? moveItem(trash, target) }
+            try? fileOperations.move(trash, target)
             throw error
         }
-        if let trash { try? fileManager.removeItem(at: trash) }
-        return InstalledModel(receipt: receipt, directory: target)
+        try fileOperations.checkpoint(.committed)
+        try? fileManager.removeItem(at: trash)
+        return committed
+    }
+
+    /// The volume does not implement the requested `renamex_np` flag.
+    private static func isUnsupportedFlag(_ error: POSIXError) -> Bool {
+        error.code == .ENOTSUP || error.code == .EINVAL
+    }
+
+    /// `model.directory`, once checked to be exactly `<root>/<id>/<version>`
+    /// for its own receipt, with no symbolic link on the way: the only kind
+    /// of directory the store will delete.
+    private func checkedDirectory(of model: InstalledModel) throws -> URL {
+        guard Self.isSafePathComponent(model.id), Self.isSafePathComponent(model.version) else {
+            throw ModelStoreError.notInStore
+        }
+        let idDirectory = root.appending(path: model.id, directoryHint: .isDirectory)
+        let expected = idDirectory.appending(path: model.version, directoryHint: .isDirectory)
+        guard model.directory.standardizedFileURL.path == expected.standardizedFileURL.path,
+              !Self.isSymbolicLink(root), !Self.isSymbolicLink(idDirectory), !Self.isSymbolicLink(expected),
+              expected.resolvingSymlinksInPath().path == root.resolvingSymlinksInPath()
+                .appending(path: model.id).appending(path: model.version).path else {
+            throw ModelStoreError.notInStore
+        }
+        return expected
     }
 
     /// Garbage collection after a successful install: deletes every other
@@ -393,7 +525,7 @@ nonisolated struct ModelStore: Sendable {
     ///
     /// The caller must not run this while a separation job holds a model.
     func removeOtherVersions(keeping model: InstalledModel) throws {
-        let idDirectory = model.directory.deletingLastPathComponent()
+        let idDirectory = try checkedDirectory(of: model).deletingLastPathComponent()
         let fileManager = FileManager.default
         for version in try fileManager.contentsOfDirectory(atPath: idDirectory.path) where version != model.version {
             try fileManager.removeItem(at: idDirectory.appending(path: version))
@@ -403,8 +535,9 @@ nonisolated struct ModelStore: Sendable {
     /// Deletes one installed version, for a model that can no longer load.
     func delete(_ model: InstalledModel) throws {
         let fileManager = FileManager.default
-        try fileManager.removeItem(at: model.directory)
-        let idDirectory = model.directory.deletingLastPathComponent()
+        let directory = try checkedDirectory(of: model)
+        try fileManager.removeItem(at: directory)
+        let idDirectory = directory.deletingLastPathComponent()
         if (try? fileManager.contentsOfDirectory(atPath: idDirectory.path).isEmpty) == true {
             try? fileManager.removeItem(at: idDirectory)
         }
