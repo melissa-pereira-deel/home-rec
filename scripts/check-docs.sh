@@ -530,23 +530,29 @@ pin_gate HomeRec/HomeRec/HomeRecApp.swift isSafeToQuit isSafeToQuit
 pin_gate HomeRec/HomeRec/MenuBarController.swift isSafeToInstall isSafeToInstall
 
 # 10. The Release-binary check (scripts/check-release-binary.sh) proves the
-# Debug-only developer switch is compiled out by searching the built app for
-# its defaults key. Renaming the key in Swift alone would leave it searching
-# for a string no build contains, and passing forever.
+# Debug-only developer arguments are compiled out by searching the built app for
+# their defaults keys. Renaming a key in Swift alone, or adding one, would leave
+# it searching for a string no build contains, and passing forever.
 release_check=scripts/check-release-binary.sh
-dev_key_decls=$(grep -E 'static[[:space:]]+(let|var)[[:space:]]+devEnabledDefaultsKey([^A-Za-z0-9_]|$)' "$stems_feature" 2>/dev/null \
+dev_key_decls=$(grep -E 'static[[:space:]]+(let|var)[[:space:]]+dev[A-Za-z0-9_]*DefaultsKey([^A-Za-z0-9_]|$)' "$stems_feature" 2>/dev/null \
   | grep -vE '^[[:space:]]*//')
-dev_key_re='^[[:space:]]*static let devEnabledDefaultsKey[[:space:]]*=[[:space:]]*"([^"\\]+)"[[:space:]]*$'
-if [ "$(printf '%s' "$dev_key_decls" | grep -c .)" -eq 1 ] && [[ "$dev_key_decls" =~ $dev_key_re ]]; then
+dev_key_re='^[[:space:]]*static let dev[A-Za-z0-9_]*DefaultsKey[[:space:]]*=[[:space:]]*"([^"\\]+)"[[:space:]]*$'
+if ! grep -qE 'static let devEnabledDefaultsKey[^A-Za-z0-9_]' <<< "$dev_key_decls"; then
+  bad "Could not read one \`static let devEnabledDefaultsKey = \"…\"\` line from $stems_feature, so $release_check cannot be checked against it"
+fi
+while IFS= read -r decl; do
+  [ -n "$decl" ] || continue
+  if ! [[ "$decl" =~ $dev_key_re ]]; then
+    bad "A developer key in $stems_feature is not one \`static let dev…DefaultsKey = \"…\"\` line, so $release_check cannot be checked against it: ${decl#"${decl%%[![:space:]]*}"}"
+    continue
+  fi
   dev_key=${BASH_REMATCH[1]}
   if grep -qxE "[[:space:]]*$dev_key[[:space:]]*" "$release_check" 2>/dev/null; then
     ok "$release_check searches for the developer key \"$dev_key\""
   else
     bad "$release_check does not list the developer key \"$dev_key\" from $stems_feature"
   fi
-else
-  bad "Could not read one \`static let devEnabledDefaultsKey = \"…\"\` line from $stems_feature, so $release_check cannot be checked against it"
-fi
+done <<< "$dev_key_decls"
 echo
 
 # --- release evidence (BL-179) -----------------------------------------------

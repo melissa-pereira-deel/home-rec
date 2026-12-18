@@ -275,6 +275,17 @@ replace scripts/check-release-binary.sh "  HomeRecStemsDevEnabled" "  HomeRecSte
 run_check "$checkdocs"
 expect "renaming it in both places passes" 0 "searches for the developer key \"HomeRecStemsDeveloperMode\""
 
+fresh_copy dev-key-added
+replace HomeRec/HomeRec/Stems/StemsFeature.swift '    static let devArchivePathDefaultsKey = ' '    static let devSomethingNewDefaultsKey = "HomeRecStemsDevSomethingNew"
+    static let devArchivePathDefaultsKey = '
+run_check "$checkdocs"
+expect "a new developer key the binary check doesn't search for fails" 1 "does not list the developer key \"HomeRecStemsDevSomethingNew\""
+
+fresh_copy dev-key-computed
+replace HomeRec/HomeRec/Stems/StemsFeature.swift '"HomeRecStemsDevArchivePath"' '"HomeRecStems" + "DevArchivePath"'
+run_check "$checkdocs"
+expect "a developer key that can't be read fails" 1 "A developer key in"
+
 fresh_copy gate-body
 perl -0pi -e 's/state\.allowsUpdateInstall && !isFinishingFailedTake/state.allowsUpdateInstall \&\& !isFinishingFailedTake \&\& !stemRunnerBusy/' "$case_dir/HomeRec/HomeRec/RecorderViewModel.swift"
 run_check "$checkdocs"

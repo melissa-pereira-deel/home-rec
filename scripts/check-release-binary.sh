@@ -5,12 +5,12 @@
 #   scripts/check-release-binary.sh path/to/HomeRec.app
 #
 # Stem separation is dark until `StemsFeature.isShipping` flips, and Debug
-# builds can turn it on early through a defaults key. That key is compiled only
-# under `#if DEBUG`, so a shipped build cannot be switched on from the command
-# line. A compiler flag nobody looks at is a weak promise: one stray `#if` edit
-# and the Release binary reads the key again, with every test still green,
-# because the whole suite runs Debug. So this looks for the key's string in
-# what was actually built.
+# builds can turn it on early through a defaults key, and install a local model
+# through two more. Those keys are compiled only under `#if DEBUG`, so a shipped
+# build cannot be switched on from the command line. A compiler flag nobody
+# looks at is a weak promise: one stray `#if` edit and the Release binary reads
+# a key again, with every test still green, because the whole suite runs Debug.
+# So this looks for the keys' strings in what was actually built.
 #
 # The whole bundle is searched, not just the main executable, because Xcode
 # splits a Debug app's code into `<name>.debug.dylib` beside a stub executable;
@@ -23,8 +23,12 @@
 set -uo pipefail
 
 # The defaults keys that must exist only in Debug builds. One per line.
+# scripts/check-docs.sh requires every `dev…DefaultsKey` in StemsFeature.swift
+# to be listed here.
 debug_only_keys=(
   HomeRecStemsDevEnabled
+  HomeRecStemsDevArchivePath
+  HomeRecStemsDevArchiveSHA256
 )
 
 app=${1:-}
