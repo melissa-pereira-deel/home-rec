@@ -272,9 +272,16 @@ struct WriteFailureTests {
     // macOS a write to an unlinked descriptor still succeeds, so it proved
     // nothing and was removed rather than left looking like coverage.
     //
-    // Provoking a real ENOSPC needs a full volume, which belongs in
-    // `docs/manual-acceptance.md` (record to a small disk image, fill it
-    // mid-take) — not in a unit suite. The propagation *above* this line is what
-    // is tested: once any encoder throws, the failure reaches the user exactly
-    // once and the waveform stops.
+    // Provoking a real ENOSPC needs a full volume, which a unit suite cannot
+    // make. That check is the "A full or vanished volume — one per format"
+    // block in `docs/manual-acceptance.md`: each format recorded to a small disk
+    // image filled mid-take, plus one unmount mid-take. The propagation *above*
+    // this line is what is tested here: once any encoder throws, the failure
+    // reaches the user exactly once and the waveform stops.
+    //
+    // BL-173 swapped only the data write. The three header writes kept
+    // `write(_:)`, so a failed header write still killed the app. BL-191 made
+    // them throw; `WAVHeaderWriteFailureTests` proves it with a handle that
+    // refuses writes (EBADF raises the same exception through the same call),
+    // and `scripts/check-docs.sh` fails if a nonthrowing `write(_:)` returns.
 }
