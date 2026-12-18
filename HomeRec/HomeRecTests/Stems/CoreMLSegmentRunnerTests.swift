@@ -28,19 +28,19 @@ struct CoreMLSegmentRunnerTests {
 
     /// Fills the inputs with seeded noise and returns what was written.
     @discardableResult
-    private func fill(_ runner: CoreMLSegmentRunner, seed: UInt64, mixOffset: Float = 0.01) -> (mix: [Float], spec: [Float]) {
+    private func fill(_ runner: CoreMLSegmentRunner, seed: UInt64, mixOffset: Float = 0.01) throws -> (mix: [Float], spec: [Float]) {
         let mix = StemFixtures.noise(count: StemFixtures.mixCount, seed: seed, scale: 0.4, offset: mixOffset)
         let spec = StemFixtures.noise(count: StemFixtures.specCount, seed: seed &+ 1, scale: 3)
-        runner.withInputs { mixBuffer, specBuffer in
+        try runner.withInputs { mixBuffer, specBuffer in
             _ = mixBuffer.update(fromContentsOf: mix)
             _ = specBuffer.update(fromContentsOf: spec)
         }
         return (mix, spec)
     }
 
-    private func snr(_ runner: CoreMLSegmentRunner, _ name: String, mix: [Float], spec: [Float]) -> (spec: Double, wave: Double) {
+    private func snr(_ runner: CoreMLSegmentRunner, _ name: String, mix: [Float], spec: [Float]) throws -> (spec: Double, wave: Double) {
         let expected = StemFixtures.reference(name, mix: mix, spec: spec)
-        return runner.withOutputs { specOut, waveOut in
+        return try runner.withOutputs { specOut, waveOut in
             (StemFixtures.snrDB(reference: expected.specOut, test: specOut),
              StemFixtures.snrDB(reference: expected.waveOut, test: waveOut))
         }
@@ -73,7 +73,8 @@ struct CoreMLSegmentRunnerTests {
     @Test func aCorruptPackageFailsToCompileAndLeavesNothingBehind() async throws {
         let work = try StemFixtures.makeTemporaryDirectory("corrupt")
         defer { try? FileManager.default.removeItem(at: work) }
-        let package = try StemFixtures.extract(try StemFixtures.url(of: "standin-corrupt.aar"), into: work)
+        let package = try StemFixtures.extract(try StemFixtures.url(of: "standin-corrupt.aar"),
+                                               into: work.appendingPathComponent("staging"))
         let destination = work.appendingPathComponent("compiled/model.mlmodelc")
 
         await #expect(throws: SeparationError.modelUnavailable) {
@@ -85,13 +86,36 @@ struct CoreMLSegmentRunnerTests {
     @Test func compilingPutsTheModelWhereTheCallerSaysAndReplacesAnOldOne() async throws {
         let work = try StemFixtures.makeTemporaryDirectory("compile")
         defer { try? FileManager.default.removeItem(at: work) }
-        let package = try StemFixtures.extract(try StemFixtures.url(of: "standin-gains.aar"), into: work)
+        let package = try StemFixtures.extract(try StemFixtures.url(of: "standin-gains.aar"),
+                                               into: work.appendingPathComponent("staging"))
         let destination = work.appendingPathComponent("Models/1.0.0/model.mlmodelc")
 
         #expect(try await CoreMLSegmentRunner.compileModel(packageAt: package, to: destination) == destination)
         #expect(try await CoreMLSegmentRunner.compileModel(packageAt: package, to: destination) == destination)
         let runner = try await CoreMLSegmentRunner(compiledModelAt: destination, computeUnits: .cpuOnly)
         #expect(runner.contract.sources.count == 4)
+    }
+
+    @Test func aModelLoadedElsewhereIsCheckedAndAdopted() async throws {
+        let configuration = CoreMLSegmentRunner.configuration(.cpuOnly)
+        let good = try await MLModel.load(contentsOf: StemFixtures.compiledStandIn("gains"), configuration: configuration)
+        let runner = try CoreMLSegmentRunner(model: good)
+        #expect(runner.contract.sources == [.drums, .bass, .other, .vocals])
+        let (mix, spec) = try fill(runner, seed: 11)
+        try await runner.predict(segment: 0)
+        let measured = try snr(runner, "gains", mix: mix, spec: spec)
+        #expect(measured.spec >= 100 && measured.wave >= 100)
+
+        let bad = try await MLModel.load(contentsOf: StemFixtures.compiledStandIn("shapeMismatch"),
+                                         configuration: configuration)
+        // Not `#expect(throws:)`: its closure would capture the model, which
+        // `init(model:)` takes as `sending`.
+        do {
+            _ = try CoreMLSegmentRunner(model: bad)
+            Issue.record("a model that breaks the contract was adopted")
+        } catch {
+            #expect(error as? SeparationError == .modelContractMismatch)
+        }
     }
 
     // MARK: Oracles
@@ -103,11 +127,11 @@ struct CoreMLSegmentRunnerTests {
     @Test(arguments: ["identity", "gains", "bands", "mixer"])
     func aPredictionMatchesItsAnalyticOracle(name: String) async throws {
         let runner = try await runner(name)
-        let (mix, spec) = fill(runner, seed: 42)
+        let (mix, spec) = try fill(runner, seed: 42)
 
         try await runner.predict(segment: 0)
 
-        let measured = snr(runner, name, mix: mix, spec: spec)
+        let measured = try snr(runner, name, mix: mix, spec: spec)
         #expect(measured.spec >= 100, "spec_out \(measured.spec) dB")
         #expect(measured.wave >= 100, "wave_out \(measured.wave) dB")
         #expect(runner.predictionCount == 1)
@@ -117,7 +141,7 @@ struct CoreMLSegmentRunnerTests {
 
     @Test func aNonFiniteResultIsRetriedOnceThenReported() async throws {
         let runner = try await runner("nan")
-        fill(runner, seed: 7, mixOffset: 1)   // mean(mix) > 0.5: the model returns NaN
+        try fill(runner, seed: 7, mixOffset: 1)   // mean(mix) > 0.5: the model returns NaN
 
         await #expect(throws: SeparationError.nonFiniteOutput(segment: 0)) {
             try await runner.predict(segment: 0)
@@ -127,11 +151,11 @@ struct CoreMLSegmentRunnerTests {
 
     @Test func aFiniteSegmentPassesAndTheFailingOneIsNamed() async throws {
         let runner = try await runner("nan")
-        fill(runner, seed: 8)
+        try fill(runner, seed: 8)
         try await runner.predict(segment: 0)
         #expect(runner.predictionCount == 1)
 
-        fill(runner, seed: 9, mixOffset: 1)
+        try fill(runner, seed: 9, mixOffset: 1)
         await #expect(throws: SeparationError.nonFiniteOutput(segment: 1)) {
             try await runner.predict(segment: 1)
         }
@@ -142,7 +166,7 @@ struct CoreMLSegmentRunnerTests {
 
     @Test func noPredictionStartsAfterCancellation() async throws {
         let runner = try await runner("identity")
-        fill(runner, seed: 3)
+        try fill(runner, seed: 3)
         withUnsafeCurrentTask { $0?.cancel() }
 
         await #expect(throws: CancellationError.self) {
@@ -155,24 +179,22 @@ struct CoreMLSegmentRunnerTests {
 
     @Test func everySegmentReusesTheSameArraysAndMemory() async throws {
         let runner = try await runner("mixer")
-        let arrays = [runner.mixArray, runner.specArray, runner.specOutArray, runner.waveOutArray].map(ObjectIdentifier.init)
-        func addresses() -> [UnsafeRawPointer?] {
-            runner.withInputs { mix, spec in [UnsafeRawPointer(mix.baseAddress), UnsafeRawPointer(spec.baseAddress)] }
+        func addresses() throws -> [UnsafeRawPointer?] {
+            try runner.withInputs { mix, spec in [UnsafeRawPointer(mix.baseAddress), UnsafeRawPointer(spec.baseAddress)] }
                 + runner.withOutputs { specOut, waveOut in
                     [UnsafeRawPointer(specOut.baseAddress), UnsafeRawPointer(waveOut.baseAddress)] }
         }
-        let before = addresses()
+        let before = try addresses()
 
         for segment in 0..<3 {
-            let (mix, spec) = fill(runner, seed: UInt64(100 + segment))
+            let (mix, spec) = try fill(runner, seed: UInt64(100 + segment))
             try await runner.predict(segment: segment)
             // Each segment's result is its own, so the backings really were written.
-            let measured = snr(runner, "mixer", mix: mix, spec: spec)
+            let measured = try snr(runner, "mixer", mix: mix, spec: spec)
             #expect(measured.spec >= 100 && measured.wave >= 100, "segment \(segment)")
         }
 
-        #expect([runner.mixArray, runner.specArray, runner.specOutArray, runner.waveOutArray].map(ObjectIdentifier.init) == arrays)
-        #expect(addresses() == before)
+        #expect(try addresses() == before)
         // Core ML wrote straight into the backings: no segment-sized copy.
         #expect(runner.outputCopyCount == 0)
     }
