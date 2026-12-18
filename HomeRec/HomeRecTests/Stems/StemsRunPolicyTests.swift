@@ -112,6 +112,7 @@ private final class PolicyRig {
 
     func sleep() { center.post(name: NSWorkspace.willSleepNotification, object: nil) }
     func wake() { center.post(name: NSWorkspace.didWakeNotification, object: nil) }
+    func wakeDisplay() { center.post(name: NSWorkspace.screensDidWakeNotification, object: nil) }
 
     func send(_ conditions: RuntimeConditions, until description: String, _ condition: () -> Bool) async {
         monitor.send(conditions)
@@ -234,6 +235,29 @@ struct StemsMachineStatePolicyTests {
         #expect(rig.reasons == [.sleep])
         rig.clock.advance(by: 0.1)
         await waitUntil("sleep to be over") { rig.reasons.isEmpty }
+    }
+
+    @Test("The display waking ends a sleep whose own wake never came, and the two together hold once")
+    func aDisplayWakeIsAWake() async {
+        let rig = PolicyRig()
+        rig.sleep()
+        rig.wakeDisplay()
+        await waitUntil("the hold to start") { rig.isHolding }
+        rig.clock.advance(by: 4)
+        // The usual order is either; the second must not start the hold again.
+        rig.wake()
+        await waitUntil("the rest of the hold to be waited for anew") { rig.clock.sleepsBegun == 2 && rig.isHolding }
+        #expect(rig.clock.nextDeadline == 10)
+        rig.clock.advance(by: 5.9)
+        await settle()
+        #expect(rig.reasons == [.sleep])
+        rig.clock.advance(by: 0.1)
+        await waitUntil("sleep to be over ten seconds after the first of them") { rig.reasons.isEmpty }
+
+        // The display alone going dark and back is no sleep.
+        rig.wakeDisplay()
+        await settle()
+        #expect(rig.reported == [[.sleep], []])
     }
 
     @Test("A wake with no sleep before it changes nothing")

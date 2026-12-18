@@ -27,6 +27,8 @@ final class ManualPollClock: PollClock {
     private var sleepers: [(id: UUID, deadline: TimeInterval, continuation: CheckedContinuation<Void, any Error>)] = []
 
     var sleeperCount: Int { sleepers.count }
+    /// Waits begun so far, so a test can tell a wait from the one it replaced.
+    private(set) var sleepsBegun = 0
     /// When the earliest wait is due, so a test can tell one wait from another.
     var nextDeadline: TimeInterval? { sleepers.map(\.deadline).min() }
 
@@ -41,6 +43,7 @@ final class ManualPollClock: PollClock {
                     continuation.resume()
                 } else {
                     sleepers.append((id, deadline, continuation))
+                    sleepsBegun += 1
                 }
             }
         } onCancel: {
