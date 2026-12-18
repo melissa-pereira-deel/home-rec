@@ -36,6 +36,8 @@ class RecorderViewModel: ObservableObject {
     /// a take's file has closed (BL-143). A take cut off mid-recording is left
     /// to Recovery, and the row keeps the last take that finished.
     @Published var lastRecordingURL: URL?
+    /// Only a successfully finalized take may be dragged into another app.
+    @Published private var completedRecording: RecordingDrag?
     @Published var permissionStatus: PermissionStatus = .notDetermined
     @Published var waveformSamples: [Float] = Array(repeating: 0, count: 200)
     /// Display name of the current save location (folder name, or "Desktop").
@@ -97,6 +99,21 @@ class RecorderViewModel: ObservableObject {
 
     /// Whether a recording is actively capturing. Derived from `state`.
     var isRecording: Bool { state == .recording }
+
+    /// Keep file controls out of capture transitions and failed-take teardown.
+    var showsRecordingControls: Bool {
+        showsSettingsShelf && !isFinishingFailedTake && !installLocationBlocksRecording
+            && (canRecord || lastRecordingURL != nil)
+    }
+
+    /// The take both filename views may offer as a drag, gated on state only.
+    /// This is read on every redraw, so it never touches the disk: a sleeping
+    /// external drive or a network folder would stall the popover. Whether the
+    /// file is still there is checked when a drag starts.
+    var recordingDrag: RecordingDrag? {
+        guard state.allowsCaptureSourceChange, completedRecording?.url == lastRecordingURL else { return nil }
+        return completedRecording
+    }
 
     /// A live read of session ownership for recovery, independent of UI state.
     ///
@@ -309,7 +326,9 @@ class RecorderViewModel: ObservableObject {
         self.clock = clock ?? SystemDurationClock()
         self.defaults = defaults
         self.lastRecordingStore = lastRecordingStore
-        self.lastRecordingURL = lastRecordingStore?.load()
+        let restored = lastRecordingStore?.load()
+        self.lastRecordingURL = restored?.url
+        self.completedRecording = restored?.drag
         self.showOnboarding = !defaults.bool(forKey: onboardingCompletedKey)
         self.selectedFormat = Self.loadFormat(from: defaults, key: selectedFormatKey)
         self.controller.onStreamError = { [weak self] message in
@@ -547,6 +566,9 @@ class RecorderViewModel: ObservableObject {
             // Start recording in the selected format (captured here, at start).
             let fileURL = try await controller.startRecording(format: selectedFormat)
             lastRecordingURL = fileURL
+            // Cleared only once a new take really exists. A start that fails
+            // before this leaves the previous take shown, and still draggable.
+            completedRecording = nil
             recordingStartTime = clock.now
             duration = 0
             longRecordingWarned = false
@@ -630,6 +652,8 @@ class RecorderViewModel: ObservableObject {
         stopTimer()
         defer { waveformSamples = Array(repeating: 0, count: 200) }
 
+        // The controller releases the session as part of stopRecording().
+        let file = controller.recordingFile
         let outcome: RecordingState
         do {
             try await controller.stopRecording()
@@ -641,8 +665,11 @@ class RecorderViewModel: ObservableObject {
             outcome = .error(Self.recordingCloseError(error))
         }
         pendingFailure = nil
+        if outcome == .idle, let file, file.canStartDrag() {
+            completedRecording = file
+        }
         // Persist before announcing the safe transition to Sparkle.
-        lastRecordingStore?.save(lastRecordingURL)
+        lastRecordingStore?.save(lastRecordingURL, drag: completedRecording)
         transition(to: outcome)
     }
 
@@ -668,6 +695,7 @@ class RecorderViewModel: ObservableObject {
         // the row away rather than keep offering a Reveal that cannot work.
         guard FileManager.default.fileExists(atPath: url.path) else {
             Log.recorder.info("Reveal: the last recording is no longer where it was saved")
+            completedRecording = nil
             lastRecordingURL = nil
             lastRecordingStore?.save(nil)
             return
@@ -893,6 +921,11 @@ class RecorderViewModel: ObservableObject {
     /// Whether the guide panel is currently on screen.
     /// Whether the grant watcher's poll is currently running (BL-088 test seam).
     var grantWatcherIsPolling: Bool { grantWatcher?.isPolling ?? false }
+
+    /// Use the same fallback as the writer if a custom volume has disappeared.
+    func openSaveLocation() {
+        NSWorkspace.shared.open(saveLocation.resolvedDirectory)
+    }
 
     /// Present the folder chooser; persist the picked directory.
     func chooseSaveLocation() {

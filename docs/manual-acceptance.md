@@ -230,12 +230,44 @@ below. A Debug build cannot answer it.
 - [ ] Mic unplugged mid-recording → partial file plays, banner shown
 - [ ] Mic unplugged while idle → menu shows "(not connected)", checked, disabled
 - [ ] **The last recording survives a relaunch (BL-143)** — record, stop, ⌘Q,
-      reopen. The popover's last-recording row and the window's Reveal in
-      Finder are both there and reveal that file. Then move the file to another
-      folder and press Reveal: the row goes away, and it is still gone after
-      the next relaunch. The unit tests use a mock recorder and their own
-      settings domain, so only this run shows the app's real settings and the
-      real file.
+      reopen. In the window and popover, **Show in Finder** selects that
+      file. Hover for the open hand and drag from each surface into a different
+      folder. Verify both copies match the original. Quit, replace the original
+      with another file at the same path and reopen. Drag must be unavailable.
+      Move the replacement away and click Show in Finder. The row disappears
+      and stays gone after relaunch.
+- [ ] **Installation notice** — launch a release build from a writable folder
+      outside /Applications with permission granted. Check the compact amber
+      banner above the headline, a 40 pt gap and a centered message. Dismiss
+      it and verify Record stays put. Check that the read-only message wraps
+      and the disk-image block still provides recovery.
+- [ ] **Recording control layout** — compare both sizes with the
+      [action and icon guide](action-buttons.md). Check a long folder name,
+      exactly one folder and chevron, a centered filename above a text-only
+      **Show in Finder** action with no fill or border, and a stable
+      Record position before and after saving. With keyboard navigation on,
+      focus each control. Check the menu opens and Escape cancels. Verify the
+      tooltip on filename focus, full name and drag hint in VoiceOver, and
+      reveal-only behavior for a path saved by an older build. Test a name over 36 characters and
+      a wide name. Each must fit one line and preserve the time and extension.
+- [ ] **Choose the next destination** — open and change the save folder from
+      each view. Both views and Settings reflect the choice. Show in Finder
+      still selects the previous file. Record again, confirm the new folder
+      holds the new take, then reset to Desktop.
+- [ ] **Drag the filename, click Show in Finder** — record and stop. In both
+      views, check that the centered filename sits above the Finder action
+      without a caption. Check the filename is slightly smaller and darker
+      than the Finder action at rest. Hover for a slight lift and an open hand, then press
+      for a closed hand. Check that Reduce Motion suppresses the lift.
+      Cancel a drag or click the filename. Finder should stay closed.
+      Check the 4 pt tooltip gap and duration and size on hover or focus, even near
+      screen edges and with a truncated name. The tooltip should close on exit, mouse down or drag. Click Show
+      in Finder or use ⌘O to select the recording. Drag the filename to a
+      different Finder folder. A second drag should still work. Check that
+      the button stays in place. Try a DAW and
+      a chat draft. The copy should play and the original should stay in place.
+      The file controls should disappear during a take. Move the completed
+      file away and check a replacement at its old path cannot be dragged.
 
 ## Crash durability — one force-quit per format
 

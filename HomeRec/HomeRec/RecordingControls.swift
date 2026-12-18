@@ -1,0 +1,57 @@
+import SwiftUI
+
+/// The menu affects the next take. The button always targets the last file,
+/// even when the destination has changed since it was recorded.
+struct RecordingControls: View {
+    @EnvironmentObject private var model: RecorderViewModel
+    let compact: Bool
+
+    var body: some View {
+        VStack(spacing: compact ? 24 : 44) {
+            if model.canRecord {
+                destination
+            }
+            if let url = model.lastRecordingURL {
+                RecordedFileView(url: url, drag: model.recordingDrag, compact: compact) {
+                    model.revealInFinder()
+                }
+            }
+        }
+        // Keep Record stationary after a save. Permission recovery has no
+        // destination row, so let the remaining file controls fit their content.
+        .frame(maxWidth: .infinity, minHeight: compact || !model.canRecord ? nil : 132, alignment: .top)
+    }
+
+    private var destination: some View {
+        Menu {
+            Button("Choose Folder…") { model.chooseSaveLocation() }
+            Button("Open Folder") { model.openSaveLocation() }
+            if model.hasCustomSaveLocation {
+                Divider()
+                Button("Reset to Desktop") { model.resetSaveLocation() }
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "folder")
+                    .font(.system(size: compact ? 12 : 13, weight: .medium))
+                Text("Save to").foregroundStyle(.secondary).fixedSize()
+                Text(model.saveLocationName)
+                    .fontWeight(.medium)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .font(.custom("Archivo", size: compact ? 12 : 13))
+            .padding(.horizontal, 10)
+            .frame(height: 28)
+            .contentShape(Capsule())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .accessibilityLabel("Save to \(model.saveLocationName)")
+        .accessibilityHint("Choose or open the folder for new recordings")
+    }
+}

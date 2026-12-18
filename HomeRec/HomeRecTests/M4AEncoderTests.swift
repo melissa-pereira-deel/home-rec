@@ -300,7 +300,9 @@ struct M4AEncoderTests {
         #expect(installs == 1)
         #expect(quitReplies == [true])
         #expect(controller.recordingURL == nil)
-        #expect(store.load() == url)
+        let restored = try #require(store.load())
+        #expect(restored.url == url)
+        #expect((restored.drag != nil) == !failedTake)
         #expect(try AVAudioFile(forReading: url).length > 0)
     }
 

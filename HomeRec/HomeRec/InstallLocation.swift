@@ -145,8 +145,7 @@ nonisolated enum InstallLocation: Equatable, Sendable {
         case .readOnlyVolume:
             return "Home Rec can record from this read-only volume, but it can't update. " + Self.moveInstruction
         case .elsewhere:
-            return "Home Rec isn't in your Applications folder. It'll still record — this "
-                 + "is just where it lives."
+            return "Home Rec isn't in your Applications folder."
         case .applications, .developerBuild:
             return nil
         }
