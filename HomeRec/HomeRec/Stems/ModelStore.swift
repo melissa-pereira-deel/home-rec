@@ -232,15 +232,16 @@ nonisolated struct ModelStore: Sendable {
         self.now = now
     }
 
-    /// `<applicationSupport>/Home Rec/Models`. Computes a path; creates nothing.
-    static func root(inApplicationSupport applicationSupport: URL) -> URL {
-        applicationSupport
-            .appending(path: "Home Rec", directoryHint: .isDirectory)
-            .appending(path: "Models", directoryHint: .isDirectory)
+    /// `<app data folder>/Models`, where the app data folder is the per-build
+    /// folder from `StemsComposition.defaultApplicationSupportDirectory()`
+    /// (`Home Rec`, or `Home Rec Debug` for a development build, so the two
+    /// never share or sweep each other's models). Computes a path; creates nothing.
+    static func root(inAppDataFolder appDataFolder: URL) -> URL {
+        appDataFolder.appending(path: "Models", directoryHint: .isDirectory)
     }
 
-    /// The user's models directory. Computes a path; creates nothing.
-    static var defaultRoot: URL { root(inApplicationSupport: .applicationSupportDirectory) }
+    /// The user's models directory for this build. Computes a path; creates nothing.
+    static var defaultRoot: URL { root(inAppDataFolder: StemsComposition.defaultApplicationSupportDirectory()) }
 
     /// Whether `name` can be used as one directory level: lowercase letters,
     /// digits, `.`, `_` and `-`, starting with a letter or digit, at most 64

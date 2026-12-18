@@ -65,7 +65,7 @@ enum StemsComposition {
     ///
     /// `urls(for:in:)` only computes the path, unlike `url(for:in:appropriateFor:create:)`,
     /// so the launch call site can pass it to `make` and stay inert when disabled.
-    static func defaultApplicationSupportDirectory(fileManager: FileManager = .default) -> URL {
+    nonisolated static func defaultApplicationSupportDirectory(fileManager: FileManager = .default) -> URL {
         let applicationSupport = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support", isDirectory: true)
         #if DEBUG

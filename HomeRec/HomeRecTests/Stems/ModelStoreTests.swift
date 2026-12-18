@@ -37,11 +37,12 @@ struct ModelStoreTests {
         #expect(!FileManager.default.fileExists(atPath: temp.base.path))
     }
 
-    @Test func rootIsHomeRecModelsUnderApplicationSupport() {
+    @Test func rootIsModelsUnderThePerBuildAppDataFolder() {
         let base = URL(fileURLWithPath: "/tmp/does-not-exist-\(UUID().uuidString)", isDirectory: true)
-        let root = ModelStore.root(inApplicationSupport: base)
-        #expect(root.path == base.path + "/Home Rec/Models")
-        #expect(ModelStore.defaultRoot.path.hasSuffix("/Library/Application Support/Home Rec/Models"))
+        let root = ModelStore.root(inAppDataFolder: base)
+        #expect(root.path == base.path + "/Models")
+        // The test host is a Debug build, so its models live apart from the installed app's.
+        #expect(ModelStore.defaultRoot.path.hasSuffix("/Library/Application Support/Home Rec Debug/Models"))
         #expect(!FileManager.default.fileExists(atPath: base.path))
     }
 

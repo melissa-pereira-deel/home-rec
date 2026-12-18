@@ -47,7 +47,7 @@ nonisolated struct TemporaryModelStore {
          now: @escaping @Sendable () -> Date = { ModelFixtures.fixedDate }) {
         base = FileManager.default.temporaryDirectory
             .appending(path: "ModelStoreTests-\(UUID().uuidString)", directoryHint: .isDirectory)
-        store = ModelStore(root: ModelStore.root(inApplicationSupport: base), fileOperations: fileOperations, now: now)
+        store = ModelStore(root: ModelStore.root(inAppDataFolder: base.appending(path: "Home Rec", directoryHint: .isDirectory)), fileOperations: fileOperations, now: now)
     }
 
     /// The same directory as a store with the real file operations, as the
