@@ -275,6 +275,11 @@ replace scripts/check-release-binary.sh "  HomeRecStemsDevEnabled" "  HomeRecSte
 run_check "$checkdocs"
 expect "renaming it in both places passes" 0 "searches for the developer key \"HomeRecStemsDeveloperMode\""
 
+fresh_copy gate-body
+perl -0pi -e 's/state\.allowsUpdateInstall && !isFinishingFailedTake/state.allowsUpdateInstall \&\& !isFinishingFailedTake \&\& !stemRunnerBusy/' "$case_dir/HomeRec/HomeRec/RecorderViewModel.swift"
+run_check "$checkdocs"
+expect "a stems term in allowsProcessTermination fails" 1 "termination or update-install members refer to stems"
+
 # --- fixtures and weights ----------------------------------------------------
 fresh_copy audio
 printf 'RIFF' > "$case_dir/HomeRec/HomeRecTests/Fixtures/Stems/take.WAV"

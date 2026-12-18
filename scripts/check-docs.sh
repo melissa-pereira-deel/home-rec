@@ -488,6 +488,31 @@ else
   fi
 fi
 
+# Both gates, and the update gate's release stream, bottom out in three
+# members: RecorderViewModel.allowsProcessTermination, its publisher, and
+# RecordingState.allowsUpdateInstall. Production wiring edits
+# RecorderViewModel, so their bodies are read too: a stems term in any of
+# them would make ⌘Q or an update wait on separation.
+gate_bodies=$(awk '
+  FNR == 1 { inside = 0 }
+  /var (allowsProcessTermination|allowsProcessTerminationPublisher|allowsUpdateInstall)[: ]/ { inside = 1 }
+  inside && !/^[[:space:]]*\/\// {
+    l = tolower($0); gsub(/system/, "", l)
+    if (l ~ /stem/) print FILENAME ":" FNR ":" $0
+  }
+  inside && /^    }[[:space:]]*$/ { inside = 0 }
+' HomeRec/HomeRec/RecorderViewModel.swift HomeRec/HomeRec/RecordingState.swift)
+body_count=$(grep -cE 'var (allowsProcessTermination|allowsProcessTerminationPublisher): ' HomeRec/HomeRec/RecorderViewModel.swift)
+state_count=$(grep -cE 'var allowsUpdateInstall: Bool' HomeRec/HomeRec/RecordingState.swift)
+if [ "$body_count" -ne 2 ] || [ "$state_count" -ne 1 ]; then
+  bad "Could not find the gate members (RecorderViewModel.allowsProcessTermination and its publisher, RecordingState.allowsUpdateInstall); update guard 9"
+elif [ -z "$gate_bodies" ]; then
+  ok "The recorder's termination and update-install members name nothing from stems"
+else
+  bad "The recorder's termination or update-install members refer to stems:"
+  printf '%s\n' "$gate_bodies" | sed 's/^/      /'
+fi
+
 # pin_gate FILE LABEL FUNCTION: FILE hands LABEL over on exactly one code line,
 # and that line is the closure calling AppSafetyGates.FUNCTION and nothing else.
 pin_gate() {
