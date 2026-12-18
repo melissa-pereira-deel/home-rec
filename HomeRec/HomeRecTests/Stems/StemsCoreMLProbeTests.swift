@@ -43,8 +43,8 @@ struct StemsCoreMLProbeTests {
         let expected = StemFixtures.reference("mixer", mix: mix, spec: spec)
         let specOut = try #require(output.featureValue(for: "spec_out")?.multiArrayValue)
         let waveOut = try #require(output.featureValue(for: "wave_out")?.multiArrayValue)
-        // Measured 140 dB on an M-series Mac (CPU FP32); swapping two CaC
-        // channels or two sources drops it below 10 dB.
+        // Measured 141.6 dB on an Apple Silicon Mac (CPU FP32); the gains
+        // stand-in checked against this oracle measures 0 dB.
         #expect(StemFixtures.snrDB(reference: expected.specOut, test: StemFixtures.logicalFloats(specOut)) >= 90)
         #expect(StemFixtures.snrDB(reference: expected.waveOut, test: StemFixtures.logicalFloats(waveOut)) >= 90)
     }
