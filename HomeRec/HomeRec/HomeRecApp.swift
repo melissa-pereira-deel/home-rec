@@ -13,9 +13,25 @@ import os
 struct HomeRecApp: App {
 
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @StateObject private var viewModel = RecorderViewModel(
-        lastRecordingStore: LastRecordingStore(defaults: .standard)
-    )
+    @StateObject private var viewModel = HomeRecApp.makeViewModel(for: .current)
+
+    /// The app's one view model, as built at launch. Only tests read this, to
+    /// check from inside the test host what that launch did and did not do.
+    private(set) static weak var launchedViewModel: RecorderViewModel?
+
+    /// For `.app` this is exactly the view model the app has always built. A
+    /// test host's never touches the permission system and never puts up the
+    /// install-location panel: it has no window, so the panel's fallback would
+    /// otherwise be the one thing it shows (see `LaunchContext`).
+    static func makeViewModel(for context: LaunchContext) -> RecorderViewModel {
+        let viewModel = RecorderViewModel(
+            permissions: context.makePermissions(),
+            installNoticePresenter: context == .testHost ? {} : nil,
+            lastRecordingStore: LastRecordingStore(defaults: .standard)
+        )
+        launchedViewModel = viewModel
+        return viewModel
+    }
 
     init() {
         // Register custom fonts from the app bundle
@@ -94,6 +110,10 @@ struct HomeRecApp: App {
                 .homeRecTheme()
         }
         .windowResizability(.contentSize)
+        // Both are SwiftUI's defaults for the app; a test host opens no window
+        // and restores none (see `LaunchContext`).
+        .defaultLaunchBehavior(LaunchContext.current.mainWindowLaunchBehavior)
+        .restorationBehavior(LaunchContext.current.mainWindowRestorationBehavior)
         // No titlebar band: the glass runs to the window's top edge and the
         // traffic lights float on it. This is SwiftUI's own lever — the AppKit
         // route (`titlebarAppearsTransparent` + `.fullSizeContentView`) gets
