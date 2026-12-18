@@ -20,11 +20,13 @@
 //      cancel            → notInstalled, at once; or, if a usable model was
 //                          there before, installed(v) as soon as the
 //                          cancelled work has let go of Core ML
-//      installed(v) whose model will not load, even recompiled
+//      installed(v) whose model will not load, even recompiled, or that
+//      returns NaN after an OS update
 //                        → failed(other); the files stay, and are tried again
 //                          at the next launch
 //      installed(v) whose model is proved wrong (it breaks its contract, or
-//      returns NaN)      → failed(other), and the model is deleted
+//      returns NaN the first time it runs)
+//                        → failed(other), and the model is deleted
 //      installed(v) whose folder was deleted by hand
 //                        → notInstalled, or unavailable
 //
@@ -372,12 +374,13 @@ final class ModelManager: ObservableObject, ModelInstalling {
     }
 
     /// Forgets an installed model that can't be used any more. Deletes it only
-    /// on proof that its files are wrong; one that merely would not load stays
-    /// on disk, and the installer passes over it until the next launch. The
-    /// caller publishes the outcome.
+    /// on proof that its files are wrong; one that would not load, or returns
+    /// NaN after having worked, stays on disk, and the installer passes over it
+    /// until the next launch. The caller publishes the outcome.
     private func drop(_ model: ReadyStemModel, because error: ModelInstallError) async {
-        guard error.condemnsTheModel || error.setsTheModelAside || error == .missing else { return }
-        if error.condemnsTheModel { await installer.discard(model) }
+        let condemned = error.condemns(model.installed)
+        guard condemned || error.setsAside(model.installed) || error == .missing else { return }
+        if condemned { await installer.discard(model) }
         usable = await installer.current(catalog: catalog, supported: supported)
     }
 

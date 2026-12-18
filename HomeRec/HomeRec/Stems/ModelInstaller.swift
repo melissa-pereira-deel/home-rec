@@ -35,6 +35,9 @@
 //  A model that won't load is never deleted: the reason may be a busy Mac or a
 //  full disk, and the files are a download of 100 MB or more. It is set aside
 //  until the next launch. Only proof that the files are wrong deletes them.
+//  NaN is that proof the first time a model runs, and not after: files that
+//  were verified and have worked since don't go bad, so a model that returns
+//  it after an OS update is set aside too.
 //
 //  Threading. An actor on its own serial dispatch queue, like the engine: the
 //  file work here blocks for up to a second at a time, which must happen
@@ -98,6 +101,13 @@ nonisolated struct LocalModelArchive: Equatable, Sendable {
            StemsLogEvent.isValidValue("\(Self.modelID)@\(embedded)") { return embedded }
         return "sha-\(expectedSHA256.prefix(12))"
     }
+}
+
+extension InstalledModel {
+    /// Whether this model's warm-up has been begun before, on any macOS.
+    /// False between a commit and its first warm-up, also when the app quit in
+    /// between: such a model has never shown that it works.
+    nonisolated var hasBeenWarmed: Bool { receipt.warmedOnOSBuild != nil }
 }
 
 /// Where a staged archive came from, and so what it must turn out to be.
@@ -200,22 +210,30 @@ nonisolated enum ModelInstallError: Error, Equatable, Sendable {
         }
     }
 
-    /// Whether this proves the installed files themselves wrong, so that
-    /// keeping them can only fail again. The only reason to delete them.
-    var condemnsTheModel: Bool {
+    /// Whether this proves `model`'s files themselves wrong, so that keeping
+    /// them can only fail again. The only reason to delete them.
+    ///
+    /// Breaking the contract always does: the files say what they declare. NaN
+    /// does only from a model that was never warmed before, whose conversion
+    /// may be broken. From one that was, it points at the OS that changed
+    /// under it rather than at files whose hash was checked when they came in.
+    func condemns(_ model: InstalledModel) -> Bool {
         switch self {
-        case .unusable(.contract), .unusable(.nonFinite): true
+        case .unusable(.contract): true
+        case .unusable(.nonFinite): !model.hasBeenWarmed
         default: false
         }
     }
 
-    /// Whether Core ML would not load the model, or rebuild it so that it
-    /// would. That proves nothing about the files (memory pressure or a fault
-    /// in the OS look the same), so the model is kept, and not tried again
-    /// until the next launch.
-    var setsTheModelAside: Bool {
+    /// Whether `model` is kept but not tried again until the next launch.
+    ///
+    /// Core ML would not load it, or rebuild it so that it would, or its
+    /// output turned to NaN after it had worked. None of that proves anything
+    /// about the files (memory pressure or a fault in the OS look the same).
+    func setsAside(_ model: InstalledModel) -> Bool {
         switch self {
         case .unusable(.compile), .unusable(.load): true
+        case .unusable(.nonFinite): model.hasBeenWarmed
         default: false
         }
     }
@@ -298,8 +316,8 @@ actor ModelInstaller {
     private let environment: ModelInstallEnvironment
     private nonisolated let executorQueue: DispatchSerialQueue
 
-    /// Models, by reference, that would not load in this process. Kept on disk
-    /// and left alone until the next launch.
+    /// Models, by reference, that would not load in this process, or stopped
+    /// returning numbers. Kept on disk and left alone until the next launch.
     private var setAside: Set<String> = []
 
     /// A recompile that finished while a take was open and whose run was then
@@ -445,7 +463,7 @@ actor ModelInstaller {
         } catch {
             let failure = classify(error, requiredBytes: required)
             if let committed {
-                if failure.condemnsTheModel || failure == .cancelled { try? store.delete(committed) }
+                if failure.condemns(committed) || failure == .cancelled { try? store.delete(committed) }
                 setAsideIfNeeded(committed, because: failure)
             }
             discard(staging: staging)
@@ -585,13 +603,21 @@ actor ModelInstaller {
     /// earlier warm-up never began. Recompiles it first if it no longer loads.
     ///
     /// The model is kept on any failure; whether it can stay is the caller's
-    /// decision, from `condemnsTheModel`.
+    /// decision, from `condemns(_:)`, asked about `model` as it was passed in.
+    ///
+    /// One that returned NaN is recorded as not yet warmed on this macOS, so
+    /// that the next launch finds out here again, with one prediction, and not
+    /// inside the next job.
     func rewarm(_ model: ReadyStemModel) async throws(ModelInstallError) -> ReadyStemModel {
         do {
             return try await warm(model, mayRecompile: true)
         } catch {
             let failure = classify(error, requiredBytes: 0)
             setAsideIfNeeded(model.installed, because: failure)
+            if failure == .unusable(.nonFinite) {
+                let earlier = model.installed.receipt.warmedOnOSBuild
+                _ = try? store.updateReceipt(of: model.installed) { $0.warmedOnOSBuild = earlier }
+            }
             log(failure)
             throw failure
         }
@@ -667,7 +693,7 @@ actor ModelInstaller {
     }
 
     private func setAsideIfNeeded(_ model: InstalledModel, because failure: ModelInstallError) {
-        if failure.setsTheModelAside { setAside.insert(model.reference) }
+        if failure.setsAside(model) { setAside.insert(model.reference) }
     }
 
     private func load(at model: InstalledModel) async throws -> sending MLModel {
@@ -738,7 +764,7 @@ actor ModelInstaller {
         } catch {
             if let staging { discard(staging: staging) }
             let failure = classify(error, requiredBytes: packageBytes * 2)
-            if !failure.setsTheModelAside {
+            if !failure.setsAside(model) {
                 _ = try? store.updateReceipt(of: model) {
                     $0.recompiledOnOSBuild = receipt.recompiledOnOSBuild
                     $0.recompileCount = receipt.recompileCount
