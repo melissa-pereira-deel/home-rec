@@ -409,7 +409,7 @@ struct StemsModelWiringTests {
 
     @Test("Coming back to the app tries a job whose volume didn't answer again")
     func activationTriesASlowVolumeAgain() async throws {
-        let rig = try StemsAppRig(identityTimeout: 1)
+        let rig = try StemsAppRig(identityTimeout: 2)
         defer { Task { await rig.tearDown() } }
         try await rig.launch(installing: "gains")
         try await rig.recordTake()

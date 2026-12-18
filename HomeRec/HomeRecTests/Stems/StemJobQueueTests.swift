@@ -673,7 +673,7 @@ struct StemJobQueueTests {
     /// waits for a download.
     @Test("A header that doesn't arrive in time keeps the job waiting, and nothing reads on main")
     func slowHeaderAtAttemptStartKeepsTheJob() async throws {
-        let probe = FileSystemProbe(identityTimeout: 0.5)
+        let probe = FileSystemProbe(identityTimeout: 2) // the stat before it runs under the same limit, unheld
         let h = try StemJobQueueHarness(probe: probe)
         defer { h.cleanUp() }
         let queue = await h.makeLoadedQueue()

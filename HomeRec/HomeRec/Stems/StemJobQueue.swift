@@ -140,7 +140,11 @@ nonisolated struct StemQueueFileSystem: Sendable {
     /// The same for temporary folders already known by name, without looking
     /// at anything beside them.
     var sweepListed: @Sendable (_ folders: [URL], _ excluding: Set<URL>) -> Void
-    var identityTimeout: TimeInterval = StemsPolicy.identityTimeout
+    /// How long the read about to start may take. Asked at each read, so a
+    /// test can let the one read it holds expire and give every other the time
+    /// a busy machine needs.
+    var readTimeout: @Sendable () -> TimeInterval = { StemsPolicy.identityTimeout }
+    var identityTimeout: TimeInterval { readTimeout() }
     /// Seconds on a monotonic clock, read on the thread that makes a call, to
     /// tell how long the volume took to answer.
     var uptime: @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
@@ -181,7 +185,8 @@ nonisolated enum StemsBackgroundIO {
     /// the caller's actor, which on a busy Mac say nothing about the volume.
     static func timedReadIdentity(atPath path: String, using fileSystem: StemQueueFileSystem)
         async -> (read: StemIdentityRead, took: TimeInterval) {
-        await withCheckedContinuation { continuation in
+        let timeout = fileSystem.identityTimeout
+        return await withCheckedContinuation { continuation in
             let answered = OSAllocatedUnfairLock(initialState: false)
             let answer: @Sendable (StemIdentityRead, TimeInterval) -> Void = { read, took in
                 let isFirst = answered.withLock { done -> Bool in
@@ -195,8 +200,8 @@ nonisolated enum StemsBackgroundIO {
                 let read = fileSystem.identity(path).map(StemIdentityRead.found) ?? .missing
                 answer(read, fileSystem.uptime() - started)
             }
-            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + fileSystem.identityTimeout) {
-                answer(.timedOut, fileSystem.identityTimeout)
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout) {
+                answer(.timedOut, timeout)
             }
         }
     }

@@ -40,10 +40,19 @@ nonisolated final class FileSystemProbe: @unchecked Sendable {
     /// Read the take's real header. Off by default: most tests' takes are
     /// files with a word in them.
     let usesLiveHeaders: Bool
+    /// The timeout of a read that is being held. Every other read gets
+    /// `unhurried`: with one short limit for all, a loaded machine decides
+    /// which reads "the volume didn't answer".
     let identityTimeout: TimeInterval
+    static let unhurried: TimeInterval = 60
+    /// Whether a read held outside this probe (the mix's, the free space's) is
+    /// the one that should expire.
+    private let isHeldElsewhere: @Sendable () -> Bool
 
     init(usesLiveSweep: Bool = false, usesLiveHeaders: Bool = false,
-         identityTimeout: TimeInterval = StemsPolicy.identityTimeout) {
+         identityTimeout: TimeInterval = StemsPolicy.identityTimeout,
+         isHeldElsewhere: @escaping @Sendable () -> Bool = { false }) {
+        self.isHeldElsewhere = isHeldElsewhere
         self.usesLiveSweep = usesLiveSweep
         self.usesLiveHeaders = usesLiveHeaders
         self.identityTimeout = identityTimeout
@@ -121,7 +130,10 @@ nonisolated final class FileSystemProbe: @unchecked Sendable {
                 }
                 if usesLiveSweep { StemQueueFileSystem.live.sweepListed(folders, excluding) }
             },
-            identityTimeout: identityTimeout,
+            readTimeout: { [self] in
+                let isHeld = condition.withLock { held || headersHeld } || isHeldElsewhere()
+                return isHeld ? identityTimeout : Self.unhurried
+            },
             uptime: { [self] in condition.withLock { time } }
         )
     }
