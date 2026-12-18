@@ -182,7 +182,9 @@ nonisolated final class StemWriter {
 
     /// Creates the temporary folder and one file per stem. I/O.
     func open() throws {
-        precondition(state == .unopened, "a StemWriter opens once")
+        // Misuse is the job's bug, but it must never crash the app a take
+        // may be recording in: it fails the attempt instead.
+        guard state == .unopened else { throw StemWriterError.writeFailed }
         guard let bufferFormat else { throw StemWriterError.malformedOutput }
         do {
             try layout.createTemporaryDirectory()
@@ -212,7 +214,7 @@ nonisolated final class StemWriter {
     /// exactly the layout's stems at the request's rate and channel count, and
     /// hold only finite samples.
     func write(_ block: StemBlock) throws {
-        precondition(state == .encoding || state == .measuring, "write after open, before finish")
+        guard state == .encoding || state == .measuring else { throw StemWriterError.writeFailed }
         guard block.startFrame == nextFrame,
               block.endFrame <= frameCount,
               block.channelCount == channelCount,
@@ -259,7 +261,7 @@ nonisolated final class StemWriter {
     /// verified and flushed, or (pass A over the ceiling) the gain to re-run
     /// with. On a throw, call `abort`.
     func finish() throws -> Outcome {
-        precondition(state == .encoding || state == .measuring, "finish once, after open")
+        guard state == .encoding || state == .measuring else { throw StemWriterError.writeFailed }
         guard nextFrame == frameCount else { throw StemWriterError.malformedOutput }
         if state == .measuring {
             state = .finished

@@ -132,7 +132,10 @@ nonisolated struct TPDFDither: Sendable {
     /// writer's multiply each round to 24 bits, which near full scale is about
     /// 1/250 of a step in all, far inside that margin. The two end codes
     /// come out just beyond ±1 and are clamped to it, which is exactly ±32 767.
-    /// `TPDFDitherTests` checks every code through the real writer.
+    /// `TPDFDitherTests` checks every code through the real writer. (Without
+    /// the nudge the round trip also happens to be exact for every code,
+    /// measured; the nudge makes it hold by construction rather than by the
+    /// rounding of two particular operations.)
     static func wavWriterInput(for code: Int16) -> Float {
         guard code != 0 else { return 0 }
         let nudge: Float = code > 0 ? 0.5 : -0.5
