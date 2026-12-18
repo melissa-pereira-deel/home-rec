@@ -276,6 +276,37 @@ finalize. The 5-second bound also cannot rescue a finalize that blocks the main
 thread (TD-014) — if ⌘Q ever appears to hang, that is the cause, and it is a
 known deferral rather than a regression in this work.
 
+## A full or vanished volume — one per format (BL-191)
+
+**A unit test cannot fill a disk.** The suite proves that a refused write is
+reported once (BL-173) and that a failed WAV header write throws instead of
+killing the app (BL-191), using file handles that refuse writes. Only a real
+volume shows what happens when the space runs out or the disk goes away
+mid-take, and FLAC and M4A write through Apple's encoders, which those tests
+cannot reach.
+
+Use a disposable disk image, never a real disk:
+
+```bash
+hdiutil create -size 60m -fs APFS -volname HRFull /tmp/hrfull.dmg
+hdiutil attach /tmp/hrfull.dmg          # mounts at /Volumes/HRFull
+```
+
+Set the save folder to `/Volumes/HRFull` and start recording. About 10 s in,
+fill the volume from Terminal with `dd if=/dev/zero of=/Volumes/HRFull/fill bs=1m`;
+it stops by itself when the disk is full. Delete `fill` between takes.
+
+- [ ] **WAV** — filled mid-take: **one** visible error, no crash, the take
+      stops, and the partial file plays, after Recover Recordings if it is
+      offered
+- [ ] **FLAC** — the same
+- [ ] **M4A** — the same
+- [ ] **Unmount mid-take**, any format: `hdiutil detach -force /Volumes/HRFull`
+      while recording. One visible error, no crash, and the next take records
+      normally to the usual save folder
+- [ ] **No Home Rec crash report** in Console → Crash Reports after the four
+      runs above. A crash here is the failure this block exists to catch
+
 ## Signed product — the notarized DMG only
 
 Run this section on the **preserved, notarized and stapled release candidate**

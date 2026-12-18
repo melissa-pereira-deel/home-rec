@@ -1,0 +1,17 @@
+# Exact versions used for the BL-189a1 conversion and parity run (2026-12-17,
+# M4 Max, macOS 26.6, CPython 3.12.12). Install into a venv outside the repo.
+# Weights are NOT a dependency: demucs downloads them on first use into
+# ~/.cache/torch/hub (never into a repository).
+coremltools==9.0
+demucs==4.1.0
+torch==2.16.0
+torchaudio==2.11.1
+numpy==2.5.5
+scipy==1.18.1
+soundfile==0.14.0
+einops==0.8.2
+julius==0.2.8
+PyYAML==6.0.5
+protobuf==7.37.0
+sympy==1.14.0
+tqdm==4.70.2

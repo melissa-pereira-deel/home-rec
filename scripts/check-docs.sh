@@ -148,6 +148,23 @@ for f in WAVWriter M4AEncoder FLACEncoder AudioFormatNormalizer; do
 done
 [ "$unannotated" -eq 0 ] && ok "Audio-path encoders are all nonisolated (constraint 3)"
 
+# A failed write must be reported, never fatal (BL-191). FileHandle's
+# nonthrowing write(_:) signals a full disk or a vanished volume by raising an
+# Objective-C exception that Swift cannot catch, so one such call anywhere in
+# the app is a crash waiting for the wrong moment. A unit test cannot fill a
+# disk, so this grep is the guard. Any `.write(` whose first argument has no
+# label is that call. The allow-list is by label: write(contentsOf:) is
+# FileHandle's throwing form, write(from:) is AVAudioFile's, and write(to:) is
+# Data's and String's. All three throw.
+nonthrowing_writes=$(grep -rnE '\.write\(' HomeRec/HomeRec --include='*.swift' \
+  | grep -vE '\.write\((contentsOf|from|to):')
+if [ -z "$nonthrowing_writes" ]; then
+  ok "No nonthrowing FileHandle.write(_:) in the app target (BL-191)"
+else
+  bad "Nonthrowing FileHandle.write(_:) in the app target; use try write(contentsOf:) (BL-191):"
+  printf '%s\n' "$nonthrowing_writes" | sed 's/^/      /'
+fi
+
 echo
 
 # --- private/tech-debt.md (skipped if absent) --------------------------------

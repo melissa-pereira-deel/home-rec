@@ -1,0 +1,14 @@
+# Outputs of convert.py / parity.py / synthetic_audio.py. Converted models are
+# derived from research-only weights and must never be committed.
+out/
+results/
+__pycache__/
+*.mlpackage
+*.mlmodel
+*.mlmodelc
+*.aar
+*.wav
+*.flac
+*.npy
+*.th
+*.safetensors

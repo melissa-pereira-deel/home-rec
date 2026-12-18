@@ -130,6 +130,18 @@ class RecorderViewModel: ObservableObject {
     /// the selection is cached in memory (BL-111), duplicates diverge for real.
     let audioSource: AudioSourceProviding
     private var recordingStartTime: Date?
+    /// Told once per take whose file closed cleanly, before the stop is
+    /// reported. `nil` unless the stems feature is built, and while it is nil
+    /// nothing is captured for it or called, so the recorder behaves exactly
+    /// as it does without the feature.
+    ///
+    /// Synchronous on purpose: it runs on the stop path, so it can't await.
+    /// It is handed values only, and a receiver must make no file-system
+    /// call: on a hung network volume even a `stat` would hold the stop.
+    var onTakeFinalized: (@MainActor (FinalizedTake) -> Void)?
+    /// The open take's format and source kind, captured at start for
+    /// `onTakeFinalized`, and only while it is set.
+    private var takeTraits: (format: AudioFormat, sourceKind: AudioSourceKind)?
     private var longRecordingWarned = false
     private var activationObserver: NSObjectProtocol?
     /// Whether the user has done something that asks for permission.
@@ -518,10 +530,14 @@ class RecorderViewModel: ObservableObject {
                     self?.waveformSamples = samples
                 }
             }
+            // Before the await: the format picker is not locked by state, so
+            // the format must be read in the same turn the controller reads it.
+            let traits = onTakeFinalized == nil ? nil : (format: selectedFormat, sourceKind: audioSource.selectedSource.kind)
             // Start recording in the selected format (captured here, at start).
             let fileURL = try await controller.startRecording(format: selectedFormat)
             lastRecordingURL = fileURL
             recordingStartTime = clock.now
+            takeTraits = traits
             duration = 0
             longRecordingWarned = false
 
@@ -599,6 +615,10 @@ class RecorderViewModel: ObservableObject {
         stopTimer()
         defer { waveformSamples = Array(repeating: 0, count: 200) }
 
+        // From the session owner, not `lastRecordingURL` (BL-171b).
+        let takeURL = controller.recordingURL
+        let traits = takeTraits
+        takeTraits = nil
         let outcome: RecordingState
         do {
             try await controller.stopRecording()
@@ -612,7 +632,22 @@ class RecorderViewModel: ObservableObject {
         pendingFailure = nil
         // Persist before announcing the safe transition to Sparkle.
         lastRecordingStore?.save(lastRecordingURL)
+        if outcome == .idle { reportFinalizedTake(at: takeURL, traits: traits) }
         transition(to: outcome)
+    }
+
+    /// The file is closed and the take ended cleanly. Failed takes never get
+    /// here, and neither do recovered ones: Recover Recordings doesn't stop.
+    /// Values only: no file-system call stands between the close and the
+    /// transition.
+    private func reportFinalizedTake(at url: URL?, traits: (format: AudioFormat, sourceKind: AudioSourceKind)?) {
+        guard let onTakeFinalized, let url, let traits, let start = recordingStartTime else { return }
+        onTakeFinalized(FinalizedTake(
+            url: url,
+            format: traits.format,
+            sourceKind: traits.sourceKind,
+            duration: clock.now.timeIntervalSince(start)
+        ))
     }
 
     /// Toggle recording state
@@ -969,6 +1004,7 @@ class RecorderViewModel: ObservableObject {
         stopTimer()
         waveformSamples = Array(repeating: 0, count: 200)
         isFinishingFailedTake = true
+        takeTraits = nil
         // The popover shows `errorMessage` inline in any `.error` state, so an
         // earlier take's text and recovery button would stand in until the
         // close reports. Show nothing rather than the wrong thing.
