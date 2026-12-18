@@ -24,7 +24,7 @@
 //  staging at all: the contract is read from the compiled model's own
 //  description, and the first load happens where the model will live.
 //
-//  Beside a take. Every step waits for the recorder's gate before it starts.
+//  Beside a take. Every step that costs anything waits for the recorder's gate.
 //  Reading, hashing and unpacking also ask between megabytes and stop when a
 //  take starts; the partial result is dropped, the archive kept, and the step
 //  starts over after the take. A Core ML call (compile, load, predict) can't
@@ -525,10 +525,11 @@ actor ModelInstaller {
     }
 
     private func compile(in staging: URL, packageBytes: Int64, required: Int64) async throws {
-        try await gate.waitUntilOpen()
         let package = staging.appending(path: ModelStore.packageName, directoryHint: .isDirectory)
         let compiled = staging.appending(path: ModelStore.compiledName, directoryHint: .isDirectory)
         try requireSpace(packageBytes, at: package, reporting: required)
+        // The last thing before the call that can't be taken back.
+        try await gate.waitUntilOpen()
         let started = ContinuousClock.now
         do {
             try await environment.compile(package, compiled)
@@ -550,9 +551,9 @@ actor ModelInstaller {
 
     /// Reads the compiled model's declared inputs, outputs and metadata, and
     /// checks them against the contract. Loads nothing: a load here would
-    /// specialise the model for a path it is about to leave.
+    /// specialise the model for a path it is about to leave. A read of well
+    /// under a millisecond, so it alone doesn't ask the gate.
     private func describeCompiledModel(in staging: URL, origin: ModelArchiveOrigin) async throws -> CompiledDescription {
-        try await gate.waitUntilOpen()
         let started = ContinuousClock.now
         let description: MLModelDescription
         do {

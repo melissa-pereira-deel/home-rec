@@ -83,6 +83,32 @@ struct ModelInstallTakeGateTests {
         #expect(checks.withLock { $0 } == 3, "two attempts to unpack, one compile")
     }
 
+    @Test func aTakeThatStartsJustBeforeTheCompileHoldsItBack() async throws {
+        let rig = try ModelInstallRig()
+        defer { rig.cleanup() }
+        let gate = ModelInstallGate()
+        gate.set(isOpen: true)
+        // The second free-space check belongs to the compile.
+        let checks = OSAllocatedUnfairLock(initialState: 0)
+        rig.spy.set {
+            $0.available = {
+                if checks.withLock({ $0 += 1; return $0 }) == 2 { gate.set(isOpen: false) }
+                return 1 << 50
+            }
+        }
+        let installer = ModelInstaller(store: rig.store, gate: gate, environment: rig.spy.environment)
+        let staging = try stage(rig)
+        let origin = ModelArchiveOrigin.catalog(rig.entry)
+
+        let install = Task { try await installer.install(stagedIn: staging, from: origin) }
+        await waitUntil("the compile to wait") { gate.waiterCount == 1 }
+        #expect(rig.names(staging.lastPathComponent) == ["archive.aar", "model.mlpackage"])
+        #expect(rig.spy.compileCount == 0)
+        gate.set(isOpen: true)
+        _ = try await install.value
+        #expect(rig.spy.compileCount == 1)
+    }
+
     /// Core ML can't be interrupted: the compile ends by itself, and nothing
     /// follows it until the take does.
     @Test func aTakeThatStartsDuringTheCompileStopsTheNextStep() async throws {
@@ -124,6 +150,7 @@ struct ModelInstallTakeGateTests {
         await waitUntil("the commit") { gate.waiterCount == 1 }
 
         #expect(rig.receipt() != nil)
+        #expect(rig.receipt()?.warmedOnOSBuild == nil, "quitting now would lose the warm-up for good")
         #expect(rig.spy.loadCount == 0)
         gate.set(isOpen: true)
         _ = try await install.value
