@@ -213,7 +213,7 @@ nonisolated final class StemWriter {
     /// Takes the next block. It must start where the previous one ended, carry
     /// exactly the layout's stems at the request's rate and channel count, and
     /// hold only finite samples.
-    func write(_ block: StemBlock) throws {
+    func append(_ block: StemBlock) throws {
         guard state == .encoding || state == .measuring else { throw StemWriterError.writeFailed }
         guard block.startFrame == nextFrame,
               block.endFrame <= frameCount,

@@ -151,7 +151,7 @@ nonisolated struct StemRenderJob: Sendable {
                             checkedAt = writer.bytesWritten
                         }
                         let wasEncoding = writer.isEncoding
-                        try writer.write(block)
+                        try writer.append(block)
                         if wasEncoding, !writer.isEncoding {
                             // Pass A just passed the ceiling: a re-run follows.
                             progress.addPass()

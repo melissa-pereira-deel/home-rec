@@ -254,3 +254,9 @@ jobs:
 
       - name: Check documented facts
         run: scripts/check-docs.sh
+
+      - name: Docs-check guards still fail when they should
+        # A guard that can no longer fail looks exactly like a passing one.
+        # This seeds each Stems violation into a temporary copy of the repo
+        # and expects check-docs.sh to catch it (BL-189j-a).
+        run: scripts/tests/check-docs-stems.sh
