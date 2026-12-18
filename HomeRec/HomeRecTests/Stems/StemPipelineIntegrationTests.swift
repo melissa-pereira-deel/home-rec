@@ -82,7 +82,7 @@ struct StemPipelineIntegrationTests {
     // STFT framing at each segment's edges, see `CoreMLSeparationEngineTests`);
     // the writer adds 16-bit TPDF or 24-bit rounding on top. Measured here:
     // 56.7 dB for WAV and 56.8 dB for FLAC; the bar is about 10 dB under.
-    // Mutation: see the report of BL-189 wave-2 integration.
+    // Mutation measured: the bass stem written as silence, 10.1 dB.
     @Test("A real take becomes a committed stems folder of four files at its exact length, rate and format, summing back to it",
           arguments: [AudioFormat.wav, .flac])
     func aTakeBecomesACommittedStemsFolder(_ format: AudioFormat) async throws {
@@ -166,8 +166,10 @@ struct StemPipelineIntegrationTests {
             seen.cancelledAtStart = rig.runner.isCurrentAttemptCancelled
             // A segment in flight is waited out, as Core ML's would be.
             predictions.release()
-            seen.engineIdleDuringStart = await rig.engineBecomesIdle()
-            await waitUntil("the attempt to return while the take starts", timeout: StemPipelineRig.engineTimeout) {
+            // One segment's wind-down: bounded well inside the test's time
+            // allowance, so a pause that never reaches the engine fails here.
+            seen.engineIdleDuringStart = await rig.engineBecomesIdle(within: .seconds(60))
+            await waitUntil("the attempt to return while the take starts", timeout: .seconds(60)) {
                 rig.runner.currentAttempt == nil
             }
             seen.attemptReturnedDuringStart = rig.runner.currentAttempt == nil
