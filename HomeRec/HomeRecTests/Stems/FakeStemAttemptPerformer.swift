@@ -17,6 +17,7 @@
 
 import Foundation
 import os
+import Testing
 @testable import HomeRec
 
 nonisolated final class FakeStemAttemptPerformer: StemAttemptPerforming {
@@ -90,10 +91,13 @@ nonisolated final class FakeStemAttemptPerformer: StemAttemptPerforming {
 
     // MARK: StemAttemptPerforming
 
+    @concurrent
     func perform(
         _ work: StemAttemptWork,
         report: @escaping @Sendable (StemAttemptReport) -> Void
     ) async throws -> StemAttemptOutput {
+        // The runner calls from the main actor; a performer must never run there.
+        #expect(pthread_main_np() == 0, "the performer ran on the main thread")
         let script = state.withLock { state -> Script in
             state.performs += 1
             state.works.append(work)

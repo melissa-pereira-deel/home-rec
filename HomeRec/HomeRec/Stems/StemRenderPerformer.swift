@@ -46,6 +46,7 @@ nonisolated struct StemRenderPerformer: StemAttemptPerforming {
         self.encoderFactory = encoderFactory
     }
 
+    @concurrent
     func perform(
         _ work: StemAttemptWork,
         report: @escaping @Sendable (StemAttemptReport) -> Void

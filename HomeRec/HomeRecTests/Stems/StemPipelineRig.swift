@@ -200,10 +200,13 @@ nonisolated final class RecordingPerformer: StemAttemptPerforming {
         reports[index].compactMap { if case .gainChosen(let gain) = $0 { gain } else { nil } }
     }
 
+    @concurrent
     func perform(
         _ work: StemAttemptWork,
         report: @escaping @Sendable (StemAttemptReport) -> Void
     ) async throws -> StemAttemptOutput {
+        // The runner calls from the main actor; a performer must never run there.
+        #expect(pthread_main_np() == 0, "the performer ran on the main thread")
         let index = state.withLock { state -> Int in
             state.works.append(work)
             state.reports.append([])

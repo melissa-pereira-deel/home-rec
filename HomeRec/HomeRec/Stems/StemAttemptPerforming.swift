@@ -122,7 +122,13 @@ nonisolated enum StemAttemptError: Error, Sendable, Equatable {
 /// - Report `.gainChosen` as soon as the measuring pass has chosen a gain.
 /// - Never block a concurrency-pool thread for long: heavy compute belongs
 ///   to the engine's own executor, and file I/O must not wait on a lock.
+///
+/// `@concurrent`, because the runner calls from the main actor: under
+/// approachable concurrency a plain `nonisolated async` requirement would
+/// inherit that isolation, and a conformer would separate and write on the
+/// main thread, beside a live take's UI.
 nonisolated protocol StemAttemptPerforming: Sendable {
+    @concurrent
     func perform(
         _ work: StemAttemptWork,
         report: @escaping @Sendable (StemAttemptReport) -> Void
