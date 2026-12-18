@@ -10,6 +10,11 @@
 //  a status, headers, a body in chunks, a redirect, an error before or partway
 //  through the body, or a pause at a byte offset until the test releases it.
 //
+//  Like a real connection, a server stops sending while the client's task is
+//  suspended (a full TCP window): it counts the body bytes it has handed over
+//  and how often it was made to stop, so a test can see whether a client holds
+//  back a server that is faster than its disk.
+//
 //  Chosen over a local socket server because it needs no port, is
 //  deterministic on a loaded CI machine and runs under the Thread Sanitizer.
 //  Its blind spot is real TLS and a real CDN's redirect and Range handling,
@@ -66,6 +71,8 @@ nonisolated final class StubServer: Sendable {
         var handler: Handler
         var parked: [@Sendable () -> Void] = []
         var pauses = 0
+        var bytesSent: Int64 = 0
+        var stalls = 0
     }
 
     private let state: OSAllocatedUnfairLock<State>
@@ -105,6 +112,12 @@ nonisolated final class StubServer: Sendable {
     /// How many times a reply has stopped at its `pauseAfter`.
     var pauses: Int { state.withLock { $0.pauses } }
 
+    /// Body bytes handed to clients so far, over every reply.
+    var bytesSent: Int64 { state.withLock { $0.bytesSent } }
+
+    /// How many times a reply had to wait for a suspended task.
+    var stalls: Int { state.withLock { $0.stalls } }
+
     /// Replaces the handler for later requests.
     func setHandler(_ handler: @escaping Handler) {
         state.withLock { $0.handler = handler }
@@ -126,6 +139,10 @@ nonisolated final class StubServer: Sendable {
         }
         return handler(request, index)
     }
+
+    fileprivate func sent(_ count: Int) { state.withLock { $0.bytesSent += Int64(count) } }
+
+    fileprivate func stalled() { state.withLock { $0.stalls += 1 } }
 
     fileprivate func park(_ resume: @escaping @Sendable () -> Void) {
         state.withLock {
@@ -184,8 +201,18 @@ nonisolated final class StubURLProtocol: URLProtocol, @unchecked Sendable {
     }
 
     private func sendBody(_ reply: StubReply, from offset: Int, hasPaused: Bool, server: StubServer,
-                          endDeadline: DispatchTime? = nil) {
+                          endDeadline: DispatchTime? = nil, isStalled: Bool = false) {
         guard !isStopped else { return }
+        if task?.state == .suspended {
+            // A task is created suspended and can still read as such when its
+            // first reply starts; only a stop after that is back-pressure.
+            if !isStalled, offset > 0 { server.stalled() }
+            queue.asyncAfter(deadline: .now() + .milliseconds(1)) {
+                self.sendBody(reply, from: offset, hasPaused: hasPaused, server: server,
+                              endDeadline: endDeadline, isStalled: true)
+            }
+            return
+        }
         let limit = min(reply.cutAfter ?? reply.body.count, reply.body.count)
         if let pause = reply.pauseAfter, !hasPaused, offset >= pause {
             server.park { [self] in
@@ -210,6 +237,7 @@ nonisolated final class StubURLProtocol: URLProtocol, @unchecked Sendable {
         }
         let chunkEnd = min(offset + reply.chunkSize, limit)
         let end = if let pause = reply.pauseAfter, !hasPaused, offset < pause { min(chunkEnd, pause) } else { chunkEnd }
+        server.sent(end - offset)
         client?.urlProtocol(self, didLoad: reply.body.subdata(in: offset..<end))
         queue.async { self.sendBody(reply, from: end, hasPaused: hasPaused, server: server) }
     }

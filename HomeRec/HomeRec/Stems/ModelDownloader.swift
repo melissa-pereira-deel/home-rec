@@ -53,6 +53,12 @@
 //  delegate only forwards events into an `AsyncThrowingStream`, so no state is
 //  shared between threads and the types are `Sendable` without `@unchecked`.
 //
+//  Memory. That stream has no limit of its own, so a network faster than the
+//  disk would pile the archive up in RAM. `TransferFlow` counts the bytes that
+//  have arrived and are not yet written, suspends the task above
+//  `maximumBufferedBytes` and resumes it at `resumeBufferedBytes`: the
+//  connection's receive window fills and the server waits for the disk.
+//
 
 import CryptoKit
 import Foundation
@@ -262,6 +268,11 @@ nonisolated final class ModelDownloader: ModelDownloading {
     /// The largest single write, so a large chunk never turns into one long
     /// write while a take may be recording to the same disk.
     static let maximumWriteBytes = 1 << 20
+    /// Once this much has arrived and not yet been written, the network is
+    /// held back until the disk catches up.
+    static let maximumBufferedBytes = 4 << 20
+    /// The network is let go again at or below this.
+    static let resumeBufferedBytes = 1 << 20
 
     private let store: ModelStore
     private let environment: ModelDownloadEnvironment
@@ -461,11 +472,12 @@ private nonisolated struct Transfer: Sendable {
         }
 
         let (events, continuation) = AsyncThrowingStream<TransferEvent, any Error>.makeStream()
+        let flow = TransferFlow()
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
         queue.qualityOfService = .utility
         let session = URLSession(configuration: environment.makeConfiguration(),
-                                 delegate: TransferDelegate(continuation: continuation),
+                                 delegate: TransferDelegate(continuation: continuation, flow: flow),
                                  delegateQueue: queue)
         // Invalidating releases the delegate, which the session holds strongly.
         defer { session.invalidateAndCancel() }
@@ -482,6 +494,7 @@ private nonisolated struct Transfer: Sendable {
                 try state.accept(head, isResume: isResume, sink: sink)
             case .data(let data):
                 try state.append(data, sink: sink, fileFailure: fileFailure)
+                flow.wrote(data.count, of: task)
                 if state.received >= state.nextDiskCheck {
                     state.nextDiskCheck += environment.diskRecheckInterval
                     let remaining = entry.archiveBytes - state.received + entry.installedBytes
@@ -674,13 +687,51 @@ private nonisolated enum TransferEvent: Sendable {
     case insecureRedirect
 }
 
+/// Holds the network back while the disk is behind.
+///
+/// The task is suspended and resumed inside the lock, so the two can never
+/// reach it in the wrong order (a late suspend after its resume would leave the
+/// transfer stopped with nothing left to restart it). Neither call waits or
+/// calls back.
+private nonisolated final class TransferFlow: Sendable {
+    private struct State {
+        var buffered = 0
+        var isHeldBack = false
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    /// `count` bytes arrived and are waiting to be written.
+    func received(_ count: Int, by task: URLSessionTask) {
+        state.withLock { state in
+            state.buffered += count
+            guard !state.isHeldBack, state.buffered >= ModelDownloader.maximumBufferedBytes else { return }
+            state.isHeldBack = true
+            task.suspend()
+        }
+    }
+
+    /// `count` of those bytes are on disk.
+    func wrote(_ count: Int, of task: URLSessionTask) {
+        state.withLock { state in
+            state.buffered -= count
+            guard state.isHeldBack, state.buffered <= ModelDownloader.resumeBufferedBytes else { return }
+            state.isHeldBack = false
+            task.resume()
+        }
+    }
+}
+
 /// Forwards one task's callbacks, in order, into a stream. Holds nothing
-/// mutable; the session's serial delegate queue keeps the events ordered.
+/// mutable of its own; the session's serial delegate queue keeps the events
+/// ordered.
 private nonisolated final class TransferDelegate: NSObject, URLSessionDataDelegate, Sendable {
     let continuation: AsyncThrowingStream<TransferEvent, any Error>.Continuation
+    let flow: TransferFlow
 
-    init(continuation: AsyncThrowingStream<TransferEvent, any Error>.Continuation) {
+    init(continuation: AsyncThrowingStream<TransferEvent, any Error>.Continuation, flow: TransferFlow) {
         self.continuation = continuation
+        self.flow = flow
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
@@ -696,6 +747,8 @@ private nonisolated final class TransferDelegate: NSObject, URLSessionDataDelega
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        // Counted before it is yielded, so the reader can never count it out first.
+        flow.received(data.count, by: dataTask)
         continuation.yield(.data(data))
     }
 
