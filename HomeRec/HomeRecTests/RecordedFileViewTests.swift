@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import SwiftUI
 import Testing
 @testable import HomeRec
 
@@ -147,6 +148,24 @@ struct RecordedFileViewTests {
         #expect(hour.summary == "60:01  ·  " + size)
         #expect(RecordingDetails(duration: .nan, bytes: 42).summary == size)
         #expect(RecordingDetails(duration: nil, bytes: 42).summary == size)
+    }
+
+    @Test("Permission recovery leaves room for the header when a recording is restored")
+    func restoredFileHeight() {
+        let model = RecorderViewModel(
+            controller: MockRecordingControlling(), permissions: MockPermissionProviding(.denied),
+            clock: ManualClock(), audioSource: MockAudioSourceProviding(),
+            installLocation: MockInstallLocationProviding(), notificationCenter: NotificationCenter()
+        )
+        let url = URL(fileURLWithPath: "/tmp/last.wav")
+        model.lastRecordingURL = url
+        let controls = NSHostingView(rootView: RecordingControls(compact: false)
+            .environmentObject(model).frame(width: 370))
+        let file = NSHostingView(rootView: RecordedFileView(
+            url: url, drag: nil, compact: false, reveal: {}
+        ))
+        #expect(model.showsRecordingControls)
+        #expect(controls.fittingSize.height == file.fittingSize.height)
     }
 
     @Test("The destination for the next take never retargets the completed file")

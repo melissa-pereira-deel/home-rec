@@ -80,12 +80,14 @@ between control frames, independent of the visible height of the text.
 | Gap from filename group to Finder target | 4 | 4 |
 | Finder label, Archivo medium | 12 | 11 |
 | Finder hit height / horizontal inset per side | 28 / 8 | 28 / 8 |
-| Minimum controls stack height | 132, top aligned | Content height |
+| Minimum controls stack height | 132 when recording is available, otherwise content height | Content height |
 
 Center the filename directly above Show in Finder. Keep the space between
 them clear of captions and icons. Use medium weight for the folder name
 and secondary ink for “Save to” and its chevron. Reserve the main-window
-space before a file exists so Record stays still.
+space before a file exists so Record stays still. When permission is missing,
+the destination disappears. Size the remaining file controls to their content
+so the permission actions and window header stay visible.
 
 ### Soft filename treatment
 

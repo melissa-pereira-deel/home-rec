@@ -17,9 +17,9 @@ struct RecordingControls: View {
                 }
             }
         }
-        // Reserve the filename and Finder button on the fixed-size window so the record
-        // button doesn't jump after saving. The popover sizes to its content.
-        .frame(maxWidth: .infinity, minHeight: compact ? nil : 132, alignment: .top)
+        // Keep Record stationary after a save. Permission recovery has no
+        // destination row, so let the remaining file controls fit their content.
+        .frame(maxWidth: .infinity, minHeight: compact || !model.canRecord ? nil : 132, alignment: .top)
     }
 
     private var destination: some View {
