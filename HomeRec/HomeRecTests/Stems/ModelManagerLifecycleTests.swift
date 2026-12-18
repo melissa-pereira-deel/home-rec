@@ -83,6 +83,28 @@ struct ModelManagerLifecycleTests {
         #expect(rig.manager.state == .notInstalled)
     }
 
+    /// The cancelled model is still on disk until its work has cleaned up, and
+    /// must not be found there meanwhile.
+    @Test func aRefreshWhileACancelledInstallCleansUpDoesNotFindItsModel() async throws {
+        let rig = try ModelInstallRig()
+        defer { rig.cleanup() }
+        let load = HoldPoint()
+        rig.spy.set { $0.beforeLoad = { _ in await load.pass() } }
+        await rig.launch()
+        rig.manager.startDownload(rig.entry)
+        await waitUntil("the warm-up") { load.arrivals == 1 }
+        rig.manager.cancel()
+        let log = StateLog(rig.manager)
+
+        let refresh = Task { await rig.manager.refresh() }
+        await settle()
+        load.open()
+        await refresh.value
+
+        #expect(log.phases == ["notInstalled"])
+        #expect(rig.names() == [ModelStore.acknowledgmentsName])
+    }
+
     /// A compile can't be stopped, so a new install may begin under it. It
     /// must not prepare until the old one has cleaned up.
     @Test func downloadingAgainWhileACancelledCompileIsStillRunning() async throws {

@@ -402,6 +402,10 @@ final class ModelManager: ObservableObject, ModelInstalling {
     /// comes forward; does nothing during an install.
     func refresh() async {
         guard subject.value != nil, current == nil, !isTerminating else { return }
+        // A cancelled install may have a model on disk that it is about to
+        // delete; until it has, the store would show one the user declined.
+        await lastTask?.value
+        guard current == nil, !isTerminating else { return }
         await reread()
     }
 
