@@ -58,10 +58,9 @@ jobs:
     runs-on: macos-26
     # Without this, GitHub's default is SIX HOURS. A single hung test then
     # quietly consumes the runner budget and leaves no log to diagnose from.
-    # The suite completes in 2-3 minutes; 20 is generous headroom that still
-    # fails fast.
-    # Both passes run one test at a time, so the job needs more than a
-    # parallel run did.
+    # Both passes run one test at a time, the sanitizer one several times
+    # slower, so this is headroom over minutes, not a target. A single stuck
+    # test is ended much sooner by the per-test allowance below.
     timeout-minutes: 45
 
     steps:
