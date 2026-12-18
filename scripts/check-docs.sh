@@ -17,10 +17,12 @@
 # Be clear about what that CI run is worth. On a clean checkout the script can
 # only check what is public: the code invariants that need no doc to compare
 # against (sandbox off, the .screen handler, the version settings, the
-# nonisolated encoders), the rot guards against README.md, and the release
-# evidence in README.md and docs/manual-acceptance.md. Everything it verifies
-# against CLAUDE.md or private/tech-debt.md is verified only where those files
-# exist — on the maintainer's machine. A green CI run says nothing about them.
+# nonisolated encoders), the rot guards against README.md, the Stems
+# disclosure guards (all public; the live Privacy page only with --release),
+# and the release evidence in README.md and docs/manual-acceptance.md.
+# Everything it verifies against CLAUDE.md or private/tech-debt.md is verified
+# only where those files exist — on the maintainer's machine. A green CI run
+# says nothing about them.
 
 set -uo pipefail
 
@@ -227,6 +229,219 @@ else
   [ "$lines" -le 200 ] \
     && ok "CLAUDE.md is $lines lines (target: under 200)" \
     || bad "CLAUDE.md is $lines lines — over the 200-line target, which reduces instruction adherence"
+fi
+
+echo
+
+# --- Stems disclosure (BL-189) -----------------------------------------------
+# Stem separation merges to main dark, behind one compile-time constant, so a
+# release cut at any moment ships none of it and the docs stay true unchanged.
+# Turning it on is one commit that must change the README, NOTICE, Credits and
+# CHANGELOG with it. A pairing kept by memory is the kind that broke in BL-179,
+# so these checks make it mechanical in both directions: a dark build whose
+# docs already describe the model download is as wrong as a shipping build
+# whose docs deny it.
+#
+# The rules the feature brings to the whole repo live here too — the copy it
+# may never use, the one file allowed to reach the network, what may be
+# committed, no blocking waits in its code — so each has exactly one list.
+echo "Stems disclosure:"
+
+stems_feature=HomeRec/HomeRec/Stems/StemsFeature.swift
+stems_downloader=HomeRec/HomeRec/Stems/ModelDownloader.swift
+stems_fixtures=HomeRec/HomeRecTests/Fixtures/Stems
+stems_credits=HomeRec/HomeRec/Credits.rtf
+stems_old_claim="one kind of network request"
+stems_marker="only if you turn on Stems"
+# NOTICE's line for the separation model, which the About panel's Credits must
+# repeat once Stems ships. Its wording follows the model's licence decision, so
+# the commit that flips isShipping sets it; while it is empty, a flip fails.
+stems_model_line=""
+
+# Docs wrap lines wherever an editor put them; compare on single spaces.
+flat() { tr -s '[:space:]' ' ' < "$1"; }
+
+# Read the declaration, never a comment quoting it, and insist on exactly one
+# in the expected form. A rename or a second declaration must stop the guards
+# that depend on the flag loudly — guessing "false" would pass a shipping build
+# whose docs still deny the download.
+stems_flag=
+if [ ! -f "$stems_feature" ]; then
+  bad "$stems_feature is missing; the Stems flag cannot be read"
+else
+  flag_decls=$(grep -E 'static[[:space:]]+(let|var)[[:space:]]+isShipping([^A-Za-z0-9_]|$)' "$stems_feature" \
+    | grep -vE '^[[:space:]]*//')
+  flag_re='^[[:space:]]*static let isShipping[[:space:]]*=[[:space:]]*(true|false)[[:space:]]*$'
+  if [ "$(printf '%s' "$flag_decls" | grep -c .)" -eq 1 ] && [[ "$flag_decls" =~ $flag_re ]]; then
+    stems_flag=${BASH_REMATCH[1]}
+    ok "StemsFeature.isShipping is $stems_flag"
+  else
+    bad "Could not read one \`static let isShipping = true|false\` line from $stems_feature; the flag checks below are not run"
+  fi
+fi
+
+# 1. Banned copy. The feature splits a person's own recordings. Copy that
+# sells it as stripping vocals out of other people's music, or names the
+# services that music comes from, invites exactly the use the guardrails rule
+# out. One list for every file a user reads; no allowlist, because there were
+# no hits when it was added.
+stems_banned_copy=(
+  karaoke acapella "a cappella" "remove vocals" "vocal remover" instrumental
+  "any song" Spotify "Apple Music" YouTube SoundCloud Tidal Deezer
+)
+banned_args=()
+for phrase in "${stems_banned_copy[@]}"; do banned_args+=(-e "$phrase"); done
+copy_files=(README.md CHANGELOG.md)
+while IFS= read -r f; do
+  copy_files+=("$f")
+done < <(git -c core.quotePath=false ls-files -- '*.strings' '*.xcstrings' 2>/dev/null)
+banned_hits=$(
+  grep -rHniF --include='*.swift' "${banned_args[@]}" HomeRec/HomeRec
+  grep -HniF "${banned_args[@]}" "${copy_files[@]}"
+)
+if [ -z "$banned_hits" ]; then
+  ok "No banned Stems copy in the app's Swift, README, CHANGELOG or strings files"
+else
+  bad "Banned Stems copy (karaoke, vocal removal, streaming services…):"
+  printf '%s\n' "$banned_hits" | sed 's/^/      /'
+fi
+
+# 2–4. The flag against what the docs say.
+if [ -n "$stems_flag" ]; then
+  readme_claims_one=0
+  readme_has_marker=0
+  flat README.md | grep -qF "$stems_old_claim" && readme_claims_one=1
+  flat README.md | grep -qF "$stems_marker" && readme_has_marker=1
+
+  if [ "$stems_flag" = false ]; then
+    [ "$readme_claims_one" -eq 1 ] \
+      && ok "Stems is dark and README still says \"$stems_old_claim\"" \
+      || bad "Stems is dark, but README no longer says \"$stems_old_claim\"; the docs describe a download this build cannot make"
+    note "Stems is dark: NOTICE and Credits need no model line yet"
+  else
+    [ "$readme_claims_one" -eq 0 ] \
+      && ok "Stems ships and README no longer says \"$stems_old_claim\"" \
+      || bad "Stems ships, but README still says \"$stems_old_claim\""
+    [ "$readme_has_marker" -eq 1 ] \
+      && ok "README says \"$stems_marker\"" \
+      || bad "Stems ships, but README does not say \"$stems_marker\""
+    if [ -z "$stems_model_line" ]; then
+      bad "Stems ships, but stems_model_line in this script is empty; set it to NOTICE's model line in the flip commit"
+    else
+      for f in NOTICE "$stems_credits"; do
+        if [ ! -f "$f" ]; then
+          bad "Stems ships, but $f is missing"
+        elif flat "$f" | grep -qF "$stems_model_line"; then
+          ok "$f carries the model line"
+        else
+          bad "Stems ships, but $f lacks the model line: $stems_model_line"
+        fi
+      done
+    fi
+  fi
+
+  # Unreleased notes become the update dialog's text. Dark work in them would
+  # announce a feature the release does not contain (review G3).
+  unreleased=$(awk '/^## \[Unreleased\]/ { on = 1; next } on && /^## / { exit } on { print }' CHANGELOG.md)
+  stems_notes=$(printf '%s\n' "$unreleased" | grep -iwE 'stems?')
+  if [ "$stems_flag" = true ]; then
+    ok "Stems ships, so CHANGELOG [Unreleased] may describe it"
+  elif [ -z "$stems_notes" ]; then
+    ok "CHANGELOG [Unreleased] does not mention Stems while it is dark"
+  else
+    bad "CHANGELOG [Unreleased] mentions Stems while it is dark:"
+    printf '%s\n' "$stems_notes" | sed 's/^/      /'
+  fi
+
+  # 5. The live Privacy page, in --release only: CI must never depend on the
+  # network, and a candidate is not yet public. Everything except a page that
+  # proves the disclosure fails, so an outage cannot wave a release through.
+  if [ "$mode" = release ] && [ "$stems_flag" = true ]; then
+    privacy_url=${HOME_REC_PRIVACY_URL:-https://homerec.app/privacy}
+    if page=$(curl -fsSL --max-time 30 "$privacy_url" 2>/dev/null) && [ -n "$page" ]; then
+      page=$(printf '%s' "$page" | sed -e 's/<[^>]*>/ /g' | tr -s '[:space:]' ' ')
+      if ! grep -qiF "$stems_marker" <<< "$page"; then
+        bad "Privacy page $privacy_url lacks \"$stems_marker\""
+      elif grep -qiF "$stems_old_claim" <<< "$page"; then
+        bad "Privacy page $privacy_url still says \"$stems_old_claim\""
+      else
+        ok "Privacy page $privacy_url discloses the model download"
+      fi
+    else
+      bad "Could not fetch $privacy_url; the Stems privacy check fails closed"
+    fi
+  elif [ "$mode" = release ]; then
+    note "Stems is dark: the live Privacy page is not checked"
+  elif [ "$stems_flag" = true ]; then
+    note "The live Privacy page is checked only with --release"
+  fi
+else
+  note "Stems flag unreadable: README, NOTICE, Credits, CHANGELOG and Privacy checks skipped"
+fi
+
+# 6–7 read what git tracks, so untracked local models (.claude/stems/) are
+# ignored. Without a repository they cannot run, and must not pass silently.
+if ! tracked=$(git -c core.quotePath=false ls-files 2>/dev/null); then
+  bad "Not a git checkout: the network, fixture and model checks need git ls-files"
+else
+  # 6. Network allowlist. The app's only request today is Sparkle's, made in
+  # Sparkle's own code. The model download is the second, and the docs
+  # describe exactly that one, so it may happen in one file. Comment lines are
+  # skipped so a note about the API is not mistaken for a use of it.
+  net_pattern='URLSession|URLRequest|NSURLConnection|NWConnection|NWListener|NWBrowser|NWPathMonitor|import[[:space:]]+Network|CFSocket|CFStreamCreatePairWithSocket|import[[:space:]]+WebKit|WKWebView'
+  net_files=$(grep -rnE --include='*.swift' "$net_pattern" HomeRec/HomeRec \
+    | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' | cut -d: -f1 | sort -u)
+  net_other=$(printf '%s\n' "$net_files" | grep -vxF "$stems_downloader" | grep .)
+  if [ -n "$net_other" ]; then
+    bad "Networking APIs outside $stems_downloader:"
+    printf '%s\n' "$net_other" | sed 's/^/      /'
+  elif [ -n "$net_files" ]; then
+    ok "Networking APIs appear only in $stems_downloader"
+  else
+    ok "No networking APIs in the app target ($stems_downloader is the only file allowed them)"
+  fi
+
+  # 7. Fixtures and weights. This repository is public: no recorded or
+  # third-party audio, nothing from MUSDB, and no model weights. Test models
+  # are small synthetic .aar archives, and only in the fixtures folder, whose
+  # size is capped because every regeneration stays in git history for good.
+  tracked_audio=$(grep -iE '\.(wav|flac|m4a|mp3|aif|aiff|aifc|caf|mp4)$' <<< "$tracked")
+  [ -z "$tracked_audio" ] \
+    && ok "No tracked audio files" \
+    || { bad "Tracked audio files (generate fixtures in test code instead):"; printf '%s\n' "$tracked_audio" | sed 's/^/      /'; }
+  tracked_musdb=$(grep -i 'musdb' <<< "$tracked")
+  [ -z "$tracked_musdb" ] \
+    && ok "No tracked path mentions MUSDB" \
+    || { bad "Tracked paths mention MUSDB:"; printf '%s\n' "$tracked_musdb" | sed 's/^/      /'; }
+  tracked_models=$(grep -iE '\.(mlpackage|mlmodelc)(/|$)|\.mlmodel$' <<< "$tracked")
+  [ -z "$tracked_models" ] \
+    && ok "No tracked Core ML models (.mlpackage, .mlmodel, .mlmodelc)" \
+    || { bad "Tracked Core ML models:"; printf '%s\n' "$tracked_models" | sed 's/^/      /'; }
+  stray_aar=$(grep -iE '\.aar$' <<< "$tracked" | grep -vF "$stems_fixtures/")
+  [ -z "$stray_aar" ] \
+    && ok "Every tracked .aar is under $stems_fixtures/" \
+    || { bad "Tracked .aar outside $stems_fixtures/:"; printf '%s\n' "$stray_aar" | sed 's/^/      /'; }
+  fixture_bytes=$(git ls-files -s -- "$stems_fixtures" | awk '{ print $2 }' \
+    | git cat-file --batch-check='%(objectsize)' | awk '{ s += $1 } END { print s + 0 }')
+  [ "$fixture_bytes" -le 4194304 ] \
+    && ok "$stems_fixtures/ is $fixture_bytes bytes (limit 4 MiB)" \
+    || bad "$stems_fixtures/ is $fixture_bytes bytes, over the 4 MiB limit"
+fi
+
+# 8. No blocking waits in stems code. Separation runs on the Swift concurrency
+# pool beside a live recording, and one parked pool thread can starve the work
+# that keeps a take alive. Scoped to Stems/, because the M4A encoder waits on
+# a DispatchGroup by design, on its own queue, off the pool. An awaited
+# `.wait()` suspends rather than blocks, and `.wait(` after a space is an enum
+# case, so neither counts.
+blocking=$(grep -rnE --include='*.swift' 'DispatchSemaphore|usleep\(|Thread\.sleep|[A-Za-z0-9_)?!]\.wait\(' HomeRec/HomeRec/Stems \
+  | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' \
+  | grep -vE 'await[[:space:]]+[A-Za-z_][A-Za-z0-9_.?!]*\.wait\(')
+if [ -z "$blocking" ]; then
+  ok "No semaphores, sleeps or blocking waits in HomeRec/HomeRec/Stems/"
+else
+  bad "Blocking waits in stems code (suspend with async/await instead):"
+  printf '%s\n' "$blocking" | sed 's/^/      /'
 fi
 
 echo
