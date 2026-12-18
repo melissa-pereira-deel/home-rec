@@ -465,7 +465,8 @@ fi
 # `NSString`'s appendingPathComponent only joins text, so `as NSString)` is let
 # through. Whole files are read, so an argument list may span lines; a nested
 # call's `isDirectory:` does not count for the outer one.
-hidden_io=$(find HomeRec/HomeRec/Stems -name '*.swift' -exec perl -0777 -ne '
+# Through xargs, because GNU find refuses a second `{}`, and the script has some.
+hidden_io=$(find HomeRec/HomeRec/Stems -name '*.swift' -print0 | xargs -0 perl -0777 -ne '
   my ($file, $text) = ($ARGV, $_);
   $text =~ s{^([ \t]*)//[^\n]*}{$1}mg;
   $text =~ s{[ \t]//[^\n"]*$}{}mg;
@@ -483,7 +484,7 @@ hidden_io=$(find HomeRec/HomeRec/Stems -name '*.swift' -exec perl -0777 -ne '
   while ($text =~ m{\.(?:standardizedFileURL|standardized|standardize\(\)|standardizingPath|resolvingSymlinksInPath|resolveSymlinksInPath)\b}g) {
     $report->($-[0], $&);
   }
-' {} +)
+')
 hidden_io_status=$?
 if [ "$hidden_io_status" -ne 0 ]; then
   bad "Could not search HomeRec/HomeRec/Stems/ for hidden disk access (is perl installed?)"
