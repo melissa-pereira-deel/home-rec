@@ -221,6 +221,13 @@ below. A Debug build cannot answer it.
       reopen. In the window and popover, **Show in Finder** selects that
       file, and dragging the button does nothing. Move the file away and
       click the button. It disappears and stays gone after relaunch.
+- [ ] **Recording control layout** — compare both sizes with the
+      [action and icon guide](action-buttons.md). Check a long folder name,
+      exactly one folder and chevron, a text-only file action, and a stable
+      Record position before and after saving. With keyboard navigation on,
+      focus each control. Check the menu opens and Escape cancels. Verify the
+      tooltip on file focus, the filename and drag hint in VoiceOver, and
+      reveal-only wording on relaunch.
 - [ ] **Choose the next destination** — open and change the save folder from
       each view. Both views and Settings reflect the choice. Show in Finder
       still selects the previous file. Record again, confirm the new folder

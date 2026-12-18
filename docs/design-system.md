@@ -11,6 +11,13 @@ what we took, what we composed ourselves, and the three places we deliberately
 deviated. How the code is vendored and kept in sync is
 [design-system-vendoring.md](design-system-vendoring.md).
 
+## Buttons and recording controls
+
+Start with the [action and icon guide](action-buttons.md) when adding or
+changing a control. It covers which buttons take symbols, what callers can
+customize, and how the destination menu and last-file action work in both
+the main window and menu bar popover.
+
 ## The shape of it
 
 ```
@@ -21,9 +28,9 @@ Adapters    DesignSystem/Adapters/            app-owned: everything below
 ```
 
 Vendored files are byte-identical to upstream and never edited (one recorded
-exception, below). Everything the app decided for itself lives in `Adapters/`
-and is named without the `Glass` prefix's upstream meaning — see the vendoring
-doc for that convention.
+exception, below). Shared theme and surface adaptations live in `Adapters/`.
+Recorder-specific compositions such as `RecordingControls` and `RecordedFileView`
+live alongside the screens that use them. See the vendoring doc for naming rules.
 
 Theme plumbing: `GlassTheme` rides the SwiftUI environment (`\.glassTheme`,
 default `.standard`). Every surface root applies `.homeRecTheme()`
@@ -42,19 +49,11 @@ menu-bar icon (follows the menu bar), `NSOpenPanel` and TCC prompts
 
 ## The background colour
 
-Two grounds exist, and choosing between them is the recurring decision:
-
-| Ground | What it is | Where |
-|---|---|---|
-| `GlassWindowGround` | Real glass: desktop-sampling blur + tint (below) | Main window only |
-| `GlassFlatGround` | Opaque fill of `ground` = **`#0D1119`** | Menu-bar popover, onboarding sheet, install-notice panel, recovery window |
-
-The rule behind the split: **glass needs something to sample, and only the main
-window has it** (the desktop behind a non-opaque window). The popover cannot
-take glass because `NSPopover` already draws its own vibrancy — a second
-material is two blurs over unknown content, which reads as mud. Sheets and
-panels sit inside or over other surfaces and take the flat ground for the same
-reason.
+The window, menu bar popover, Settings, onboarding, install notice and
+recovery window all use `GlassWindowGround`. An opaque fill over a popover
+hid its vibrancy and made the same controls look darker than in the main
+window. The small file tooltip uses its own opaque background for legibility
+when it extends past the popover.
 
 The upstream mesh backdrop (`GlassBackdrop`, a 3×3 `MeshGradient`) is vendored
 but **unused**. Its stated purpose is to give a frosted *panel* tonal variation
@@ -128,9 +127,7 @@ invalidations.
   pipeline (`WaveformDownsampler`, `AudioRecorder`) is untouched.
 - **`SettingsPopover`** — the header's settings control. Composed from
   primitives (`GlassEyebrow` + `GlassChip` row + `GlassNavLink`) because the
-  system deliberately ships no picker component. Its background is the system
-  popover material, not a Glass surface — same two-blurs rule as the menu-bar
-  popover. Hidden during a take, exactly as the old shelf was.
+  system deliberately ships no picker component. It shares the window ground. Hidden during a take, exactly as the old shelf was.
 - **`GlassPreviewFixtures`** — `#if DEBUG` sample data so vendored `#Preview`s
   compile without shipping fake data in a release build.
 

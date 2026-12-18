@@ -268,7 +268,9 @@ Home Rec/
 The design system is vendored rather than depended on, and the copy is checked
 mechanically — see [`docs/design-system-vendoring.md`](docs/design-system-vendoring.md)
 for the rules, and [`docs/design-system.md`](docs/design-system.md) for the
-visual language itself.
+visual language itself. Before changing a button, check the
+[action and icon guide](docs/action-buttons.md) for control selection, props,
+sizes, interaction states and accessibility.
 
 ## Development
 
