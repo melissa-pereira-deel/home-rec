@@ -66,6 +66,7 @@ final class StemPipelineRig {
         let dependencies = StemJobRunner.Dependencies(
             engine: { engine },
             performer: performer,
+            availableBytes: StemRenderFixtures.plentyOfSpace,
             fileSystem: files.probe.seam(),
             clock: clock,
             uptime: { [clock] in clock.now },
