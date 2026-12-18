@@ -219,8 +219,11 @@ below. A Debug build cannot answer it.
 - [ ] Mic unplugged while idle → menu shows "(not connected)", checked, disabled
 - [ ] **The last recording survives a relaunch (BL-143)** — record, stop, ⌘Q,
       reopen. In the window and popover, **Show in Finder** selects that
-      file. The filename stays still on hover and cannot be dragged. Move the file away and
-      click the button. It disappears and stays gone after relaunch.
+      file. Hover for the open hand and drag from each surface into a different
+      folder. Verify both copies match the original. Quit, replace the original
+      with another file at the same path and reopen. Drag must be unavailable.
+      Move the replacement away and click Show in Finder. The row disappears
+      and stays gone after relaunch.
 - [ ] **Installation notice** — launch a release build from a writable folder
       outside /Applications with permission granted. Check the compact amber
       banner above the headline, a 40 pt gap and a centered message. Dismiss
@@ -233,7 +236,7 @@ below. A Debug build cannot answer it.
       Record position before and after saving. With keyboard navigation on,
       focus each control. Check the menu opens and Escape cancels. Verify the
       tooltip on filename focus, full name and drag hint in VoiceOver, and
-      reveal-only behavior on relaunch. Test a name over 36 characters and
+      reveal-only behavior for a path saved by an older build. Test a name over 36 characters and
       a wide name. Each must fit one line and preserve the time and extension.
 - [ ] **Choose the next destination** — open and change the save folder from
       each view. Both views and Settings reflect the choice. Show in Finder

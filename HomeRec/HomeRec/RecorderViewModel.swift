@@ -293,7 +293,9 @@ class RecorderViewModel: ObservableObject {
         self.clock = clock ?? SystemDurationClock()
         self.defaults = defaults
         self.lastRecordingStore = lastRecordingStore
-        self.lastRecordingURL = lastRecordingStore?.load()
+        let restored = lastRecordingStore?.load()
+        self.lastRecordingURL = restored?.url
+        self.completedRecording = restored?.drag
         self.showOnboarding = !defaults.bool(forKey: onboardingCompletedKey)
         self.selectedFormat = Self.loadFormat(from: defaults, key: selectedFormatKey)
         self.controller.onStreamError = { [weak self] message in
@@ -636,7 +638,7 @@ class RecorderViewModel: ObservableObject {
             completedRecording = file
         }
         // Persist before announcing the safe transition to Sparkle.
-        lastRecordingStore?.save(lastRecordingURL)
+        lastRecordingStore?.save(lastRecordingURL, drag: completedRecording)
         transition(to: outcome)
     }
 

@@ -120,7 +120,14 @@ actions instead of leaving disabled placeholders. Neither has a loading variant.
 | Keyboard focus | Native menu navigation and dismissal. | Request the same details as hover. | Native keyboard activation and ⌘O. Preserve keyboard focus indication. |
 | Press and click | Choose Folder…, Open Folder, or Reset to Desktop for a custom location. Cancel preserves the choice. | Dismiss details on mouse down. Close the hand while pressing a draggable file. Clicking the file alone does nothing. | Native press and release select the last file in Finder. |
 | Drag | None. | At 3 pt movement, revalidate the file once. Offer the native file URL, copy only, with a 32 pt moving file preview. | Never export a file from this button. |
-| Relaunch | Retain the selected folder. | A remembered path has no drag identity, lift or hand cursor. | Reveal the remembered file. A missing file clears the filename and Finder action on click. |
+| Relaunch | Retain the selected folder. | A verified take keeps the same drag, lift, cursor and VoiceOver hint. Path-only or unverified files stay still and offer no drag. | Reveal the remembered file. A missing file clears the filename and Finder action on click. |
+
+[LastRecordingStore](../HomeRec/HomeRec/LastRecordingStore.swift) saves the
+encoder's file identity only for a successfully finished, verified take.
+Check it against the saved path and the readable file on launch and again
+at drag start. Keep file checks out of view rendering. If an earlier build
+saved only a path, a take failed, or verification fails, keep Show in Finder
+available for an existing file. Never infer drag eligibility from its name.
 
 Keep the filename target and tooltip anchor fixed. Animate only the capsule
 using the Glass hover token (120 ms). With Reduce Motion enabled, skip the
