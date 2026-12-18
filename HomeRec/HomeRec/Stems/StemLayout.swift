@@ -164,6 +164,20 @@ nonisolated struct StemLayout: Sendable, Equatable {
     /// the job queue can record it before creating it.
     let temporaryDirectory: URL
 
+    /// Private so every layout comes from `plan`, which enforces the name and
+    /// path limits.
+    private init(
+        mixURL: URL, fileFormat: StemFileFormat, stems: [StemKind],
+        baseName: String, parentDirectory: URL, temporaryDirectory: URL
+    ) {
+        self.mixURL = mixURL
+        self.fileFormat = fileFormat
+        self.stems = stems
+        self.baseName = baseName
+        self.parentDirectory = parentDirectory
+        self.temporaryDirectory = temporaryDirectory
+    }
+
     /// Plans the layout for one mix. Pure: reads nothing from disk and creates
     /// nothing.
     ///

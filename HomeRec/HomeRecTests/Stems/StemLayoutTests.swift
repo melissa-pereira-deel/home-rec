@@ -200,7 +200,7 @@ struct StemLayoutTests {
         let original = Array(URL(fileURLWithPath: "/").appendingPathComponent(limit.base).lastPathComponent)
         let kept = Array(layout.baseName)
         #expect(!kept.isEmpty)
-        #expect(kept.count < original.count, "this case is meant to need truncation")
+        try #require(kept.count < original.count, "this case is meant to need truncation")
         #expect(original.starts(with: kept))
         #expect(kept.allSatisfy { original.contains($0) })
         // And as long as it can be: one more grapheme would not fit.
