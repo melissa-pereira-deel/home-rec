@@ -20,7 +20,7 @@ struct OnboardingView: View {
                 .aspectRatio(contentMode: .fit)
                 .frame(width: 72, height: 72)
 
-            Text("Welcome to Home Rec")
+            Text("Welcome to \(PermissionKind.appName)")
                 .font(.custom("Archivo", size: 22, relativeTo: .title))
                 .fontWeight(.semibold)
 
@@ -81,16 +81,12 @@ struct OnboardingView: View {
                 Label("You're ready to record", systemImage: "checkmark.circle.fill")
                     .font(.custom("Archivo", size: 14, relativeTo: .headline))
                     .foregroundColor(.green)
+            } else if viewModel.installLocationBlocksRecording {
+                Button("Reveal in Finder") { viewModel.revealAppInFinder() }
             } else {
                 // Neutral, not accent: granting permission is the step before
                 // recording, not recording itself.
-                GlassPillButton(
-                    "Open System Settings",
-                    emphasis: .primaryNeutral,
-                    size: .medium
-                ) {
-                    viewModel.openSystemSettings()
-                }
+                PermissionActions(size: .medium)
             }
 
             Spacer(minLength: 0)

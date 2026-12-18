@@ -227,9 +227,14 @@ struct PermissionProbeTests {
         }
 
         #expect(permissions.openSettingsCount == 1)
+        #expect(viewModel.permissionCheckTimedOut)
+        #expect(viewModel.permissionStatus == .denied)
 
+        permissions.status = .granted
         permissions.holdsChecks = false
         permissions.resumePendingChecks()
+        await waitUntil("the late grant") { viewModel.canRecord }
+        #expect(!viewModel.permissionCheckTimedOut)
     }
 
     /// Now that the answer is known before opening: an already-granted user has no

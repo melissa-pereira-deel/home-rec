@@ -156,6 +156,18 @@ toolchain — see above.
 
 ## Permissions and first run
 
+- [ ] With production installed, run `scripts/build-preview.sh`. Open Preview
+      and verify the exact name on onboarding, in the main window and in the
+      menu bar. Launch alone should never prompt.
+- [ ] Open the privacy pane first, then choose Open System Settings in Preview.
+      Verify the upper list, the manual + instructions and Show this app in
+      Finder. Grant Preview only. Check again should detect access without
+      opening Settings or changing production’s grant.
+- [ ] With access off, use Quit and reopen. Only Preview should restart.
+      With access granted, make and stop a recording. Quit Preview, build a
+      changed revision with the same identity and record again. Confirm the
+      same row and grant survive. Verify a running Preview blocks replacement.
+
 - [ ] `tccutil reset ScreenCapture com.mdebritto.HomeRec`, then launch:
       **no dialog** on opening the menu, and **none on hovering `App ▶`**
       *(run `tccutil` yourself — it modifies a privacy setting)*

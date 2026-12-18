@@ -12,11 +12,29 @@ struct RecorderView: View {
     @EnvironmentObject var viewModel: RecorderViewModel
 
     /// Label for the primary button, which carries whichever action stands between
-    /// the user and recording: move the app, grant permission, or record/stop.
+    /// the user and recording outside the separate permission flow.
     private var mainButtonTitle: String {
         if viewModel.installLocationBlocksRecording { return "Reveal in Finder" }
-        if viewModel.permissionStatus != .granted { return "Open System Settings" }
         return viewModel.isRecording ? "Stop recording" : "Start recording"
+    }
+
+    private var mainButton: some View {
+        GlassPillButton(
+            mainButtonTitle,
+            systemImage: viewModel.canRecord
+                ? (viewModel.isRecording ? "stop.circle.fill" : "record.circle")
+                : nil,
+            emphasis: viewModel.canRecord ? .primary : .primaryNeutral,
+            size: .large
+        ) {
+            if viewModel.installLocationBlocksRecording {
+                viewModel.revealAppInFinder()
+            } else {
+                Task { await viewModel.toggleRecording() }
+            }
+        }
+        .frame(width: 220)
+        .keyboardShortcut("r", modifiers: .command)
     }
 
     var body: some View {
@@ -79,7 +97,7 @@ struct RecorderView: View {
             // Soft install-location note (BL-082): shown only for the dismissible
             // tier. The hard block takes over the window's content below instead —
             // it is a block, not a note, and it replaces the permission flow.
-            if viewModel.installLocation.noticeIsDismissible,
+            if viewModel.permissionStatus == .granted, viewModel.installLocation.noticeIsDismissible,
                let notice = viewModel.installNotice {
                 HStack(spacing: 8) {
                     Text(notice)
@@ -122,56 +140,30 @@ struct RecorderView: View {
                     .fixedSize(horizontal: false, vertical: true)
             } else if viewModel.permissionStatus != .granted {
                 VStack(spacing: 6) {
-                    Text("Grant Screen Recording permission to get started.")
+                    Text(viewModel.permissionGuidance)
                         .font(.custom("Inter-Regular", size: 13, relativeTo: .body))
                         .foregroundColor(.secondary)
                         .multilineTextAlignment(.center)
 
-                    Text(PermissionKind.screenCapture.navigationHint)
-                        .font(.custom("Inter-Regular", size: 11, relativeTo: .caption))
-                        .foregroundColor(.secondary.opacity(0.7))
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
+                    if viewModel.permissionStatus != .checkFailed {
+                        Text(PermissionKind.screenCapture.navigationHint)
+                            .font(.custom("Inter-Regular", size: 12, relativeTo: .caption))
+                            .foregroundColor(.secondary)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
 
             // Primary action + contextual Reveal, grouped tighter than the rest.
             VStack(spacing: 16) {
-                // Main Control Button
-                // `canRecord` is exactly "this button is about to record or stop".
-                // When it is false the same control carries a corrective action
-                // instead — reveal the app, or open Settings — and those have no
-                // business wearing the accent, which in this app means recording
-                // or failure and nothing else. They take the neutral fill rather
-                // than grey: grey is the system's *disabled* costume, and this is
-                // the one thing on the surface the user can actually do.
-                GlassPillButton(
-                    mainButtonTitle,
-                    systemImage: viewModel.canRecord
-                        ? (viewModel.isRecording ? "stop.circle.fill" : "record.circle")
-                        : nil,
-                    emphasis: viewModel.canRecord ? .primary : .primaryNeutral,
-                    size: .large
-                ) {
-                    if viewModel.installLocationBlocksRecording {
-                        viewModel.revealAppInFinder()
-                    } else if viewModel.permissionStatus != .granted {
-                        viewModel.openSystemSettings()
-                    } else {
-                        Task {
-                            await viewModel.toggleRecording()
-                        }
-                    }
+                if !viewModel.installLocationBlocksRecording && viewModel.permissionStatus != .granted {
+                    PermissionActions(size: .large)
+                } else {
+                    mainButton
                 }
-                .frame(width: 220)
-                .keyboardShortcut("r", modifiers: .command)
 
-                // Reveal in Finder — contextual action, only after a recording.
-                if viewModel.lastRecordingURL != nil, !viewModel.isRecording {
-                    // The outline this used to draw is gone on purpose: rank is
-                    // carried by fill alone, and the stroke is reserved for the
-                    // focus ring so that keyboard focus has something to say that
-                    // nothing else is already saying.
+                if viewModel.lastRecordingURL != nil, !viewModel.isRecording, viewModel.canRecord {
                     GlassPillButton(
                         "Reveal in Finder",
                         systemImage: "folder",
