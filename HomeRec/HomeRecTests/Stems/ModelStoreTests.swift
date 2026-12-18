@@ -1,0 +1,347 @@
+//
+//  ModelStoreTests.swift
+//  HomeRecTests
+//
+//  Where installed models live: nothing on disk until an install begins,
+//  backup exclusion, atomic commits, the launch sweep, and which installed
+//  models are usable and in what order.
+//
+
+import Testing
+import Foundation
+@testable import HomeRec
+
+struct ModelStoreTests {
+    private typealias F = ModelFixtures
+
+    // MARK: Nothing on disk until an install
+
+    @Test func constructingAndQueryingCreatesNothingOnDisk() throws {
+        let temp = TemporaryModelStore()
+        defer { temp.cleanup() }
+        let store = temp.store
+        let catalog = ModelCatalog(entries: [F.entry()])
+
+        #expect(store.installedModels(in: catalog, supported: F.supported) == [])
+        #expect(store.activeModel(in: catalog, supported: F.supported) == nil)
+        #expect(store.acknowledgment(for: "htdemucs-4s") == nil)
+        #expect(store.mustAskForAcknowledgment(of: F.entry()))
+        #expect(throws: ModelDownloadRefusal.termsNotAcknowledged) {
+            try store.downloadPermit(for: F.entry(), in: catalog, supported: F.supported)
+        }
+        try store.performLaunchMaintenance(revoked: ["htdemucs-4s"])
+        try store.sweep(revoked: [])
+        _ = catalog.launchState(installed: nil, supported: F.supported)
+
+        // Not even the temporary parent: no `Home Rec` folder was made.
+        #expect(!FileManager.default.fileExists(atPath: temp.base.path))
+    }
+
+    @Test func rootIsHomeRecModelsUnderApplicationSupport() {
+        let base = URL(fileURLWithPath: "/tmp/does-not-exist-\(UUID().uuidString)", isDirectory: true)
+        let root = ModelStore.root(inApplicationSupport: base)
+        #expect(root.path == base.path + "/Home Rec/Models")
+        #expect(ModelStore.defaultRoot.path.hasSuffix("/Library/Application Support/Home Rec/Models"))
+        #expect(!FileManager.default.fileExists(atPath: base.path))
+    }
+
+    // MARK: Backup exclusion
+
+    @Test func preparedRootIsExcludedFromBackupAndReExcludedAtLaunch() throws {
+        let temp = TemporaryModelStore()
+        defer { temp.cleanup() }
+        try temp.store.prepareRoot()
+        #expect(try isExcludedFromBackup(temp.root))
+
+        // A restore or migration can drop the flag; the next launch puts it back.
+        var url = temp.root
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = false
+        try url.setResourceValues(values)
+        #expect(try !isExcludedFromBackup(temp.root))
+
+        try temp.store.performLaunchMaintenance(revoked: [])
+        #expect(try isExcludedFromBackup(temp.root))
+    }
+
+    @Test func stagingCreatesTheRootExcludedFromBackup() throws {
+        let temp = TemporaryModelStore()
+        defer { temp.cleanup() }
+        let staging = try temp.store.makeStaging()
+        #expect(staging.deletingLastPathComponent().standardizedFileURL == temp.root.standardizedFileURL)
+        #expect(staging.lastPathComponent.hasPrefix(".staging-"))
+        #expect(try isExcludedFromBackup(temp.root))
+    }
+
+    private func isExcludedFromBackup(_ url: URL) throws -> Bool {
+        // A fresh URL, so no cached resource value answers for the disk.
+        try URL(fileURLWithPath: url.path).resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true
+    }
+
+    // MARK: Commit
+
+    @Test func commitMovesACompleteStagingIntoPlace() throws {
+        let temp = TemporaryModelStore()
+        defer { temp.cleanup() }
+        let receipt = F.receipt(for: F.entry())
+        let model = try temp.install(receipt)
+
+        #expect(model.directory.standardizedFileURL == temp.root.appending(path: "htdemucs-4s/1.0.0").standardizedFileURL)
+        #expect(FileManager.default.fileExists(atPath: model.compiledURL.path))
+        #expect(FileManager.default.fileExists(atPath: model.packageURL.path))
+        #expect(ModelStore.readReceipt(in: model.directory) == receipt)
+        #expect(try temp.contents() == ["htdemucs-4s"])
+    }
+
+    @Test func aCommitInterruptedBeforeTheRenameLeavesNoVersionAndOnlySweepableStaging() throws {
+        let temp = TemporaryModelStore(moveItem: { _, _ in throw CocoaError(.fileWriteUnknown) })
+        defer { temp.cleanup() }
+
+        #expect(throws: CocoaError.self) { try temp.install(F.receipt(for: F.entry())) }
+        #expect(!temp.exists("htdemucs-4s/1.0.0"))
+        #expect(temp.store.installedModels(in: ModelCatalog(entries: [F.entry()]), supported: F.supported) == [])
+        let leftovers = try temp.contents().filter { $0.hasPrefix(".staging-") }
+        #expect(leftovers.count == 1)
+
+        try temp.store.performLaunchMaintenance(revoked: [])
+        #expect(try temp.contents().filter { $0.hasPrefix(".staging-") }.isEmpty)
+    }
+
+    @Test func aFailedReplaceRestoresTheVersionItWasReplacing() throws {
+        let failNext = FailSwitch()
+        let temp = TemporaryModelStore(moveItem: { from, to in
+            if from.lastPathComponent.hasPrefix(".staging-"), failNext.isOn { throw CocoaError(.fileWriteUnknown) }
+            try FileManager.default.moveItem(at: from, to: to)
+        })
+        defer { temp.cleanup() }
+        let original = try temp.install(F.receipt(for: F.entry(), installedAt: F.fixedDate))
+        let before = try temp.snapshot(of: original.directory)
+
+        failNext.isOn = true
+        #expect(throws: CocoaError.self) {
+            try temp.install(F.receipt(for: F.entry(), installedAt: F.fixedDate.addingTimeInterval(60)))
+        }
+        #expect(try temp.snapshot(of: original.directory) == before)
+        #expect(try temp.contents().filter { $0.hasPrefix(".trash-") }.isEmpty)
+    }
+
+    @Test func committingTheSameVersionAgainReplacesItAndLeavesNoTrash() throws {
+        let temp = TemporaryModelStore()
+        defer { temp.cleanup() }
+        try temp.install(F.receipt(for: F.entry(), source: .localArchive))
+        let replacement = F.receipt(for: F.entry(), source: .catalog, installedAt: F.fixedDate.addingTimeInterval(60))
+        let model = try temp.install(replacement)
+        #expect(ModelStore.readReceipt(in: model.directory) == replacement)
+        #expect(try temp.contents() == ["htdemucs-4s"])
+    }
+
+    @Test func commitRefusesUnsafeNamesForeignDirectoriesAndIncompleteStaging() throws {
+        let temp = TemporaryModelStore()
+        defer { temp.cleanup() }
+        let staging = try temp.store.makeStaging()
+
+        for name in ["..", "../x", "a/b", ".hidden", "Upper", "", String(repeating: "a", count: 65)] {
+            let receipt = F.receipt(for: F.entry(id: name))
+            #expect(throws: ModelStoreError.unsafeName(name)) { try temp.store.commit(staging: staging, receipt: receipt) }
+        }
+        let foreign = temp.base.appending(path: ".staging-elsewhere", directoryHint: .isDirectory)
+        #expect(throws: ModelStoreError.notAStagingDirectory) {
+            try temp.store.commit(staging: foreign, receipt: F.receipt(for: F.entry()))
+        }
+        #expect(throws: ModelStoreError.missingCompiledModel) {
+            try temp.store.commit(staging: staging, receipt: F.receipt(for: F.entry()))
+        }
+        #expect(!temp.exists("htdemucs-4s"))
+    }
+
+    // MARK: Sweep
+
+    @Test func sweepDeletesLeftoversAndRevokedModelsAndNothingElse() throws {
+        let temp = TemporaryModelStore()
+        defer { temp.cleanup() }
+        let catalog = ModelCatalog(entries: [F.entry()])
+        let kept = try temp.install(F.receipt(for: F.entry()))
+        try temp.install(F.receipt(for: F.entry(id: "revoked-model")))
+        try temp.store.recordAcknowledgment(of: F.entry())
+        let fileManager = FileManager.default
+        try fileManager.createDirectory(at: temp.root.appending(path: ".staging-old/inner"), withIntermediateDirectories: true)
+        try fileManager.createDirectory(at: temp.root.appending(path: ".trash-old"), withIntermediateDirectories: true)
+        try Data("half".utf8).write(to: temp.root.appending(path: "archive.aar.partial"))
+        let keptBefore = try temp.snapshot(of: kept.directory)
+        let acknowledgmentsBefore = try Data(contentsOf: temp.root.appending(path: ModelStore.acknowledgmentsName))
+
+        try temp.store.sweep(revoked: ["revoked-model"])
+
+        #expect(try temp.contents() == ["htdemucs-4s", ModelStore.acknowledgmentsName])
+        #expect(try temp.snapshot(of: kept.directory) == keptBefore)
+        #expect(try Data(contentsOf: temp.root.appending(path: ModelStore.acknowledgmentsName)) == acknowledgmentsBefore)
+        #expect(temp.store.activeModel(in: catalog, supported: F.supported) == kept)
+    }
+
+    @Test func launchMaintenanceDeletesARevokedInstalledModel() throws {
+        let temp = TemporaryModelStore()
+        defer { temp.cleanup() }
+        let old = F.entry(id: "old")
+        try temp.install(F.receipt(for: old))
+        let catalog = ModelCatalog(entries: [old], revokedModelIDs: ["old"])
+
+        try temp.store.performLaunchMaintenance(revoked: catalog.revokedModelIDs)
+
+        #expect(!temp.exists("old"))
+        let active = temp.store.activeModel(in: catalog, supported: F.supported)
+        #expect(catalog.launchState(installed: active, supported: F.supported) == .unavailable)
+    }
+
+    // MARK: Which installed models are usable
+
+    @Test func anExactCatalogMatchIsUsable() throws {
+        let temp = TemporaryModelStore()
+        defer { temp.cleanup() }
+        let entry = F.entry()
+        let catalog = ModelCatalog(entries: [entry])
+        let model = try temp.install(F.receipt(for: entry))
+        #expect(temp.store.activeModel(in: catalog, supported: F.supported) == model)
+        #expect(temp.store.isExactCatalogMatch(model, in: catalog, supported: F.supported))
+        #expect(catalog.launchState(installed: model, supported: F.supported) == .installed(version: "1.0.0"))
+    }
+
+    @Test func anOlderVersionWithASupportedContractStaysUsable() throws {
+        let temp = TemporaryModelStore()
+        defer { temp.cleanup() }
+        let catalog = ModelCatalog(entries: [F.entry(version: "1.0.0")])
+        let old = try temp.install(F.receipt(for: F.entry(version: "0.9.0", sha256: F.sha("9"))))
+        #expect(temp.store.activeModel(in: catalog, supported: F.supported) == old)
+        #expect(!temp.store.isExactCatalogMatch(old, in: catalog, supported: F.supported))
+    }
+
+    @Test func anUnsupportedContractIsNotUsable() throws {
+        let temp = TemporaryModelStore()
+        defer { temp.cleanup() }
+        try temp.install(F.receipt(for: F.entry(contract: "retired-v0")))
+        #expect(temp.store.installedModels(in: ModelCatalog(entries: []), supported: F.supported) == [])
+    }
+
+    @Test func aMissingCompiledModelIsNotUsable() throws {
+        let temp = TemporaryModelStore()
+        defer { temp.cleanup() }
+        try temp.install(F.receipt(for: F.entry()), compiled: false)
+        #expect(temp.store.installedModels(in: ModelCatalog(entries: [F.entry()]), supported: F.supported) == [])
+    }
+
+    @Test func aRevokedIdIsNotUsableEvenBeforeTheSweep() throws {
+        let temp = TemporaryModelStore()
+        defer { temp.cleanup() }
+        try temp.install(F.receipt(for: F.entry()))
+        let catalog = ModelCatalog(entries: [], revokedModelIDs: ["htdemucs-4s"])
+        #expect(temp.store.installedModels(in: catalog, supported: F.supported) == [])
+    }
+
+    @Test func aCorruptFutureOrMisplacedReceiptIsNotUsable() throws {
+        let temp = TemporaryModelStore()
+        defer { temp.cleanup() }
+        let catalog = ModelCatalog(entries: [])
+        let model = try temp.install(F.receipt(for: F.entry()))
+        let receiptURL = model.directory.appending(path: ModelStore.receiptName)
+
+        try Data("{ not json".utf8).write(to: receiptURL)
+        #expect(temp.store.installedModels(in: catalog, supported: F.supported) == [])
+
+        try writeReceiptJSON(at: receiptURL, mutate: { $0["schema"] = 2 })
+        #expect(temp.store.installedModels(in: catalog, supported: F.supported) == [])
+
+        try writeReceiptJSON(at: receiptURL, mutate: { $0["version"] = "2.0.0" })
+        #expect(temp.store.installedModels(in: catalog, supported: F.supported) == [])
+
+        try FileManager.default.removeItem(at: receiptURL)
+        #expect(temp.store.installedModels(in: catalog, supported: F.supported) == [])
+    }
+
+    @Test func aReceiptWithUnknownFieldsAndSourceStillReads() throws {
+        let temp = TemporaryModelStore()
+        defer { temp.cleanup() }
+        let catalog = ModelCatalog(entries: [F.entry()])
+        let model = try temp.install(F.receipt(for: F.entry()))
+        try writeReceiptJSON(at: model.directory.appending(path: ModelStore.receiptName)) {
+            $0["addedInAFutureBuild"] = ["nested": true]
+            $0["source"] = "importedFromSomewhereNew"
+        }
+        let read = try #require(temp.store.activeModel(in: catalog, supported: F.supported))
+        #expect(read.receipt.source == .localArchive)
+        #expect(!temp.store.isExactCatalogMatch(read, in: catalog, supported: F.supported))
+    }
+
+    /// Rewrites the receipt as the default receipt's JSON with `mutate` applied.
+    private func writeReceiptJSON(at url: URL, mutate: (inout [String: Any]) -> Void) throws {
+        let data = try ModelStore.makeEncoder().encode(F.receipt(for: F.entry()))
+        var object = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        mutate(&object)
+        try JSONSerialization.data(withJSONObject: object).write(to: url)
+    }
+
+    // MARK: Ordering, local installs, GC
+
+    @Test func theRecommendedExactMatchComesFirstThenCatalogOrderThenNewest() throws {
+        let temp = TemporaryModelStore()
+        defer { temp.cleanup() }
+        let a = F.entry(id: "a", sha256: F.sha("a"))
+        let b = F.entry(id: "b", sha256: F.sha("b"))
+        let c = F.entry(id: "c", sha256: F.sha("c"))
+        let catalog = ModelCatalog(entries: [a, b, c], recommendedModelID: "c")
+        let day: TimeInterval = 86_400
+        try temp.install(F.receipt(for: F.entry(id: "older-local"), source: .localArchive,
+                                   installedAt: F.fixedDate.addingTimeInterval(day)))
+        try temp.install(F.receipt(for: F.entry(id: "newer-local"), source: .localArchive,
+                                   installedAt: F.fixedDate.addingTimeInterval(2 * day)))
+        try temp.install(F.receipt(for: b))
+        try temp.install(F.receipt(for: a))
+        try temp.install(F.receipt(for: c))
+
+        let order = temp.store.installedModels(in: catalog, supported: F.supported).map(\.id)
+        #expect(order == ["c", "a", "b", "newer-local", "older-local"])
+    }
+
+    @Test func aLocalInstallIsRecordedAsLocalAndIsNotTheCatalogEntry() throws {
+        let temp = TemporaryModelStore()
+        defer { temp.cleanup() }
+        let entry = F.entry()
+        let catalog = ModelCatalog(entries: [entry])
+        // Same id, version and even digest as the catalog entry, but sideloaded.
+        let local = try temp.install(F.receipt(for: entry, source: ModelInstallSource.localArchive(temp.base).receiptSource))
+
+        #expect(local.receipt.source == .localArchive)
+        #expect(temp.store.activeModel(in: catalog, supported: F.supported) == local)
+        #expect(!temp.store.isExactCatalogMatch(local, in: catalog, supported: F.supported))
+    }
+
+    @Test func garbageCollectionKeepsOnlyTheNewVersionOfThatId() throws {
+        let temp = TemporaryModelStore()
+        defer { temp.cleanup() }
+        try temp.install(F.receipt(for: F.entry(version: "0.8.0")))
+        try temp.install(F.receipt(for: F.entry(version: "0.9.0")))
+        let other = try temp.install(F.receipt(for: F.entry(id: "other")))
+        let kept = try temp.install(F.receipt(for: F.entry(version: "1.0.0")))
+
+        try temp.store.removeOtherVersions(keeping: kept)
+
+        #expect(Set(try FileManager.default.contentsOfDirectory(atPath: temp.root.appending(path: "htdemucs-4s").path)) == ["1.0.0"])
+        #expect(FileManager.default.fileExists(atPath: other.compiledURL.path))
+    }
+
+    @Test func deletingTheLastVersionRemovesItsIdFolder() throws {
+        let temp = TemporaryModelStore()
+        defer { temp.cleanup() }
+        let model = try temp.install(F.receipt(for: F.entry()))
+        try temp.store.delete(model)
+        #expect(!temp.exists("htdemucs-4s"))
+    }
+}
+
+/// A flag a `@Sendable` move closure can read after the test flips it.
+private final class FailSwitch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    var isOn: Bool {
+        get { lock.withLock { value } }
+        set { lock.withLock { value = newValue } }
+    }
+}
