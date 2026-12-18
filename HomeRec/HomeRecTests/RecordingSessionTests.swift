@@ -29,6 +29,8 @@ struct RecordingSessionTests {
         let defaultsName = "RecordingSessionTests.\(UUID().uuidString)"
         let capture = MockAudioCapturing()
         let writer = MockAudioFileWriting()
+        let source = MockAudioSourceProviding()
+        let permissions = MockPermissionProviding()
         let controller: RecordingController
         let recorder: RecorderViewModel
         let scanner: RecoveryScanner
@@ -40,13 +42,12 @@ struct RecordingSessionTests {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             defaults = try #require(UserDefaults(suiteName: defaultsName))
             let location = MockSaveLocationProviding(directory: directory)
-            let source = MockAudioSourceProviding()
             controller = RecordingController(
                 captureManager: capture, audioRecorder: writer,
                 saveLocation: location, audioSource: source
             )
             recorder = RecorderViewModel(
-                controller: controller, permissions: MockPermissionProviding(),
+                controller: controller, permissions: permissions,
                 clock: ManualClock(), saveLocation: location, audioSource: source,
                 installLocation: MockInstallLocationProviding(), defaults: defaults,
                 notificationCenter: NotificationCenter()
@@ -69,6 +70,7 @@ struct RecordingSessionTests {
 
         func expectProtected(_ url: URL, state: RecordingState) {
             #expect(recorder.state == state)
+            #expect(recorder.recordingDragURL == nil, "an unfinished recording must not be exported")
             #expect(controller.recordingURL == url)
             #expect(scanner.scan(excluding: nil).count == 1, "fixture must be recoverable without exclusion")
             recovery.refresh()
@@ -152,15 +154,51 @@ struct RecordingSessionTests {
         #expect(f.recorder.recordingURLProvider() == nil)
         #expect(f.recorder.lastRecordingURL == url)
         if finalizeFails {
+            #expect(f.recorder.recordingDragURL == nil)
             guard case .error = f.recorder.state else {
                 Issue.record("expected the finalize error to reach the UI")
                 return
             }
         } else {
             #expect(f.recorder.state == .idle)
+            #expect(f.recorder.recordingDragURL == url)
         }
         f.recovery.refresh()
         #expect(f.recovery.recordings.count == 1, "a released file is eligible again")
+    }
+
+    @Test("A new take replaces the draggable one")
+    func dragAvailabilityAfterStop() async throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        f.writer.onStart = { try writeInterruptedWAV(at: $0) }
+        await f.recorder.startRecording()
+        await f.recorder.stopRecording()
+        let url = try #require(f.recorder.recordingDragURL)
+
+        await f.recorder.startRecording()
+        #expect(f.recorder.recordingDragURL == nil)
+        await f.recorder.stopRecording()
+        let nextURL = try #require(f.recorder.recordingDragURL)
+        #expect(nextURL != url)
+    }
+
+    @Test("A start that fails keeps the previous take draggable")
+    func failedStartKeepsDragURL() async throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        f.writer.onStart = { try writeInterruptedWAV(at: $0) }
+        await f.recorder.startRecording()
+        await f.recorder.stopRecording()
+        let url = try #require(f.recorder.recordingDragURL)
+
+        f.source.setSelectedSource(.mic(deviceUID: "scarlett-2i2"))
+        f.permissions.micStatus = .denied
+        await f.recorder.startRecording()
+
+        #expect(f.recorder.state == .error(.microphoneDenied))
+        #expect(f.recorder.lastRecordingURL == url)
+        #expect(f.recorder.recordingDragURL == url)
     }
 
     @Test("Failed starts retain ownership until rollback finalization and cleanup finish",

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Drag a recording straight out of the menu-bar popover** — Once a take has finished saving, drag its name from the last-recording row into Finder, your DAW, or a chat, instead of revealing it in Finder first. Reveal works as before.
+
 ### Changed
 
 - **One, deeper red** — The record and stop buttons, the waveform and the recording indicator are now the same, slightly darker red. Before, the "Recording" label and the menu-bar icon were a brighter red than the button beside them. The white label on the button is easier to read against the deeper colour.

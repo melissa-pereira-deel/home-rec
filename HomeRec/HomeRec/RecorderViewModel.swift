@@ -36,6 +36,8 @@ class RecorderViewModel: ObservableObject {
     /// a take's file has closed (BL-143). A take cut off mid-recording is left
     /// to Recovery, and the row keeps the last take that finished.
     @Published var lastRecordingURL: URL?
+    /// Only a successfully finalized take may be dragged into another app.
+    @Published private(set) var completedRecordingURL: URL?
     @Published var permissionStatus: PermissionStatus = .notDetermined
     @Published var waveformSamples: [Float] = Array(repeating: 0, count: 200)
     /// Display name of the current save location (folder name, or "Desktop").
@@ -64,6 +66,14 @@ class RecorderViewModel: ObservableObject {
 
     /// Whether a recording is actively capturing. Derived from `state`.
     var isRecording: Bool { state == .recording }
+
+    /// The take the popover row may offer as a drag, gated on state only.
+    /// This is read on every redraw, so it never touches the disk: a sleeping
+    /// external drive or a network folder would stall the popover. Whether the
+    /// file is still there is checked when a drag starts.
+    var recordingDragURL: URL? {
+        state.allowsCaptureSourceChange ? completedRecordingURL : nil
+    }
 
     /// A live read of session ownership for recovery, independent of UI state.
     ///
@@ -521,6 +531,9 @@ class RecorderViewModel: ObservableObject {
             // Start recording in the selected format (captured here, at start).
             let fileURL = try await controller.startRecording(format: selectedFormat)
             lastRecordingURL = fileURL
+            // Cleared only once a new take really exists. A start that fails
+            // before this leaves the previous take shown, and still draggable.
+            completedRecordingURL = nil
             recordingStartTime = clock.now
             duration = 0
             longRecordingWarned = false
@@ -610,6 +623,9 @@ class RecorderViewModel: ObservableObject {
             outcome = .error(Self.recordingCloseError(error))
         }
         pendingFailure = nil
+        if outcome == .idle {
+            completedRecordingURL = lastRecordingURL
+        }
         // Persist before announcing the safe transition to Sparkle.
         lastRecordingStore?.save(lastRecordingURL)
         transition(to: outcome)
