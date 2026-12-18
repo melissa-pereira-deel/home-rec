@@ -88,10 +88,11 @@ final class CoreMLSeparationEngineTests {
 
     // MARK: Numerics
 
-    // Measured on an Apple Silicon Mac (CPU FP32), per stem: ~126 dB. Nearest
-    // mutations measured: transition weights replaced by 1, 33 dB;
-    // normalising after the padding, 25 dB; stems mapped by position, 3 dB;
-    // de-normalising each branch on its own, 0 dB.
+    // Measured on an Apple Silicon Mac (CPU FP32), per stem: 137.3–137.8 dB.
+    // Nearest mutations measured: normalising after the padding, 35–45 dB;
+    // transition weights replaced by 1, 20–26 dB; de-normalising each branch
+    // on its own, 13–14 dB; no division by Σw, 9 dB; stems mapped by
+    // position, below 0 dB.
     @Test func theStemsMatchTheWholeTrackChain() async throws {
         let sampleRate = 44_100.0
         let frames = 132_300   // 3 s: 8 segments, the last one short and centred
@@ -116,11 +117,12 @@ final class CoreMLSeparationEngineTests {
     }
 
     // Sum of the stems against the mix, `gains` stand-in (its source gains
-    // sum to 1 in each branch). Measured: WAV 48 kHz 58.9 dB, FLAC 48 kHz
-    // 58.9 dB, M4A 44.1 kHz 59.6 dB; the gap to perfect is the STFT framing
-    // at segment edges (Demucs's own), not the engine. Nearest mutations
-    // measured: a block emitted before its frames are final, 14 dB; one
-    // resampler shared by the stems, 2 dB; a one-frame shift, 26 dB.
+    // sum to 1 in each branch). Measured: 57.0 dB for WAV 48 kHz, FLAC 48 kHz
+    // and M4A 44.1 kHz alike. The gap to perfect is Demucs's own STFT framing
+    // (`inverse(forward(x))` is short at every segment's edges; the NumPy
+    // re-statement of the chain gives the same 57 dB), not the engine.
+    // Nearest mutation measured: no division by Σw, 8.4 dB; one resampler
+    // shared by the four stems fails the run (`.resamplingFailed`).
     @Test(arguments: [
         (EngineFixtures.MixFormat.wav, 48_000.0),
         (.flac, 48_000.0),
@@ -164,8 +166,8 @@ final class CoreMLSeparationEngineTests {
         #expect(measured >= 45, "\(measured) dB")
     }
 
-    // Measured: +∞ / ~150 dB (the gain is applied after de-normalisation, in
-    // Float). Mutation measured: gain ignored, 6 dB.
+    // Measured: exact (+∞ dB; scaling by 0.5 is exact in binary floating
+    // point). Mutation measured: gain ignored, 0 dB.
     @Test func outputGainScalesEveryStem() async throws {
         let rate = 48_000.0
         let frames = 96_000
@@ -181,6 +183,7 @@ final class CoreMLSeparationEngineTests {
         for stem in engine.stems {
             let expected = try #require(full.stems[stem]).map { $0.map { Double($0) * 0.5 } }
             let measured = EngineFixtures.snrDB(reference: expected, test: try #require(halved.stems[stem]))
+            print("[f4-metric] gain \(stem) = \(String(format: "%.1f", measured)) dB")
             #expect(measured >= 100, "\(stem): \(measured) dB")
         }
     }

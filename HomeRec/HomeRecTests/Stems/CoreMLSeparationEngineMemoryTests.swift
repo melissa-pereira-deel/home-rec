@@ -75,9 +75,10 @@ final class CoreMLSeparationEngineMemoryTests {
     }
 
     // Measured on an Apple Silicon Mac: footprint growth over the 10-minute
-    // run ~2 MB against 847 MB of stems delivered (ratio ~0.002), and the
-    // same capacities for both lengths. Mutation measured: an output ring
-    // that is never slid (it grows to the take), growth > 800 MB.
+    // run under 1 MB against 807 MB of stems delivered (ratio 0.0002), 0 MB
+    // over the 30-second one, and the same capacities for both lengths.
+    // Mutations measured: an input window sized by the take, 118 142 against
+    // 93 005 frames; every block kept by the job, 940 MB of growth.
     @Test func memoryDoesNotGrowWithTheTakesLength() async throws {
         let engine = try await EngineFixtures.engine("gains")
 

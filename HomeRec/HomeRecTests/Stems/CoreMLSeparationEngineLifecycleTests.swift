@@ -174,6 +174,27 @@ final class CoreMLSeparationEngineLifecycleTests {
         try await expectFree(engine, mix: mix)
     }
 
+    @Test func aRunDroppedMidwayIsCleanedUpFromItsDeinit() async throws {
+        let mix = try tenSegmentMix()
+        let probe = ModelProbe()
+        let engine = try await EngineFixtures.engine("gains", probe: probe)
+        do {
+            let run = engine.separate(try EngineFixtures.request(for: mix))
+            var iterator = run.makeAsyncIterator()
+            while let event = try await iterator.next() {
+                if case .block = event { break }
+            }
+            // Leaving the scope drops every reference without ending the run:
+            // the last-resort cleanup, in a detached task.
+        }
+
+        await waitUntil("the abandoned run's cleanup") {
+            probe.modelsAlive == 0 && EngineFixtures.openDescriptors(on: mix) == 0
+        }
+        #expect(try #require(await engine.lastRunReport).ending == .abandoned)
+        try await expectFree(engine, mix: mix)
+    }
+
     // MARK: One run at a time
 
     @Test func aRunPulledWhileAnotherIsActiveIsRefusedAndTheActiveOneIsUndisturbed() async throws {
