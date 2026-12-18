@@ -43,10 +43,21 @@ struct InfoPlistTests {
         #endif
     }
 
+    /// And their own name, for the same reason seen from the person's side: a
+    /// Debug copy called "Home Rec" is indistinguishable from the shipped app in
+    /// System Settings, the permission prompt, Spotlight and the Dock.
+    private var expectedDisplayName: String {
+        #if DEBUG
+        "Home Rec Debug"
+        #else
+        "Home Rec"
+        #endif
+    }
+
     @Test("Bundle identity keys are present in the built product")
     func identityKeysPresent() throws {
         #expect(string("CFBundleIdentifier") == expectedBundleIdentifier)
-        #expect(string("CFBundleDisplayName") == "Home Rec")
+        #expect(string("CFBundleDisplayName") == expectedDisplayName)
         #expect(try #require(string("CFBundleShortVersionString")).isEmpty == false)
         #expect(try #require(string("CFBundleVersion")).isEmpty == false)
     }

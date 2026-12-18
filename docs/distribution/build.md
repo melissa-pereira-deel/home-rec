@@ -114,8 +114,10 @@ Three things that will mislead you if you skip that:
   the toggle in System Settings stayed on (observed 2026-06-04, 2026-07-26 and
   2026-11-16). The Debug configuration now builds as `com.mdebritto.HomeRec.debug`
   (BL-188), with its own grants, its own Settings row and its own defaults domain.
-  Release builds and `scripts/build-dmg.sh` are unchanged. **Do not point a Debug
-  build back at the shipped ID**, on the command line or in Xcode.
+  Debug builds are also named "Home Rec Debug" and appear as a separate row in
+  System Settings, never as a second "Home Rec". Release builds and
+  `scripts/build-dmg.sh` are unchanged. **Do not point a Debug build back at the
+  shipped ID**, on the command line or in Xcode.
 - **`open` on an already-running bundle ID activates the running instance** rather
   than launching the binary you pointed at. Home Rec is a menu-bar app, so it is
   probably still running even with no window. This is how you end up testing the

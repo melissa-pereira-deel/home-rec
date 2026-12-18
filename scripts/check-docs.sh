@@ -121,6 +121,23 @@ else
   bad "App bundle IDs must be Debug=com.mdebritto.HomeRec.debug and Release=com.mdebritto.HomeRec; found: ${app_bundle_ids:-none}"
 fi
 
+# The same split for the name a person sees. A Debug copy called "Home Rec" is
+# indistinguishable from the shipped app in System Settings, the permission
+# prompt, Spotlight and the Dock, which is how someone ends up granting the
+# installed app to fix a window that belonged to a Debug build. Same awk, same
+# end-of-block caveat.
+app_display_names=$(awk '
+  /isa = XCBuildConfiguration;/ { dn = ""; app = 0 }
+  /CODE_SIGN_ENTITLEMENTS = HomeRec.entitlements;/ { app = 1 }
+  $1 == "INFOPLIST_KEY_CFBundleDisplayName" { dn = $0; sub(/^[^"]*"/, "", dn); sub(/";[[:space:]]*$/, "", dn) }
+  $1 == "name" && app { n = $3; sub(/;$/, "", n); print n "=" dn; app = 0 }
+' HomeRec/HomeRec.xcodeproj/project.pbxproj | sort | tr '\n' '|')
+if [ "$app_display_names" = "Debug=Home Rec Debug|Release=Home Rec|" ]; then
+  ok "Debug builds are named \"Home Rec Debug\"; Release keeps \"Home Rec\" (BL-188)"
+else
+  bad "App display names must be Debug=\"Home Rec Debug\" and Release=\"Home Rec\"; found: ${app_display_names:-none}"
+fi
+
 # The audio hot path must stay off the main actor. This is the class of bug that
 # was reintroduced into the very file written to fix it.
 unannotated=0
