@@ -95,7 +95,8 @@ nonisolated enum StemsLogEvent: String, CaseIterable, Sendable {
     var documentedReasons: [String]? {
         switch self {
         case .pause: PauseToken.allCases.map(\.rawValue)
-        case .cancel: ["quit", "update", "off", "user", "moved", "space", "model"]
+        // `limit`: the oldest waiting job, dropped when the queue is full.
+        case .cancel: ["quit", "update", "off", "user", "moved", "space", "model", "limit"]
         case .skip: ["silent", "short", "ineligible", "recovered"]
         default: nil
         }
