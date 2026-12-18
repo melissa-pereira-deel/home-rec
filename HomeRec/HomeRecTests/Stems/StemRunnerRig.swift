@@ -60,6 +60,32 @@ final class ManualPollClock: PollClock {
     }
 }
 
+/// Stands in for a mix read on a volume that stops answering: while held,
+/// every read blocks its GCD thread until released.
+nonisolated final class MixReadGate: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var held = false
+    private var reads = 0
+
+    func hold() { condition.withLock { held = true } }
+
+    func release() {
+        condition.withLock {
+            held = false
+            condition.broadcast()
+        }
+    }
+
+    var readCount: Int { condition.withLock { reads } }
+
+    func pass() {
+        condition.withLock {
+            reads += 1
+            while held { condition.wait() }
+        }
+    }
+}
+
 @MainActor
 final class StemRunnerRig {
     /// 12 s at 48 kHz: long enough to split, in 8 blocks.
@@ -75,6 +101,10 @@ final class StemRunnerRig {
     let controller = MockRecordingControlling()
     let durationClock = ManualClock()
     let viewModel: RecorderViewModel
+    /// The runner's own file-system seam: the commit's identity re-read and
+    /// the timeout of every read of the take. The queue keeps `files.probe`.
+    let runnerProbe: FileSystemProbe
+    let mixReads = MixReadGate()
     private(set) var runner: StemJobRunner!
 
     private(set) var activityBegins = 0
@@ -91,9 +121,12 @@ final class StemRunnerRig {
         performer: FakeStemAttemptPerformer = FakeStemAttemptPerformer(),
         policy: StemJobRunner.Policy = StemJobRunner.Policy(resumeDelayAfterTake: 5, resumeDelayAtLaunch: 0),
         commit: (@MainActor (PreparedStems) throws -> URL)? = nil,
-        probe: FileSystemProbe = FileSystemProbe()
+        probe: FileSystemProbe = FileSystemProbe(),
+        runnerProbe: FileSystemProbe? = nil,
+        resumeDelay: (@MainActor (StemJobRunner.ResumeMoment) -> TimeInterval)? = nil
     ) async throws {
         files = try StemJobQueueHarness(probe: probe)
+        self.runnerProbe = runnerProbe ?? probe
         var script = engineScript ?? FakeSeparationEngine.Script()
         if engineScript == nil { script.blockFrames = Self.blockFrames }
         engine = FakeSeparationEngine(script: script)
@@ -110,11 +143,15 @@ final class StemRunnerRig {
 
         let engine = engine
         let mix = mix
+        let mixReads = mixReads
         var dependencies = StemJobRunner.Dependencies(
             engine: { engine },
             performer: performer,
-            readMix: { _ in mix.withLock { $0 } },
-            fileSystem: probe.seam(),
+            readMix: { _ in
+                mixReads.pass()
+                return mix.withLock { $0 }
+            },
+            fileSystem: self.runnerProbe.seam(),
             clock: clock,
             uptime: { [clock] in clock.now },
             notificationCenter: center,
@@ -125,6 +162,7 @@ final class StemRunnerRig {
             policy: policy
         )
         if let commit { dependencies.commit = commit }
+        dependencies.resumeDelay = resumeDelay
         runner = StemJobRunner(queue: queue, dependencies: dependencies)
         runner.bind(recordingGate: viewModel.allowsProcessTerminationPublisher)
         runner.start()
@@ -139,6 +177,8 @@ final class StemRunnerRig {
         engine.release()
         engine.releaseCleanup()
         performer.releaseHold()
+        mixReads.release()
+        runnerProbe.release()
         if !runner.isTerminating {
             center.post(name: NSApplication.willTerminateNotification, object: nil)
         }

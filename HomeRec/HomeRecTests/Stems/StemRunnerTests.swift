@@ -316,18 +316,49 @@ struct StemRunnerTests {
 
     // MARK: - Outcomes
 
-    @Test("A retryable failure is retried through finishAttempt until the job runs out of attempts")
+    @Test("A retryable failure is retried after a backoff, through finishAttempt, until the job runs out of attempts")
     func retriesAreCountedThroughFinishAttempt() async throws {
         let performer = FakeStemAttemptPerformer(script: .init(errorAfterRun: SeparationError.inferenceFailed(segment: 0)))
         let rig = try await StemRunnerRig(performer: performer)
         defer { Task { await rig.tearDown() } }
+        let backoff = StemJobRunner.Policy().retryBackoff
         let take = try await rig.files.finalizeNewTake(into: rig.queue)
 
+        for performed in 1..<StemsPolicy.maximumAttempts {
+            await waitUntil("attempt \(performed) to fail and the retry to wait") {
+                rig.performer.performs == performed && rig.runner.currentAttempt == nil && rig.clock.sleeperCount == 1
+            }
+            rig.clock.advance(by: backoff - 0.1)
+            await settle()
+            #expect(rig.performer.performs == performed, "a retry waits out the whole backoff")
+            rig.clock.advance(by: 0.1)
+        }
         await waitUntil("the job to fail") { rig.queue.status(for: take) == .failed(.engine) }
         await rig.waitForRunnerIdle()
         #expect(rig.performer.performs == StemsPolicy.maximumAttempts)
         #expect(rig.queue.jobs.first?.attempts == StemsPolicy.maximumAttempts)
         #expect(rig.temporaryFolders().isEmpty)
+        #expect(rig.clock.sleeperCount == 0, "a job out of attempts holds up nothing behind it")
+    }
+
+    @Test("A retry's backoff is never shorter than the resume delay after a take")
+    func retryBackoffIsAtLeastTheResumeDelay() async throws {
+        let performer = FakeStemAttemptPerformer(script: .init(errorAfterRun: SeparationError.nonFiniteOutput(segment: 0)))
+        let rig = try await StemRunnerRig(
+            performer: performer,
+            policy: StemJobRunner.Policy(resumeDelayAfterTake: 5, resumeDelayAtLaunch: 0, retryBackoff: 1)
+        )
+        defer { Task { await rig.tearDown() } }
+        try await rig.files.finalizeNewTake(into: rig.queue)
+
+        await waitUntil("attempt 1 to fail and the retry to wait") {
+            rig.performer.performs == 1 && rig.runner.currentAttempt == nil && rig.clock.sleeperCount == 1
+        }
+        rig.clock.advance(by: 4.9)
+        await settle()
+        #expect(rig.performer.performs == 1)
+        rig.clock.advance(by: 0.1)
+        await waitUntil("the retry once the resume delay has passed") { rig.performer.performs == 2 }
     }
 
     @Test("An engine that reports busy fails the job at once, with no retry")
@@ -402,6 +433,217 @@ struct StemRunnerTests {
             return false
         }
         #expect(rig.clock.now == 0)
+    }
+
+    // MARK: - A slow volume at commit
+
+    @Test("A volume that doesn't answer at commit holds the finished stems and commits them later, never separating again")
+    func unansweredCommitReadHoldsTheStems() async throws {
+        let slow = FileSystemProbe(identityTimeout: 0.2)
+        let rig = try await StemRunnerRig(runnerProbe: slow)
+        defer { Task { await rig.tearDown() } }
+        let take = try await rig.recordTake()
+        rig.performer.holdNextBeforeReturning()
+        await rig.passResumeDelay()
+        await waitUntil("the performer to finish its run and hold") { rig.performer.isHolding }
+
+        slow.hold()
+        rig.performer.releaseHold()
+        await waitUntil("the read to time out and the stems to wait for a later look") {
+            slow.identityReadCount == 1 && rig.clock.sleeperCount == 1
+        }
+        #expect(rig.runner.isHoldingFinishedStems)
+        #expect(rig.temporaryFolders().count == 1, "the finished folder is kept")
+        #expect(rig.stemsFolders().isEmpty)
+        #expect(rig.queue.jobs.first?.attempts == 1, "the attempt is neither given back nor ended")
+        #expect(rig.runner.attemptsStarted == 1)
+
+        slow.release()
+        rig.clock.advance(by: StemJobRunner.Policy().slowCommitRetryDelay)
+        await waitUntil("the held stems to be committed") { rig.stemsFolders().count == 1 }
+        await rig.waitForRunnerIdle()
+        #expect(rig.performer.performs == 1, "the stems were separated once")
+        guard case .done = rig.queue.status(for: take) else {
+            Issue.record("expected the job to be done, got \(rig.queue.status(for: take))")
+            return
+        }
+        #expect(rig.temporaryFolders().isEmpty)
+    }
+
+    @Test("Stems held for a volume that never answers are given up as a counted write failure after a bounded number of reads")
+    func heldStemsAreGivenUpAfterBoundedReads() async throws {
+        let slow = FileSystemProbe(identityTimeout: 0.2)
+        let rig = try await StemRunnerRig(runnerProbe: slow)
+        defer { Task { await rig.tearDown() } }
+        let policy = StemJobRunner.Policy()
+        rig.performer.holdNextBeforeReturning()
+        let take = try await rig.files.finalizeNewTake(into: rig.queue)
+        await waitUntil("the performer to hold") { rig.performer.isHolding }
+
+        slow.hold()
+        rig.performer.releaseHold()
+        for read in 1..<policy.maximumSlowCommitReads {
+            await waitUntil("slow read \(read) to time out and the stems to be held") {
+                slow.identityReadCount == read && rig.clock.sleeperCount == 1
+            }
+            #expect(rig.runner.isHoldingFinishedStems)
+            rig.clock.advance(by: policy.slowCommitRetryDelay)
+        }
+        await waitUntil("the job to fail") { rig.queue.status(for: take) == .failed(.writeFailed) }
+        await rig.waitForRunnerIdle()
+
+        #expect(slow.identityReadCount == policy.maximumSlowCommitReads)
+        #expect(rig.performer.performs == 1, "the stems were never separated again")
+        #expect(rig.queue.jobs.first?.attempts == 1, "the failure counts")
+        #expect(rig.queue.lastOutcome?.reason == "write")
+        #expect(rig.temporaryFolders().isEmpty)
+        #expect(rig.queue.pendingCleanup.isEmpty)
+        #expect(rig.stemsFolders().isEmpty)
+    }
+
+    @Test("A commit read that answers, but slower than the limit, holds the stems rather than renaming on the main actor")
+    func slowCommitReadHoldsRatherThanRenaming() async throws {
+        let rig = try await StemRunnerRig(runnerProbe: FileSystemProbe())
+        defer { Task { await rig.tearDown() } }
+        let take = try await rig.recordTake()
+        rig.performer.holdNextBeforeReturning()
+        await rig.passResumeDelay()
+        await waitUntil("the performer to hold") { rig.performer.isHolding }
+
+        let probe = rig.runnerProbe
+        probe.hold()
+        rig.performer.releaseHold()
+        await waitUntil("the commit's identity read to be in flight") { probe.identityReadCount == 1 }
+        // The volume takes longer than the limit to answer the stat.
+        rig.clock.advance(by: StemJobRunner.Policy().commitReadLimit + 0.05)
+        probe.release()
+        await waitUntil("the stems to be held for a later look") { rig.clock.sleeperCount == 1 }
+        #expect(rig.stemsFolders().isEmpty, "no rename on the main actor after a slow answer")
+        #expect(rig.runner.isHoldingFinishedStems)
+
+        rig.clock.advance(by: StemJobRunner.Policy().slowCommitRetryDelay)
+        await waitUntil("the stems to be committed once the volume answers quickly") { rig.stemsFolders().count == 1 }
+        await rig.waitForRunnerIdle()
+        #expect(probe.identityReadCount == 2)
+        #expect(rig.performer.performs == 1)
+        #expect(rig.stemsFolders().first?.lastPathComponent == take.deletingPathExtension().lastPathComponent + " stems")
+    }
+
+    @Test("A mix read the volume doesn't answer in time gives the attempt back and waits for a wake; the job is never skipped")
+    func mixReadTimeoutWaitsForAWake() async throws {
+        let rig = try await StemRunnerRig(runnerProbe: FileSystemProbe(identityTimeout: 0.2))
+        defer { Task { await rig.tearDown() } }
+        rig.mixReads.hold()
+        let take = try await rig.files.finalizeNewTake(into: rig.queue)
+
+        await waitUntil("the read to time out and the attempt to be given back") {
+            rig.mixReads.readCount == 1 && rig.runner.attemptsStarted == 1
+                && rig.runner.currentAttempt == nil && rig.runner.wakeWaiterCount == 1
+        }
+        await settle()
+        #expect(rig.mixReads.readCount == 1, "no read again until something changes")
+        #expect(rig.queue.status(for: take) == .queued)
+        #expect(rig.queue.jobs.first?.attempts == 0, "the attempt is given back")
+        #expect(rig.queue.lastOutcome == nil, "a slow volume is never a skip")
+        #expect(rig.performer.performs == 0)
+        #expect(rig.queue.pendingCleanup.isEmpty)
+
+        rig.mixReads.release()
+        rig.runner.jobsDidBecomeRunnable()
+        await waitUntil("the job to be done once the volume answers") {
+            if case .done = rig.queue.status(for: take) { return true }
+            return false
+        }
+        #expect(rig.mixReads.readCount == 2)
+    }
+
+    // MARK: - Priority
+
+    @Test("The driver and every attempt run at utility, even when started from a higher priority, and nothing escalates them")
+    func attemptsRunAtUtilityPriority() async throws {
+        final class Seen { var commitPriority: TaskPriority? }
+        let seen = Seen()
+        // As the app will: started from main-thread work at user-initiated.
+        let rig = try await Task(priority: .userInitiated) { @MainActor in
+            try await StemRunnerRig(commit: { prepared in
+                seen.commitPriority = Task.currentPriority
+                return try StemLayout.commit(prepared)
+            })
+        }.value
+        defer { Task { await rig.tearDown() } }
+        let take = try await rig.files.finalizeNewTake(into: rig.queue)
+        await waitUntil("the job to be done") {
+            if case .done = rig.queue.status(for: take) { return true }
+            return false
+        }
+        await rig.waitForRunnerIdle()
+
+        #expect(rig.performer.priorities.count == 2)
+        #expect(rig.performer.priorities.allSatisfy { $0 <= .utility }, "the attempt ran at \(rig.performer.priorities)")
+        #expect(seen.commitPriority.map { $0 <= .utility } == true, "the driver ran at \(String(describing: seen.commitPriority))")
+    }
+
+    // MARK: - Resume delays supplied by the machine-state policy
+
+    @Test("Resume delays come from the supplied policy when one is given")
+    func suppliedResumeDelaysAreUsed() async throws {
+        let rig = try await StemRunnerRig(resumeDelay: { $0 == .launch ? 3 : 7 })
+        defer { Task { await rig.tearDown() } }
+        await waitUntil("the supplied launch delay to start") { rig.clock.sleeperCount == 1 }
+        rig.clock.advance(by: 3)
+        try await rig.recordTake()
+        await waitUntil("the supplied delay after the take to start") { rig.clock.sleeperCount == 1 }
+
+        rig.clock.advance(by: 5)
+        await settle()
+        #expect(rig.runner.attemptsStarted == 0, "the runner's own 5 s is not used")
+        rig.clock.advance(by: 2)
+        await waitUntil("an attempt once the supplied 7 s have passed") { rig.runner.attemptsStarted == 1 }
+    }
+
+    // MARK: - Wakes and late gains
+
+    @Test("A second waiter for a wake never replaces the first: every waiter is woken")
+    func everyWakeWaiterIsWoken() async throws {
+        let rig = try await StemRunnerRig()
+        defer { Task { await rig.tearDown() } }
+        await waitUntil("the driver to wait for work") { rig.runner.wakeWaiterCount == 1 }
+
+        final class Woken { var count = 0 }
+        let woken = Woken()
+        let first = Task { await rig.runner.waitForWake(); woken.count += 1 }
+        let second = Task { await rig.runner.waitForWake(); woken.count += 1 }
+        await waitUntil("both to wait beside the driver") { rig.runner.wakeWaiterCount == 3 }
+
+        rig.runner.jobsDidBecomeRunnable()
+        await waitUntil("both waiters to be woken") { woken.count == 2 }
+        await waitUntil("the driver, finding no work, to wait again") { rig.runner.wakeWaiterCount == 1 }
+        _ = (first, second)
+    }
+
+    @Test("A gain whose hop lands after its paused attempt returned is still kept for the restart")
+    func lateGainFromTheLastAttemptIsKept() async throws {
+        let rig = try await StemRunnerRig()
+        defer { Task { await rig.tearDown() } }
+        let take = try await rig.recordTake()
+        rig.engine.park(beforeBlock: 2)
+        await rig.passResumeDelay()
+        await waitUntil("attempt 1 to reach unit 3") { rig.engine.isParked }
+        try await rig.startTake()
+        await rig.waitForRunnerIdle("attempt 1 to return")
+        #expect(rig.queue.jobs.first?.gain == nil)
+
+        // The gain attempt 1 chose, its hop landing only now.
+        rig.performer.sendLate(.gainChosen(0.5), fromAttempt: 0)
+        await waitUntil("the late gain to be stored") {
+            rig.queue.jobs.first(where: { $0.takePath == take.path })?.gain != nil
+        }
+        await rig.stopTake()
+        await rig.queue.waitUntilSettled()
+        await rig.passResumeDelay()
+        await waitUntil("attempt 2 to start") { rig.performer.works.count == 2 }
+        #expect(rig.performer.works[1].request.mixURL == take)
+        #expect(rig.performer.works[1].knownGain == 0.5, "the restart skips its measuring pass")
     }
 
     // MARK: - Pure pieces

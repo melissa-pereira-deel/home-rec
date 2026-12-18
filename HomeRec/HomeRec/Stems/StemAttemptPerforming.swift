@@ -16,6 +16,7 @@
 
 import Foundation
 import AVFoundation
+import os
 
 // MARK: - Mix facts
 
@@ -41,6 +42,53 @@ nonisolated struct StemMixInfo: Sendable, Equatable {
             sampleRate: format.sampleRate,
             channelCount: Int(format.channelCount)
         )
+    }
+
+    /// Runs `read` on a GCD utility thread and gives up after `timeout`,
+    /// first answer wins, as the take's identity read does: a take on a hung
+    /// network share must not hold an attempt (or, worse, be judged
+    /// unreadable and dropped) for as long as the share takes to answer.
+    static func read(
+        _ url: URL,
+        timeout: TimeInterval,
+        using read: @escaping @Sendable (URL) -> StemMixInfo?
+    ) async -> StemMixRead {
+        await StemsBackgroundIO.run(timeout: timeout, orElse: .timedOut) {
+            read(url).map(StemMixRead.found) ?? .unreadable
+        }
+    }
+}
+
+/// What a timed read of the mix found.
+nonisolated enum StemMixRead: Sendable, Equatable {
+    case found(StemMixInfo)
+    /// The file could not be opened as audio.
+    case unreadable
+    /// The volume did not answer in time. Says nothing about the take.
+    case timedOut
+}
+
+extension StemsBackgroundIO {
+    /// `run`, giving up after `timeout` with `timedOut`. A call that hangs
+    /// keeps its GCD thread until it answers, but nothing waits for it past
+    /// the timeout.
+    nonisolated static func run<T: Sendable>(
+        timeout: TimeInterval,
+        orElse timedOut: T,
+        _ work: @escaping @Sendable () -> T
+    ) async -> T {
+        await withCheckedContinuation { (continuation: CheckedContinuation<T, Never>) in
+            let answered = OSAllocatedUnfairLock(initialState: false)
+            let answer: @Sendable (T) -> Void = { value in
+                let isFirst = answered.withLock { done -> Bool in
+                    defer { done = true }
+                    return !done
+                }
+                if isFirst { continuation.resume(returning: value) }
+            }
+            DispatchQueue.global(qos: .utility).async { answer(work()) }
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout) { answer(timedOut) }
+        }
     }
 }
 
