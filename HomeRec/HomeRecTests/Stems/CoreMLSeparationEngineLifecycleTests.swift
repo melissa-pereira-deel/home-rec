@@ -35,10 +35,10 @@ final class CoreMLSeparationEngineLifecycleTests {
     }
 
     /// A 44.1 kHz WAV of exactly ten segments of the stand-in.
-    private func tenSegmentMix() throws -> URL {
+    private func tenSegmentMix() async throws -> URL {
         let frames = 9 * 16_537 + 10_000
-        return try EngineFixtures.writeMix(.wav, sampleRate: 44_100, frames: frames, in: directory,
-                                           signal: EngineFixtures.musicLike(sampleRate: 44_100, frames: frames))
+        return try await EngineFixtures.writeMix(.wav, sampleRate: 44_100, frames: frames, in: directory,
+                                                 signal: EngineFixtures.musicLike(sampleRate: 44_100, frames: frames))
     }
 
     /// The engine is free and works: a fresh run gets past its first pull.
@@ -54,7 +54,7 @@ final class CoreMLSeparationEngineLifecycleTests {
     // MARK: Cancellation
 
     @Test func cancellingBeforeTheFirstPullOpensNothingAndLoadsNothing() async throws {
-        let mix = try tenSegmentMix()
+        let mix = try await tenSegmentMix()
         let probe = ModelProbe()
         let engine = try await EngineFixtures.engine("gains", probe: probe)
         let run = engine.separate(try EngineFixtures.request(for: mix))
@@ -70,7 +70,7 @@ final class CoreMLSeparationEngineLifecycleTests {
     }
 
     @Test func cancellingBetweenSegmentsStartsNoFurtherPredictionAndReleasesEverything() async throws {
-        let mix = try tenSegmentMix()
+        let mix = try await tenSegmentMix()
         let probe = ModelProbe()
         let engine = try await EngineFixtures.engine("gains", probe: probe)
         let request = try EngineFixtures.request(for: mix)
@@ -99,7 +99,7 @@ final class CoreMLSeparationEngineLifecycleTests {
     }
 
     @Test func cancellingDuringAPredictionDiscardsItWithoutAnotherAndReleasesEverything() async throws {
-        let mix = try tenSegmentMix()
+        let mix = try await tenSegmentMix()
         let probe = ModelProbe()
         let hold = PredictionHold(holdAt: 2)
         let engine = try await EngineFixtures.engine("gains", probe: probe, predictionCall: hold.call)
@@ -131,7 +131,7 @@ final class CoreMLSeparationEngineLifecycleTests {
     }
 
     @Test func cancellingWhileTheModelLoadsAllocatesNothingMoreAndStartsNoPrediction() async throws {
-        let mix = try tenSegmentMix()
+        let mix = try await tenSegmentMix()
         let probe = ModelProbe(holdingLoad: true)
         let hold = PredictionHold()
         let engine = try await EngineFixtures.engine("gains", probe: probe, predictionCall: hold.call)
@@ -158,7 +158,7 @@ final class CoreMLSeparationEngineLifecycleTests {
     }
 
     @Test func aFailedPredictionEndsTheRunNamingTheSegmentAndCleansUp() async throws {
-        let mix = try tenSegmentMix()
+        let mix = try await tenSegmentMix()
         let probe = ModelProbe()
         let hold = PredictionHold(failAt: 1)
         let engine = try await EngineFixtures.engine("gains", probe: probe, predictionCall: hold.call)
@@ -175,7 +175,7 @@ final class CoreMLSeparationEngineLifecycleTests {
     }
 
     @Test func aRunDroppedMidwayIsCleanedUpFromItsDeinit() async throws {
-        let mix = try tenSegmentMix()
+        let mix = try await tenSegmentMix()
         let probe = ModelProbe()
         let engine = try await EngineFixtures.engine("gains", probe: probe)
         do {
@@ -198,7 +198,7 @@ final class CoreMLSeparationEngineLifecycleTests {
     // MARK: One run at a time
 
     @Test func aRunPulledWhileAnotherIsActiveIsRefusedAndTheActiveOneIsUndisturbed() async throws {
-        let mix = try tenSegmentMix()
+        let mix = try await tenSegmentMix()
         let engine = try await EngineFixtures.engine("gains")
         let request = try EngineFixtures.request(for: mix)
         let first = engine.separate(request)
@@ -221,7 +221,7 @@ final class CoreMLSeparationEngineLifecycleTests {
     // MARK: Executor (ruling #7)
 
     @Test func inferenceRunsOnTheEnginesUtilityQueueNotTheCooperativePool() async throws {
-        let mix = try tenSegmentMix()
+        let mix = try await tenSegmentMix()
         let hold = PredictionHold()
         let engine = try await EngineFixtures.engine("gains", predictionCall: hold.call)
         let request = try EngineFixtures.request(for: mix)
@@ -249,7 +249,7 @@ final class CoreMLSeparationEngineLifecycleTests {
     // MARK: The mix
 
     @Test func theMixIsByteForByteUntouchedByAFinishedACancelledAndAFailedRun() async throws {
-        let mix = try tenSegmentMix()
+        let mix = try await tenSegmentMix()
         let digest = try EngineFixtures.sha256(mix)
         let identity = FileIdentity(atPath: mix.path)
         let modified = try FileManager.default.attributesOfItem(atPath: mix.path)[.modificationDate] as? Date

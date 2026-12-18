@@ -110,7 +110,7 @@ final class StemPipelineRig {
         }
         let frames = Int(sampleRate * seconds)
         let music = EngineFixtures.musicLike(sampleRate: sampleRate, frames: frames)
-        let url = try EngineFixtures.writeMix(
+        let url = try await EngineFixtures.writeMix(
             mixFormat, sampleRate: sampleRate, frames: frames, in: files.saveDirectory, name: "recording",
             signal: { level * music($0, $1) }
         ).standardizedFileURL

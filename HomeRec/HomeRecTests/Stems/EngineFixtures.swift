@@ -41,7 +41,7 @@ enum EngineFixtures {
         in directory: URL,
         name: String = "mix",
         signal: (_ channel: Int, _ frame: Int) -> Float
-    ) throws -> URL {
+    ) async throws -> URL {
         let url = directory.appendingPathComponent("\(name)-\(UUID().uuidString).\(format.rawValue)")
         let encoder: any AudioFileEncoder
         switch format {
@@ -61,7 +61,7 @@ enum EngineFixtures {
             try encoder.writeBuffer(buffer)
             start += count
         }
-        try encoder.finalize()
+        try await encoder.finalizeAndWaitForClose()
         return url
     }
 

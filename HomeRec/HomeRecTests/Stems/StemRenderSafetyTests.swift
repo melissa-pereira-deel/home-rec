@@ -229,7 +229,7 @@ struct StemRenderSafetyTests {
     @Test func aStemTruncatedBeforeCommitFailsVerification() async throws {
         let directory = try StemLayoutFixtures.makeDirectory("verify")
         defer { StemLayoutFixtures.remove(directory) }
-        let (mixURL, request) = try StemRenderFixtures.makeMix(.wav, in: directory)
+        let (mixURL, request) = try await StemRenderFixtures.makeMix(.wav, in: directory)
         let engine = FakeSeparationEngine()
         let job = StemRenderJob(
             engine: engine,

@@ -96,7 +96,7 @@ final class CoreMLSeparationEngineTests {
     @Test func theStemsMatchTheWholeTrackChain() async throws {
         let sampleRate = 44_100.0
         let frames = 132_300   // 3 s: 8 segments, the last one short and centred
-        let url = try EngineFixtures.writeMix(.m4a, sampleRate: sampleRate, frames: frames, in: directory,
+        let url = try await EngineFixtures.writeMix(.m4a, sampleRate: sampleRate, frames: frames, in: directory,
                                               signal: EngineFixtures.offsetAndSwelling(sampleRate: sampleRate))
         let request = try EngineFixtures.request(for: url)
         let engine = try await EngineFixtures.engine("mixer")
@@ -130,7 +130,7 @@ final class CoreMLSeparationEngineTests {
     ])
     func stemsHaveTheMixsExactLengthAndSumBackToIt(format: EngineFixtures.MixFormat, writtenAt rate: Double) async throws {
         let frames = Int(rate * 4.3)
-        let url = try EngineFixtures.writeMix(format, sampleRate: rate, frames: frames, in: directory,
+        let url = try await EngineFixtures.writeMix(format, sampleRate: rate, frames: frames, in: directory,
                                               signal: EngineFixtures.musicLike(sampleRate: rate, frames: frames))
         let request = try EngineFixtures.request(for: url)
         let engine = try await EngineFixtures.engine("gains")
@@ -171,7 +171,7 @@ final class CoreMLSeparationEngineTests {
     @Test func outputGainScalesEveryStem() async throws {
         let rate = 48_000.0
         let frames = 96_000
-        let url = try EngineFixtures.writeMix(.wav, sampleRate: rate, frames: frames, in: directory,
+        let url = try await EngineFixtures.writeMix(.wav, sampleRate: rate, frames: frames, in: directory,
                                               signal: EngineFixtures.offsetAndSwelling(sampleRate: rate))
         let engine = try await EngineFixtures.engine("gains")
         let unity = try EngineFixtures.request(for: url)
@@ -196,7 +196,7 @@ final class CoreMLSeparationEngineTests {
         let amplitude = peakDBFS == 0 ? 0 : Float(pow(10, peakDBFS / 20))
         // A 1 kHz tone: the peak is taken after the resampler, at the model's
         // rate, so the level must survive it.
-        let url = try EngineFixtures.writeMix(.wav, sampleRate: rate, frames: 48_000, in: directory) { _, frame in
+        let url = try await EngineFixtures.writeMix(.wav, sampleRate: rate, frames: 48_000, in: directory) { _, frame in
             amplitude * Float(sin(2 * Double.pi * 1_000 * Double(frame) / rate + 0.3))
         }
         let probe = ModelProbe()
@@ -224,7 +224,7 @@ final class CoreMLSeparationEngineTests {
     }
 
     @Test func aMixThatGrowsBetweenThePassesEndsWithInputChanged() async throws {
-        let url = try EngineFixtures.writeMix(.wav, sampleRate: 48_000, frames: 96_000, in: directory,
+        let url = try await EngineFixtures.writeMix(.wav, sampleRate: 48_000, frames: 96_000, in: directory,
                                               signal: EngineFixtures.musicLike(sampleRate: 48_000, frames: 96_000))
         let probe = ModelProbe()
         let engine = try await EngineFixtures.engine("gains", probe: probe)
@@ -246,8 +246,8 @@ final class CoreMLSeparationEngineTests {
 
     @Test func aMixThatIsNotTheRequestedOneEndsWithInputChangedAtOpen() async throws {
         let signal = EngineFixtures.musicLike(sampleRate: 48_000, frames: 48_000)
-        let url = try EngineFixtures.writeMix(.wav, sampleRate: 48_000, frames: 48_000, in: directory, signal: signal)
-        let other = try EngineFixtures.writeMix(.wav, sampleRate: 48_000, frames: 48_000, in: directory, signal: signal)
+        let url = try await EngineFixtures.writeMix(.wav, sampleRate: 48_000, frames: 48_000, in: directory, signal: signal)
+        let other = try await EngineFixtures.writeMix(.wav, sampleRate: 48_000, frames: 48_000, in: directory, signal: signal)
         let engine = try await EngineFixtures.engine("gains")
         let measured = try EngineFixtures.request(for: url)
 
@@ -271,7 +271,7 @@ final class CoreMLSeparationEngineTests {
             "homerec.overlap": "0.5", "homerec.sources": "drums,bass,other,vocals",
             "homerec.framing": "htdemucs",
         ])
-        let url = try EngineFixtures.writeMix(.wav, sampleRate: 48_000, frames: 48_000, in: directory,
+        let url = try await EngineFixtures.writeMix(.wav, sampleRate: 48_000, frames: 48_000, in: directory,
                                               signal: EngineFixtures.musicLike(sampleRate: 48_000, frames: 48_000))
         let probe = ModelProbe()
         let engine = try await EngineFixtures.engine("gains", probe: probe, contract: installed)

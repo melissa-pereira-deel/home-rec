@@ -57,7 +57,7 @@ struct AudioFileRecoveryTests {
             let encoder = try format.makeEncoder()
             try encoder.createFile(at: finalized, sampleRate: sampleRate, channels: channels)
             for i in 0..<bufferCount { try encoder.writeBuffer(buffer(i)) }
-            try encoder.finalize()
+            try await encoder.finalizeAndWaitForClose()
         }
 
         let live_ = try format.makeEncoder()
@@ -72,7 +72,7 @@ struct AudioFileRecoveryTests {
         if format == .m4a { try await Task.sleep(nanoseconds: 1_600_000_000) }
 
         try FileManager.default.copyItem(at: live, to: crashed)
-        try? live_.finalize()
+        try? await live_.finalizeAndWaitForClose()
 
         return (finalized, crashed)
     }

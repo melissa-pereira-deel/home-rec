@@ -35,6 +35,13 @@ struct ModelDownloaderTests {
     @Test func progressIsMonotonicAtMostFourTimesASecondAndEndsAtTheTotal() async throws {
         let h = DownloadHarness(payload: syntheticArchive(3 << 20))
         defer { h.cleanup() }
+        let written = h.largestFile
+        let payload = h.payload
+        h.server.setHandler { _, _ in
+            var reply = StubReply.ok(payload)
+            reply.clientWritten = { written.withLock { $0 } }
+            return reply
+        }
         let log = ProgressLog()
 
         _ = try await h.download(log: log)
@@ -485,7 +492,14 @@ struct ModelDownloaderTests {
     }
 
     @Test func spaceIsCheckedAgainMidStreamAndAShortfallDeletesThePartial() async throws {
-        let h = DownloadHarness()
+        // One chunk, as a busy machine delivers it: the check must come
+        // inside it, not after the whole archive is on disk.
+        let payload = syntheticArchive(1 << 20)
+        let h = DownloadHarness(payload: payload) { _, _ in
+            var reply = StubReply.ok(payload)
+            reply.chunkSize = payload.count
+            return reply
+        }
         defer { h.cleanup() }
         let calls = CallCounter()
         let downloader = h.downloader(h.environment(available: { _ in

@@ -481,10 +481,8 @@ private nonisolated struct Transfer: Sendable {
             case .response(let head):
                 try state.accept(head, isResume: isResume, sink: sink)
             case .data(let data):
-                try state.append(data, sink: sink, fileFailure: fileFailure)
-                if state.received >= state.nextDiskCheck {
-                    state.nextDiskCheck += environment.diskRecheckInterval
-                    let remaining = entry.archiveBytes - state.received + entry.installedBytes
+                try state.append(data, sink: sink, fileFailure: fileFailure) { received in
+                    let remaining = entry.archiveBytes - received + entry.installedBytes
                     if let available = environment.availableBytes(partial), available - remaining < environment.reserveBytes {
                         throw ModelDownloadError.noSpace(requiredBytes: requiredBytes)
                     }
@@ -553,11 +551,13 @@ private nonisolated struct TransferState {
     /// What the last reply declared. Logged, never used.
     var lastContentLength: Int64?
     var nextDiskCheck: Int64
+    let recheckInterval: Int64
     var throttle: ProgressThrottle
 
     init(total: Int64, recheckInterval: Int64) {
         self.total = total
         nextDiskCheck = recheckInterval
+        self.recheckInterval = max(1, recheckInterval)
         throttle = ProgressThrottle(total: total, interval: ModelDownloader.progressInterval)
     }
 
@@ -585,22 +585,34 @@ private nonisolated struct TransferState {
         }
     }
 
-    /// Caps, hashes and writes one chunk.
+    /// Caps, hashes and writes one chunk, calling `checkDisk` with the bytes
+    /// received so far each time another `recheckInterval` of them is written.
+    ///
+    /// Inside the chunk, not after it: the loading system joins bytes that
+    /// arrive while the reader is busy into one `Data` of any size, so a check
+    /// per chunk could come after the disk is already full.
     mutating func append(_ data: Data, sink: any ModelArchiveSink,
-                         fileFailure: (any Error) -> ModelDownloadError) throws {
+                         fileFailure: (any Error) -> ModelDownloadError,
+                         checkDisk: (_ received: Int64) throws -> Void) throws {
         // Checked before anything is written, so the file never exceeds the
         // pinned size, whatever the server sends.
         guard Int64(data.count) <= total - received else {
             throw ModelDownloadError.integrity(.oversize)
         }
-        hasher.update(data: data)
         var offset = data.startIndex
         while offset < data.endIndex {
-            let end = min(offset + ModelDownloader.maximumWriteBytes, data.endIndex)
-            do { try sink.append(data[offset..<end]) } catch { throw fileFailure(error) }
+            let untilCheck = Int(max(1, min(nextDiskCheck - received, Int64(ModelDownloader.maximumWriteBytes))))
+            let end = min(offset + untilCheck, data.endIndex)
+            let piece = data[offset..<end]
+            do { try sink.append(piece) } catch { throw fileFailure(error) }
+            hasher.update(data: piece)
+            received += Int64(piece.count)
             offset = end
+            if received >= nextDiskCheck {
+                nextDiskCheck += recheckInterval
+                try checkDisk(received)
+            }
         }
-        received += Int64(data.count)
     }
 }
 
