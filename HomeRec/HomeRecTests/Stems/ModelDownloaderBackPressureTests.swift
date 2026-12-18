@@ -15,7 +15,9 @@ import os
 
 /// A sink whose writes block until `isOpen` says so, as a disk that has
 /// stopped answering does. Blocks with a condition, never a timed sleep, and
-/// gives up after ten seconds so a regression fails instead of hanging.
+/// gives up after ten seconds so a regression fails instead of hanging. It
+/// blocks the transfer's own queue, not a thread of the concurrency pool, which
+/// every other test would miss on a runner with three; `queues` is the proof.
 private nonisolated final class StuckSink: ModelArchiveSink {
     private let inner: FileHandleArchiveSink
     private let hold: StuckDisk
@@ -40,10 +42,13 @@ private nonisolated final class StuckDisk: @unchecked Sendable {
     private var isOpen = false
     private var written: Int64 = 0
     private var arrivals = 0
+    private var labels: Set<String> = []
 
     func pass() {
+        let label = String(cString: __dispatch_queue_get_label(nil))
         condition.withLock {
             arrivals += 1
+            labels.insert(label)
             let deadline = Date().addingTimeInterval(10)
             while !isOpen, condition.wait(until: deadline) {}
         }
@@ -52,6 +57,8 @@ private nonisolated final class StuckDisk: @unchecked Sendable {
     func wrote(_ count: Int) { condition.withLock { written += Int64(count) } }
     func open() { condition.withLock { isOpen = true; condition.broadcast() } }
     var bytesWritten: Int64 { condition.withLock { written } }
+    /// The labels of the queues that were made to wait.
+    var queues: Set<String> { condition.withLock { labels } }
     var hasArrived: Bool { condition.withLock { arrivals > 0 } }
 }
 
@@ -89,6 +96,7 @@ struct ModelDownloaderBackPressureTests {
         let archive = try await download.value.get()
         #expect(try Data(contentsOf: archive.archive) == h.payload)
         #expect(h.server.requests.count == 1)
+        #expect(disk.queues == [ModelDownloader.executorLabel])
     }
 
     @Test func cancellingWhileTheServerIsHeldBackEndsPromptlyAndClean() async throws {
