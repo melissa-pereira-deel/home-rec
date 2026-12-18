@@ -27,6 +27,7 @@ nonisolated final class FileSystemProbe: @unchecked Sendable {
     private var held = false
     private var identityReads = 0
     private var mainThreadCalls = 0
+    private var time: TimeInterval = 0
     private var sweepCalls: [(directories: [URL], excluding: Set<URL>)] = []
     /// Run the real sweeper after recording the call.
     let usesLiveSweep: Bool
@@ -45,6 +46,10 @@ nonisolated final class FileSystemProbe: @unchecked Sendable {
             condition.broadcast()
         }
     }
+
+    /// Moves on the clock the volume's answers are timed by, so a held read
+    /// can have taken any time without a test waiting for it.
+    func advance(by seconds: TimeInterval) { condition.withLock { time += seconds } }
 
     var identityReadCount: Int { condition.withLock { identityReads } }
     var mainThreadCallCount: Int { condition.withLock { mainThreadCalls } }
@@ -80,7 +85,8 @@ nonisolated final class FileSystemProbe: @unchecked Sendable {
                 }
                 if usesLiveSweep { StemQueueFileSystem.live.sweep(directories, excluding) }
             },
-            identityTimeout: identityTimeout
+            identityTimeout: identityTimeout,
+            uptime: { [self] in condition.withLock { time } }
         )
     }
 }
@@ -92,6 +98,7 @@ final class StemJobQueueHarness {
     let stemsDirectory: URL
     let probe: FileSystemProbe
 
+    var modelInstalled = true
     var modelReady = true
     var sessionURL: URL?
     var recoveredPaths: Set<String> = []
@@ -126,6 +133,7 @@ final class StemJobQueueHarness {
     /// work, say) must fail an expectation, not crash the test host.
     func dependencies() -> StemJobQueue.Dependencies {
         StemJobQueue.Dependencies(
+            isModelInstalled: { [weak self] in self?.modelInstalled ?? false },
             isModelReady: { [weak self] in self?.modelReady ?? false },
             sessionURL: { [weak self] in self?.sessionURL },
             recoveredPaths: { [weak self] in self?.recoveredPaths ?? [] },

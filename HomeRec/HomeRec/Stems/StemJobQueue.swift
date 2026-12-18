@@ -132,6 +132,9 @@ nonisolated struct StemQueueFileSystem: Sendable {
     /// ones in use. `StemTempSweeper` owns the rules.
     var sweep: @Sendable (_ directories: [URL], _ excluding: Set<URL>) -> Void
     var identityTimeout: TimeInterval = StemsPolicy.identityTimeout
+    /// Seconds on a monotonic clock, read on the thread that makes a call, to
+    /// tell how long the volume took to answer.
+    var uptime: @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
 
     static let live = StemQueueFileSystem(
         identity: { FileIdentity(atPath: $0) },
@@ -157,20 +160,32 @@ nonisolated enum StemsBackgroundIO {
     /// that hangs keeps its GCD thread until the volume answers, but nothing
     /// waits for it past the timeout.
     static func readIdentity(atPath path: String, using fileSystem: StemQueueFileSystem) async -> StemIdentityRead {
+        await timedReadIdentity(atPath: path, using: fileSystem).read
+    }
+
+    /// `readIdentity`, and how long the volume took over it.
+    ///
+    /// Timed on the reading thread, around the call alone. Timed by the
+    /// caller, it would include the wait for a GCD thread and the way back to
+    /// the caller's actor, which on a busy Mac say nothing about the volume.
+    static func timedReadIdentity(atPath path: String, using fileSystem: StemQueueFileSystem)
+        async -> (read: StemIdentityRead, took: TimeInterval) {
         await withCheckedContinuation { continuation in
             let answered = OSAllocatedUnfairLock(initialState: false)
-            let answer: @Sendable (StemIdentityRead) -> Void = { read in
+            let answer: @Sendable (StemIdentityRead, TimeInterval) -> Void = { read, took in
                 let isFirst = answered.withLock { done -> Bool in
                     defer { done = true }
                     return !done
                 }
-                if isFirst { continuation.resume(returning: read) }
+                if isFirst { continuation.resume(returning: (read, took)) }
             }
             DispatchQueue.global(qos: .utility).async {
-                answer(fileSystem.identity(path).map(StemIdentityRead.found) ?? .missing)
+                let started = fileSystem.uptime()
+                let read = fileSystem.identity(path).map(StemIdentityRead.found) ?? .missing
+                answer(read, fileSystem.uptime() - started)
             }
             DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + fileSystem.identityTimeout) {
-                answer(.timedOut)
+                answer(.timedOut, fileSystem.identityTimeout)
             }
         }
     }
@@ -184,9 +199,17 @@ final class StemJobQueue: ObservableObject {
     /// Facts the queue reads but does not own. Injected so every rule can be
     /// driven from a test.
     struct Dependencies {
-        /// The model is installed and verified. An in-memory read. While
-        /// false nothing is enqueued and no attempt starts, but waiting jobs
-        /// stay.
+        /// A usable model is on this Mac, whether or not it can be loaded at
+        /// this moment. An in-memory read. While false a finished take is
+        /// refused for good; waiting jobs stay.
+        ///
+        /// Apart from `isModelReady` because the two differ for as long as a
+        /// model is being warmed after an OS update, and a take recorded
+        /// meanwhile must still get its stems.
+        var isModelInstalled: @MainActor () -> Bool
+        /// An attempt may load the model now. An in-memory read. While false
+        /// no attempt starts and jobs wait; whoever turns it true tells the
+        /// runner, with `jobsDidBecomeRunnable()`.
         var isModelReady: @MainActor () -> Bool
         /// The file the recorder's open session owns, if any.
         var sessionURL: @MainActor () -> URL?
@@ -256,7 +279,7 @@ final class StemJobQueue: ObservableObject {
     /// Called by the recorder once per take whose file closed cleanly, before
     /// it reports the stop.
     ///
-    /// No file-system call: the cheap checks (Stems on, model ready, not a
+    /// No file-system call: the cheap checks (Stems on, model installed, not a
     /// microphone, long enough) run on values alone, and an eligible take is
     /// added as a provisional job with no identity. Its write and its
     /// identity read both happen off the main actor afterwards; a take whose
@@ -267,7 +290,7 @@ final class StemJobQueue: ObservableObject {
         let verdict = StemsEligibility.atEnqueue(
             take,
             isEnabled: active,
-            isModelReady: active && dependencies.isModelReady()
+            isModelInstalled: active && dependencies.isModelInstalled()
         )
         guard verdict == .eligible else {
             logRefusal(verdict)
@@ -830,7 +853,7 @@ final class StemJobQueue: ObservableObject {
             return
         case .tooShort:
             StemsLogEvent.skip.log(["reason": "short"])
-        case .modelNotReady, .microphone:
+        case .modelNotInstalled, .microphone:
             StemsLogEvent.skip.log(["reason": "ineligible"])
         }
     }

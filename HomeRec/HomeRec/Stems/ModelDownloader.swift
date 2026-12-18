@@ -273,6 +273,9 @@ nonisolated final class ModelDownloader: ModelDownloading {
     static let maximumBufferedBytes = 4 << 20
     /// The network is let go again at or below this.
     static let resumeBufferedBytes = 1 << 20
+    /// The label of the queue each transfer runs on, so a test can tell it
+    /// from the concurrency pool.
+    static let executorLabel = "com.mdebritto.HomeRec.stems.download"
 
     private let store: ModelStore
     private let environment: ModelDownloadEnvironment
@@ -319,7 +322,12 @@ nonisolated final class ModelDownloader: ModelDownloading {
         async throws(ModelDownloadError) -> DownloadedModelArchive {
         let transfer = Transfer(entry: permit.entry, store: store, environment: environment, progress: progress)
         let id = UUID()
-        let work = Task.detached(priority: .utility) { await transfer.run() }
+        // On a queue of its own: a disk that stops answering blocks the write,
+        // which must not take one of the concurrency pool's few threads.
+        let executor = TransferExecutor()
+        // This call outlives the task, and keeps its executor alive until then.
+        defer { withExtendedLifetime(executor) {} }
+        let work = Task.detached(executorPreference: executor, priority: .utility) { await transfer.run() }
         inFlight.withLock { $0[id] = work }
         defer { _ = inFlight.withLock { $0.removeValue(forKey: id) } }
         let result = await withTaskCancellationHandler {
@@ -333,6 +341,18 @@ nonisolated final class ModelDownloader: ModelDownloading {
     func cancel() {
         let tasks = inFlight.withLock { Array($0.values) }
         for task in tasks { task.cancel() }
+    }
+}
+
+/// Runs one transfer's task on a serial queue. `DispatchQueue` is a
+/// `TaskExecutor` itself only from macOS 15.4.
+private nonisolated final class TransferExecutor: TaskExecutor {
+    private let queue = DispatchQueue(label: ModelDownloader.executorLabel, qos: .utility,
+                                      autoreleaseFrequency: .workItem)
+
+    func enqueue(_ job: consuming ExecutorJob) {
+        let job = UnownedJob(job)
+        queue.async { job.runSynchronously(on: self.asUnownedTaskExecutor()) }
     }
 }
 
@@ -569,8 +589,8 @@ private nonisolated struct TransferState {
 
     init(total: Int64, recheckInterval: Int64) {
         self.total = total
-        nextDiskCheck = recheckInterval
         self.recheckInterval = max(1, recheckInterval)
+        nextDiskCheck = self.recheckInterval
         throttle = ProgressThrottle(total: total, interval: ModelDownloader.progressInterval)
     }
 
@@ -583,6 +603,7 @@ private nonisolated struct TransferState {
                 // The server ignored the range: start over, hasher and file both.
                 hasher = SHA256()
                 received = 0
+                nextDiskCheck = recheckInterval
                 do { try sink.truncate() } catch { throw ModelDownloadError.other(.file) }
             }
             strongETag = head.etag.flatMap { $0.hasPrefix("W/") ? nil : $0 }

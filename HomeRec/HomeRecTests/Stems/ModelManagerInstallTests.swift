@@ -10,6 +10,7 @@
 
 import Combine
 import CoreML
+import CoreML
 import Foundation
 import Testing
 @testable import HomeRec
@@ -119,6 +120,52 @@ struct ModelManagerInstallTests {
         // And nothing of it is found at the next launch.
         await rig.relaunch()
         #expect(rig.manager.state == .notInstalled)
+    }
+
+    /// Core ML failing once says nothing about files whose hash was right. The
+    /// model is kept, like one whose later warm-up fails; the engine checks
+    /// every segment it gets.
+    @Test func aFirstPredictionThatMerelyFailsKeepsTheDownload() async throws {
+        let rig = try ModelInstallRig()
+        defer { rig.cleanup() }
+        rig.spy.set { $0.predictionCall = PredictionHold(failAt: 0).call }
+        await rig.relaunch()
+
+        rig.manager.startDownload(rig.entry)
+        await rig.settled()
+
+        #expect(rig.manager.state == .installed(version: "1.0.0"))
+        #expect(rig.manager.isModelReady)
+        #expect(rig.manager.lastInstallFailure == .other, "and the support report says so")
+        #expect(rig.names() == [rig.entry.id, ModelStore.acknowledgmentsName])
+    }
+
+    @Test func aModelThatWillNotLoadWhenInstalledFailsButKeepsTheDownload() async throws {
+        let rig = try ModelInstallRig()
+        defer { rig.cleanup() }
+        rig.spy.set { $0.beforeLoad = { _ in throw SeparationError.modelUnavailable } }
+        await rig.install()
+        #expect(rig.manager.state == .failed(.other))
+        #expect(!rig.manager.isModelInstalled)
+        #expect(rig.receipt() != nil)
+
+        rig.spy.set { $0.beforeLoad = nil }
+        await rig.relaunch()
+        #expect(rig.manager.state == .installed(version: "1.0.0"))
+        #expect(rig.harness.server.requests.count == 1, "downloaded again for nothing")
+    }
+
+    /// A model that answers with something other than it declares can't be
+    /// used, however often it is tried.
+    @Test func aFirstPredictionThatContradictsTheContractDeletesTheModel() async throws {
+        let rig = try ModelInstallRig()
+        defer { rig.cleanup() }
+        rig.spy.set { $0.predictionCall = { _, _ in try MLDictionaryFeatureProvider(dictionary: [:]) } }
+        await rig.relaunch()
+        rig.manager.startDownload(rig.entry)
+        await rig.settled()
+        #expect(rig.manager.state == .failed(.other))
+        #expect(rig.names() == [ModelStore.acknowledgmentsName])
     }
 
     @Test func aFailedDownloadShowsTheDownloadersFailure() async throws {

@@ -272,7 +272,7 @@ nonisolated enum StemsEligibility {
         /// Stems was off when the take finished. Turning it on later never
         /// picks such a take up.
         case stemsOff
-        case modelNotReady
+        case modelNotInstalled
         /// Only system audio and app takes are split; a voice or instrument
         /// recorded through an input has nothing to separate.
         case microphone
@@ -284,9 +284,9 @@ nonisolated enum StemsEligibility {
     /// recovered and interrupted takes never get here: only a clean Stop
     /// calls the hook. Whether the file is really there is settled after,
     /// off the main actor.
-    static func atEnqueue(_ take: FinalizedTake, isEnabled: Bool, isModelReady: Bool) -> EnqueueVerdict {
+    static func atEnqueue(_ take: FinalizedTake, isEnabled: Bool, isModelInstalled: Bool) -> EnqueueVerdict {
         guard isEnabled else { return .stemsOff }
-        guard isModelReady else { return .modelNotReady }
+        guard isModelInstalled else { return .modelNotInstalled }
         // Exhaustive with no `default`, so a new source kind can't become
         // eligible until someone decides it should.
         switch take.sourceKind {

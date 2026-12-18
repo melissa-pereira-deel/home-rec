@@ -14,7 +14,9 @@
 //  · Resuming waits. A reason that clears is kept for its hold, and the hold
 //    starts again from its full length if the reason comes back meanwhile.
 //  · Sleep is a reason like the others: it starts at `willSleep` and is held
-//    for a while after `didWake`, when a Mac is busiest with everything else.
+//    for a while after the wake, when a Mac is busiest with everything else.
+//    The display waking counts as a wake too: should `didWake` ever be missed,
+//    stems would otherwise stay paused until the next launch.
 //
 //  Every stems delay that comes from the machine or the recorder is a number
 //  in `StemsRunPolicy`. The runner keeps none of its own: it asks for the
@@ -187,13 +189,22 @@ final class StemsMachineStatePolicy {
     /// delay covers that moment.
     func start() {
         guard conditionsTask == nil else { return }
-        // AppKit posts both on the main thread. No queue, so the pause lands
+        // AppKit posts them on the main thread. No queue, so the pause lands
         // inside the notification, before the Mac is allowed to sleep.
+        //
+        // The display doesn't wake in a dark wake, so its notification never
+        // ends the pause while the Mac only naps. It can arrive after
+        // `willSleep` when someone touches a Mac already on its way to sleep;
+        // the hold then stands still with the uptime and is served after the
+        // real wake. Whichever of the two wakes comes second changes nothing.
         observers = [
             workspaceCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: nil) { [weak self] _ in
                 MainActor.assumeIsolated { self?.macWillSleep() }
             },
             workspaceCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: nil) { [weak self] _ in
+                MainActor.assumeIsolated { self?.macDidWake() }
+            },
+            workspaceCenter.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: nil) { [weak self] _ in
                 MainActor.assumeIsolated { self?.macDidWake() }
             },
         ]
