@@ -19,7 +19,9 @@ struct ModelDownloaderCancelStormTests {
 
     @Test func aHundredCancellationsAtRandomPointsAllEndCancelledAndClean() async throws {
         var generator = SeededGenerator(seed: 0xE2)
-        let payload = syntheticArchive(2 << 20)
+        // Small on purpose: the proof is in where each cancel lands, not in
+        // how much is written, and the suite shares the disk with the rest.
+        let payload = syntheticArchive(512 << 10)
         let h = DownloadHarness(payload: payload)
         defer { h.cleanup() }
         let permit = try h.permit()
@@ -29,7 +31,7 @@ struct ModelDownloaderCancelStormTests {
             let byCaller = round.isMultiple(of: 2)
             h.server.setHandler { _, _ in
                 var reply = StubReply.ok(payload)
-                reply.chunkSize = 16 << 10
+                reply.chunkSize = 8 << 10
                 reply.pauseAfter = pause
                 return reply
             }

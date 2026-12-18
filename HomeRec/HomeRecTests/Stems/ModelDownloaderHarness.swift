@@ -114,7 +114,7 @@ nonisolated struct DownloadHarness: Sendable {
     ///   - payload: the archive the entry pins (size and SHA-256).
     ///   - urlScheme: the pinned URL's scheme; anything but `https` is refused.
     ///   - handler: how the stub answers; defaults to serving `payload` whole.
-    init(payload: Data = syntheticArchive(3 << 20), urlScheme: String = "https",
+    init(payload: Data = syntheticArchive(1 << 20), urlScheme: String = "https",
          handler: StubServer.Handler? = nil) {
         self.payload = payload
         let body = payload

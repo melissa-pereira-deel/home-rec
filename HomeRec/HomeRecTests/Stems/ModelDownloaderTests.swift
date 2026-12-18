@@ -33,7 +33,7 @@ struct ModelDownloaderTests {
     }
 
     @Test func progressIsMonotonicAtMostFourTimesASecondAndEndsAtTheTotal() async throws {
-        let h = DownloadHarness()
+        let h = DownloadHarness(payload: syntheticArchive(3 << 20))
         defer { h.cleanup() }
         let log = ProgressLog()
 
@@ -153,9 +153,9 @@ struct ModelDownloaderTests {
     // MARK: - Integrity
 
     @Test func aFlippedByteIsAnIntegrityFailureAndNoArchiveOrPartialRemains() async throws {
-        var tampered = syntheticArchive(3 << 20)
+        var tampered = syntheticArchive(1 << 20)
         let pinned = tampered
-        tampered[1_234_567] ^= 0x01
+        tampered[654_321] ^= 0x01
         let body = tampered
         let h = DownloadHarness(payload: pinned) { _, _ in .ok(body) }
         defer { h.cleanup() }
@@ -482,7 +482,7 @@ struct ModelDownloaderTests {
         let downloader = h.downloader(h.environment(available: { _ in
             calls.increment()
             return calls.value == 1 ? 1 << 50 : 0
-        }, diskRecheckInterval: 1 << 20))
+        }, diskRecheckInterval: 256 << 10))
 
         let result = await h.outcome(with: downloader)
 
@@ -524,10 +524,10 @@ struct ModelDownloaderTests {
     // MARK: - Cancellation
 
     @Test func cancellingTheCallerMidTransferEndsPromptlyWithNoPartial() async throws {
-        let payload = syntheticArchive(3 << 20)
+        let payload = syntheticArchive(512 << 10)
         let h = DownloadHarness(payload: payload) { _, _ in
             var reply = StubReply.ok(payload)
-            reply.pauseAfter = 1 << 20
+            reply.pauseAfter = 128 << 10
             return reply
         }
         defer { h.cleanup() }
@@ -544,10 +544,10 @@ struct ModelDownloaderTests {
     }
 
     @Test func cancelStopsEveryDownloadInFlight() async throws {
-        let payload = syntheticArchive(2 << 20)
+        let payload = syntheticArchive(512 << 10)
         let h = DownloadHarness(payload: payload) { _, _ in
             var reply = StubReply.ok(payload)
-            reply.pauseAfter = 1 << 20
+            reply.pauseAfter = 128 << 10
             return reply
         }
         defer { h.cleanup() }
