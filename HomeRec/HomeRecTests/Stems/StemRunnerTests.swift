@@ -118,18 +118,18 @@ struct StemRunnerTests {
         await rig.stopTake()
         await rig.queue.waitUntilSettled()
 
-        // The take is over, but attempt 1 hasn't returned: no delay, no attempt.
-        rig.clock.advance(by: 10)
+        // The take is over, but attempt 1 hasn't returned: no attempt.
+        rig.clock.advance(by: 2)
         await settle()
         #expect(rig.runner.attemptsStarted == 1)
         #expect(rig.clock.sleeperCount == 0)
 
         rig.engine.releaseCleanup()
-        await waitUntil("the resume delay to start after attempt 1 returned") { rig.clock.sleeperCount == 1 }
+        await waitUntil("the rest of the resume delay to start after attempt 1 returned") { rig.clock.sleeperCount == 1 }
         #expect(rig.runner.currentAttempt == nil)
-        rig.clock.advance(by: 4.9)
+        rig.clock.advance(by: 2.9)
         await settle()
-        #expect(rig.runner.attemptsStarted == 1, "4.9 s is inside the delay")
+        #expect(rig.runner.attemptsStarted == 1, "4.9 s after the take is inside the delay")
 
         rig.clock.advance(by: 0.1)
         let stems = take.deletingPathExtension().lastPathComponent + " stems"
@@ -144,6 +144,30 @@ struct StemRunnerTests {
         #expect(second?.request.mixURL == take)
         #expect(second?.knownGain == 0.5, "the gain chosen before the pause is reused")
         #expect(second?.request.outputGain == 0.5)
+    }
+
+    @Test("A resume delay that ran out while the old attempt wound down is not served again, and the two attempts never overlap")
+    func delaySpentDuringWindDownIsNotServedAgain() async throws {
+        let rig = try await StemRunnerRig()
+        defer { Task { await rig.tearDown() } }
+        try await rig.recordTake()
+        rig.engine.park(beforeBlock: 2)
+        await rig.passResumeDelay()
+        await waitUntil("attempt 1 to reach unit 3") { rig.engine.isParked }
+        rig.engine.holdCleanup()
+        try await rig.startTake()
+        await waitUntil("attempt 1's cleanup to be held") { rig.engine.cleanupsHeld == 1 }
+        await rig.stopTake()
+        await rig.queue.waitUntilSettled()
+
+        rig.clock.advance(by: 10)
+        await settle()
+        #expect(rig.runner.attemptsStarted == 1, "never before attempt 1 has returned")
+
+        rig.engine.releaseCleanup()
+        await waitUntil("attempt 2 to start") { rig.runner.attemptsStarted == 2 }
+        #expect(rig.clock.now == 15, "with no further wait")
+        #expect(rig.runner.maxConcurrentAttempts == 1)
     }
 
     @Test("A retake during the resume delay restarts the delay and starts nothing")
@@ -359,6 +383,26 @@ struct StemRunnerTests {
         #expect(rig.performer.performs == 1)
         rig.clock.advance(by: 0.1)
         await waitUntil("the retry once the resume delay has passed") { rig.performer.performs == 2 }
+    }
+
+    @Test("A take during a retry's backoff neither shortens it nor starts it again")
+    func takeDuringBackoffKeepsItsEnd() async throws {
+        let performer = FakeStemAttemptPerformer(script: .init(errorAfterRun: SeparationError.inferenceFailed(segment: 0)))
+        let rig = try await StemRunnerRig(performer: performer)
+        defer { Task { await rig.tearDown() } }
+        try await rig.files.finalizeNewTake(into: rig.queue)
+        await waitUntil("attempt 1 to fail and the retry to wait") {
+            rig.performer.performs == 1 && rig.runner.currentAttempt == nil && rig.clock.sleeperCount == 1
+        }
+
+        rig.clock.advance(by: 10)
+        try await rig.recordTake()              // its own delay would end at t = 15
+        await waitUntil("the wait to go on after the take") { rig.clock.sleeperCount == 1 }
+        rig.clock.advance(by: 19.9)             // t = 29.9
+        await settle()
+        #expect(rig.performer.performs == 1)
+        rig.clock.advance(by: 0.1)              // t = 30, the backoff's end
+        await waitUntil("the retry") { rig.performer.performs == 2 }
     }
 
     @Test("An engine that reports busy fails the job at once, with no retry")
@@ -585,6 +629,13 @@ struct StemRunnerTests {
 
     // MARK: - Resume delays supplied by the machine-state policy
 
+    @Test("The runner has no resume delays of its own")
+    func theRunnersOwnResumeDelaysAreZero() {
+        let policy = StemJobRunner.Policy()
+        #expect(policy.resumeDelayAfterTake == 0)
+        #expect(policy.resumeDelayAtLaunch == 0)
+    }
+
     @Test("Resume delays come from the supplied policy when one is given")
     func suppliedResumeDelaysAreUsed() async throws {
         let rig = try await StemRunnerRig(resumeDelay: { $0 == .launch ? 3 : 7 })
@@ -596,7 +647,7 @@ struct StemRunnerTests {
 
         rig.clock.advance(by: 5)
         await settle()
-        #expect(rig.runner.attemptsStarted == 0, "the runner's own 5 s is not used")
+        #expect(rig.runner.attemptsStarted == 0, "the rig's 5 s is not used")
         rig.clock.advance(by: 2)
         await waitUntil("an attempt once the supplied 7 s have passed") { rig.runner.attemptsStarted == 1 }
     }

@@ -27,6 +27,8 @@ final class ManualPollClock: PollClock {
     private var sleepers: [(id: UUID, deadline: TimeInterval, continuation: CheckedContinuation<Void, any Error>)] = []
 
     var sleeperCount: Int { sleepers.count }
+    /// When the earliest wait is due, so a test can tell one wait from another.
+    var nextDeadline: TimeInterval? { sleepers.map(\.deadline).min() }
 
     func sleep(for interval: TimeInterval) async throws {
         let id = UUID()
@@ -115,7 +117,9 @@ final class StemRunnerRig {
 
     /// - Parameters:
     ///   - policy: the defaults start at once after launch and wait 5 s after
-    ///     a take.
+    ///     a take (the runner's own are zero).
+    ///   - availableBytes: free space for the check before each attempt.
+    ///     Always enough by default, so a nearly full disk can't fail a test.
     init(
         engineScript: FakeSeparationEngine.Script? = nil,
         performer: FakeStemAttemptPerformer = FakeStemAttemptPerformer(),
@@ -123,6 +127,7 @@ final class StemRunnerRig {
         commit: (@MainActor (PreparedStems) throws -> URL)? = nil,
         probe: FileSystemProbe = FileSystemProbe(),
         runnerProbe: FileSystemProbe? = nil,
+        availableBytes: @escaping @Sendable (URL) -> Int64? = StemRenderFixtures.plentyOfSpace,
         resumeDelay: (@MainActor (StemJobRunner.ResumeMoment) -> TimeInterval)? = nil
     ) async throws {
         files = try StemJobQueueHarness(probe: probe)
@@ -151,6 +156,7 @@ final class StemRunnerRig {
                 mixReads.pass()
                 return mix.withLock { $0 }
             },
+            availableBytes: availableBytes,
             fileSystem: self.runnerProbe.seam(),
             clock: clock,
             uptime: { [clock] in clock.now },

@@ -53,6 +53,11 @@
 //  take's own volume, after the gate closed. The fast-read rule keeps the
 //  commit inside the gate.
 //
+//  When to resume is not decided here. `StemsRunPolicy` owns every duration:
+//  the runner asks it what is owed at launch and after a take, and
+//  `StemsMachineStatePolicy` reports machine reasons (heat, memory, power,
+//  sleep) until their own holds have passed.
+//
 //  Pause cancels and resume restarts from zero: the same path as quit, Stems
 //  off and the ✕, so one mechanism is tested many ways, and nothing stays
 //  resident while a take records.
@@ -76,17 +81,13 @@ final class StemJobRunner: StemJobRunning {
     // MARK: - Configuration
 
     struct Policy {
-        /// The wait after a take ends before an attempt may start, so a quick
-        /// retake never lands on a model load that can't be interrupted.
-        ///
-        /// Owned by the machine-state policy (g3, which owns every hold and
-        /// delay) once it lands: it supplies its durations through
-        /// `Dependencies.resumeDelay`, and this default becomes 0, so the two
-        /// never stack.
-        var resumeDelayAfterTake: TimeInterval = 5
-        /// The wait after launch, while the app and the Mac settle. Moves to
-        /// the machine-state policy with `resumeDelayAfterTake`.
-        var resumeDelayAtLaunch: TimeInterval = 10
+        /// The wait after a take ends before an attempt may start, when
+        /// `Dependencies.resumeDelay` supplies none. Zero: `StemsRunPolicy`
+        /// owns every duration, and a second one here could only disagree
+        /// with it.
+        var resumeDelayAfterTake: TimeInterval = 0
+        /// The same, for the wait after launch.
+        var resumeDelayAtLaunch: TimeInterval = 0
         var progressInterval: TimeInterval = 0.25
         var progressStep: Double = 0.01
         /// The wait before retrying a job whose attempt failed in a way worth
@@ -108,7 +109,7 @@ final class StemJobRunner: StemJobRunning {
     }
 
     /// When a resume delay is owed.
-    enum ResumeMoment: Sendable {
+    nonisolated enum ResumeMoment: Sendable {
         case launch
         case takeEnded
     }
@@ -122,6 +123,10 @@ final class StemJobRunner: StemJobRunning {
         /// Reads the mix's length and format. Called on a GCD thread, and
         /// given up on after `fileSystem.identityTimeout`.
         var readMix: @Sendable (URL) -> StemMixInfo? = { StemMixInfo.read($0) }
+        /// Free bytes on the volume holding the mix, or nil if unknown, for
+        /// the check before every attempt. Called on a GCD thread, and given
+        /// up on after `fileSystem.identityTimeout`.
+        var availableBytes: @Sendable (URL) -> Int64? = { DiskSpace.availableBytes(at: $0) }
         /// For the identity re-read before a commit, and the timeout of every
         /// read of the take. Off the main actor.
         var fileSystem: StemQueueFileSystem = .live
@@ -136,16 +141,17 @@ final class StemJobRunner: StemJobRunning {
         /// volume is known to respond quickly.
         var commit: @MainActor (PreparedStems) throws -> URL = { try StemLayout.commit($0) }
         var clock: any PollClock = SystemPollClock()
-        /// Seconds on a monotonic clock, for latency and duration fields.
+        /// Seconds on a monotonic clock, for latency and duration fields and
+        /// for the resume delay's deadline. The machine-state policy must be
+        /// given the same one.
         var uptime: @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
         /// Where `NSApplication.willTerminateNotification` is observed.
         var notificationCenter: NotificationCenter = .default
         /// Holds off App Nap while an attempt runs; returns the matching end.
         var beginActivity: @MainActor () -> (@MainActor () -> Void) = { StemJobRunner.beginAppNapActivity() }
         var policy = Policy()
-        /// The resume delay owed at each moment, read when it is owed. Nil
-        /// until the machine-state policy supplies its own durations; the
-        /// runner then uses `policy`'s.
+        /// The resume delay owed at each moment, read when it is owed:
+        /// `StemsRunPolicy.resumeDelay(at:)` in the app. Nil uses `policy`'s.
         var resumeDelay: (@MainActor (ResumeMoment) -> TimeInterval)?
     }
 
@@ -166,15 +172,15 @@ final class StemJobRunner: StemJobRunning {
     private(set) var machinePauseReasons: Set<StemsPauseReason> = []
     private(set) var isTerminating = false
 
-    /// The wait still owed before the next attempt may start, if any.
-    private var pendingResumeDelay: TimeInterval?
-    /// The pending delay includes a retry's backoff, which a take's own
-    /// (shorter) resume delay must not replace.
-    private var owesRetryBackoff = false
+    /// The uptime before which no attempt may start: the latest of every
+    /// launch delay, resume delay and retry backoff owed so far.
+    ///
+    /// A deadline, not a duration to wait once everything else is clear. The
+    /// time a machine hold or the previous attempt's wind-down takes counts
+    /// towards it, so delays that overlap end with the longest of them and
+    /// are never served one after the other.
+    private var noAttemptBefore: TimeInterval = 0
     private var resumeDelayTask: Task<Void, any Error>?
-    /// Bumped by every pause, so a resume delay that finished across a pause
-    /// is never trusted.
-    private var pauseGeneration = 0
 
     private var running: RunningAttempt?
     private var held: HeldStems?
@@ -183,7 +189,7 @@ final class StemJobRunner: StemJobRunning {
     private var lastEnded: EndedAttempt?
     /// The job whose attempt a pause interrupted, for the `stems.resume` line.
     private var interruptedJobID: UUID?
-    /// The last attempt couldn't read the take in time.
+    /// The last attempt got no answer from the take's volume in time.
     private var waitsForWakeAfterAttempt = false
 
     private var wakeContinuations: [CheckedContinuation<Void, Never>] = []
@@ -212,8 +218,7 @@ final class StemJobRunner: StemJobRunning {
     init(queue: StemJobQueue, dependencies: Dependencies) {
         self.queue = queue
         self.dependencies = dependencies
-        let launchDelay = resumeDelay(at: .launch)
-        pendingResumeDelay = launchDelay > 0 ? launchDelay : nil
+        oweDelay(resumeDelay(at: .launch))
         queue.runner = self
         terminationObserver = dependencies.notificationCenter.addObserver(
             forName: NSApplication.willTerminateNotification,
@@ -256,11 +261,11 @@ final class StemJobRunner: StemJobRunning {
     /// Every machine condition that holds separation back right now (battery,
     /// thermal state, memory pressure, Low Power Mode, sleep).
     ///
-    /// The seam for the machine-state policy, which owns its own timing: it
-    /// sets a reason when it trips and clears it only once its hold and
-    /// resume delay have passed, so the runner adds no delay of its own for
-    /// these. Adding a reason pauses exactly like a take does. `.recording`
-    /// is ignored here; it belongs to the recorder's gate.
+    /// The seam for `StemsMachineStatePolicy`, which owns its own timing: it
+    /// sets a reason when it trips and clears it only once its hold has
+    /// passed, so the runner adds no delay of its own for these. Adding a
+    /// reason pauses exactly like a take does. `.recording` is ignored here;
+    /// it belongs to the recorder's gate.
     func setMachinePauseReasons(_ reasons: Set<StemsPauseReason>) {
         let reasons = reasons.subtracting([.recording])
         let added = reasons.subtracting(machinePauseReasons)
@@ -325,12 +330,7 @@ final class StemJobRunner: StemJobRunning {
         publishPauseReasons()
         if isOpen {
             // The first value is the launch state: the launch delay stands.
-            if hasSeenGate {
-                var delay = resumeDelay(at: .takeEnded)
-                // A take during a retry's backoff doesn't shorten it.
-                if owesRetryBackoff { delay = max(delay, retryBackoff) }
-                pendingResumeDelay = delay > 0 ? delay : nil
-            }
+            if hasSeenGate { oweDelay(resumeDelay(at: .takeEnded)) }
             wake()
         } else {
             pause(because: .recording)
@@ -340,7 +340,6 @@ final class StemJobRunner: StemJobRunning {
     /// Runs inside the transition that closes the gate (or trips a machine
     /// reason): cancels synchronously, awaits nothing.
     private func pause(because reason: StemsPauseReason) {
-        pauseGeneration += 1
         resumeDelayTask?.cancel()
         guard let running, running.cancelReason == nil else { return }
         running.cancelReason = .pause(reason)
@@ -360,8 +359,7 @@ final class StemJobRunner: StemJobRunning {
         !isTerminating && isRecordingGateOpen && machinePauseReasons.isEmpty && queue.isActive
     }
 
-    /// The machine-state policy's duration when it supplies one, else the
-    /// runner's own.
+    /// The supplied duration when there is one, else `policy`'s.
     private func resumeDelay(at moment: ResumeMoment) -> TimeInterval {
         if let supplied = dependencies.resumeDelay { return supplied(moment) }
         switch moment {
@@ -370,17 +368,23 @@ final class StemJobRunner: StemJobRunning {
         }
     }
 
+    /// The wait before a retry. Never shorter than the delay after a take.
     private var retryBackoff: TimeInterval {
         max(dependencies.policy.retryBackoff, resumeDelay(at: .takeEnded))
     }
 
-    /// Owes the next attempt a retry's backoff, through the one resume-delay
-    /// mechanism, so the two never stack.
-    private func beginRetryBackoff() {
-        let backoff = retryBackoff
-        guard backoff > 0 else { return }
-        owesRetryBackoff = true
-        pendingResumeDelay = max(pendingResumeDelay ?? 0, backoff)
+    /// Holds the next attempt back for `delay` from now, or for as long as
+    /// something else already does, whichever ends later: a take during a
+    /// retry's backoff neither shortens nor restarts it.
+    private func oweDelay(_ delay: TimeInterval) {
+        noAttemptBefore = max(noAttemptBefore, dependencies.uptime() + delay)
+    }
+
+    /// What is left of the delay owed, or nil when none is. Less than a
+    /// millisecond counts as none: it is rounding between two clocks.
+    private var remainingDelay: TimeInterval? {
+        let remaining = noAttemptBefore - dependencies.uptime()
+        return remaining > 0.001 ? remaining : nil
     }
 
     // MARK: - Driver
@@ -395,7 +399,7 @@ final class StemJobRunner: StemJobRunning {
             // The identity read suspended; the gate may have closed meanwhile.
             // Checked in the same turn as `beginAttempt` and the task's
             // creation, so no attempt can start after a close event.
-            guard mayRun, pendingResumeDelay == nil else { continue }
+            guard mayRun, remainingDelay == nil else { continue }
             guard let engine = dependencies.engine() else {
                 await waitForWake()
                 continue
@@ -413,7 +417,7 @@ final class StemJobRunner: StemJobRunning {
         driver = nil
     }
 
-    /// Waits for the run predicate and then for any resume delay owed.
+    /// Waits for the run predicate and for any delay still owed.
     /// Returns false when the caller should re-check from the top.
     private func waitUntilMayStart() async -> Bool {
         guard !isTerminating else { return false }
@@ -421,20 +425,14 @@ final class StemJobRunner: StemJobRunning {
             await waitForWake()
             return false
         }
-        guard let delay = pendingResumeDelay else { return true }
-        let generation = pauseGeneration
+        guard let delay = remainingDelay else { return true }
         let clock = dependencies.clock
         let sleep = Task { try await clock.sleep(for: delay) }
         resumeDelayTask = sleep
-        let slept = (try? await sleep.value) != nil
+        // Whether it ran out or a pause cut it short, the deadline decides.
+        _ = try? await sleep.value
         resumeDelayTask = nil
-        guard slept, generation == pauseGeneration, !isTerminating else { return false }
-        // A pause and its reopening during the wait set a fresh delay.
-        if pendingResumeDelay == delay {
-            pendingResumeDelay = nil
-            owesRetryBackoff = false
-        }
-        return mayRun && pendingResumeDelay == nil
+        return false
     }
 
     /// Suspends until the next `wake()`, or returns at once if one came
@@ -514,9 +512,10 @@ final class StemJobRunner: StemJobRunning {
     private nonisolated enum AttemptEnd: Sendable {
         case ended(StemAttemptResult, reason: String)
         case prepared(StemAttemptOutput, mixDuration: TimeInterval)
-        /// The mix couldn't be read within the identity timeout. Nothing is
-        /// known about the take, so the job is neither failed nor skipped.
-        case mixReadTimedOut
+        /// The take's volume didn't answer a read (the mix's, or its free
+        /// space) within the identity timeout. Nothing is known about the
+        /// take or the disk, so the job is neither failed nor skipped.
+        case volumeTimedOut
     }
 
     private func run(_ attempt: StemAttempt, job: StemJob, engine: any SeparationEngine) async {
@@ -573,7 +572,7 @@ final class StemJobRunner: StemJobRunning {
         switch end {
         case .ended(let result, let reason):
             finish(attempt, with: result, reason: reason)
-        case .mixReadTimedOut:
+        case .volumeTimedOut:
             finish(attempt, with: .interrupted, reason: "")
             waitsForWakeAfterAttempt = context.cancelReason == nil
         case .prepared(let output, let mixDuration):
@@ -612,7 +611,7 @@ final class StemJobRunner: StemJobRunning {
         case .timedOut:
             // A slow volume says nothing about the take: never a skip, which
             // would drop the job for good.
-            return .mixReadTimedOut
+            return .volumeTimedOut
         case .unreadable:
             return .ended(.skipped(.ineligible), reason: StemSkipReason.ineligible.rawValue)
         case .found(let found):
@@ -632,6 +631,30 @@ final class StemJobRunner: StemJobRunning {
         guard !StemWriter.exceedsSizeLimit(frameCount: info.frameCount, channelCount: info.channelCount,
                                            format: layout.fileFormat) else {
             return .ended(.skipped(.ineligible), reason: StemSkipReason.ineligible.rawValue)
+        }
+
+        // Asked on every attempt, so a restart after a pause asks again.
+        // Before the cleanup entry, the folder and the model: a take that
+        // doesn't fit costs nothing. It ends the job as failed, and only the
+        // user's "Try again" asks once more; retrying by itself would ask
+        // and refuse forever on a full disk.
+        let required = layout.estimatedBytes(frames: info.frameCount, channelCount: info.channelCount)
+        let space = await StemsDiskPreflight.check(
+            mix: url,
+            requiredBytes: required,
+            jobID: job.id,
+            timeout: dependencies.fileSystem.identityTimeout,
+            availableBytes: dependencies.availableBytes
+        )
+        guard !Task.isCancelled else { return interrupted }
+        switch space {
+        case .fits:
+            break
+        case .insufficientSpace:
+            let failure = StemsFailure.insufficientSpace(requiredBytes: required)
+            return .ended(.failed(failure), reason: failure.logToken)
+        case .timedOut:
+            return .volumeTimedOut
         }
 
         // Write-ahead: recorded on disk before the folder exists.
@@ -725,7 +748,7 @@ final class StemJobRunner: StemJobRunning {
         // attempts holds up nothing behind it.
         if wasCurrent, result == .retryableFailure,
            queue.jobs.contains(where: { $0.id == attempt.jobID && $0.phase == .queued }) {
-            beginRetryBackoff()
+            oweDelay(retryBackoff)
         }
     }
 
