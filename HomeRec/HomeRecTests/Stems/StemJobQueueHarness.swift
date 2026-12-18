@@ -45,18 +45,21 @@ final class StemJobQueueHarness {
 
     var queueFileURL: URL { stemsDirectory.appendingPathComponent(StemJobStore.fileName) }
 
+    /// Weak captures: a queue that outlives its test (a mutation that defers
+    /// work, say) must fail an expectation, not crash the test host.
     func dependencies() -> StemJobQueue.Dependencies {
         StemJobQueue.Dependencies(
-            isModelReady: { [unowned self] in modelReady },
-            sessionURL: { [unowned self] in sessionURL },
-            recoveredPaths: { [unowned self] in recoveredPaths },
-            saveDirectory: { [unowned self] in saveDirectory },
-            sweepTempFolders: { [unowned self] in sweeps.append($0) },
-            isUnfinalized: { [unowned self] url, _ in
+            isModelReady: { [weak self] in self?.modelReady ?? false },
+            sessionURL: { [weak self] in self?.sessionURL },
+            recoveredPaths: { [weak self] in self?.recoveredPaths ?? [] },
+            saveDirectory: { [weak self, saveDirectory] in self?.saveDirectory ?? saveDirectory },
+            sweepTempFolders: { [weak self] in self?.sweeps.append($0) },
+            isUnfinalized: { [weak self] url, _ in
+                guard let self else { return true }
                 unfinalizedChecks += 1
                 return unfinalizedPaths.contains(url.standardizedFileURL.path)
             },
-            now: { [unowned self] in now }
+            now: { [weak self] in self?.now ?? Date(timeIntervalSinceReferenceDate: 0) }
         )
     }
 
