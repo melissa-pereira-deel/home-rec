@@ -18,9 +18,11 @@
 //      overlap-add divided by the summed squared window); keep
 //      `[hop / 2 · 3, hop / 2 · 3 + length)`.
 //  Consequence worth knowing: `inverse(forward(x))` is *not* the identity. The
-//  dropped Nyquist bin and the cropped edge frames lose the first and last
-//  ~2048 samples' worth of reconstruction, exactly as Demucs does. The model is
-//  trained on that framing, and the overlap-add weights fade those edges out.
+//  dropped Nyquist bin loses that bin's energy everywhere, and the cropped edge
+//  frames leave the first and last `hop / 2 · 3` (1536) samples short of a full
+//  overlap-add, exactly as Demucs does. The model is trained on that framing.
+//  Between segments the transition weights fade those edges out; at the track's
+//  own start and end nothing does, in Demucs as here.
 //
 //  ⚠️ Threading: the vDSP DFT setups are not thread-safe when used with shared
 //  scratch, and every call reuses this instance's scratch. One instance belongs

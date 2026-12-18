@@ -234,7 +234,7 @@ def main():
     ref = dict(generator="tools/stems/python/f1_make_dsp_fixtures.py",
                demucs=demucs.__version__, torch=torch.__version__, spectrograms={})
 
-    def add_spec(name, nfft, hop, length, seed, bin_ranges=None, frames=None):
+    def add_spec(name, nfft, hop, length, seed, bin_ranges=None, frames=None, rt_ranges=None):
         x = signal(2, length, seed)
         m = forward_cac(x, nfft, hop)  # [4, F, T]
         bins = expand(bin_ranges) if bin_ranges else list(range(m.shape[1]))
@@ -243,10 +243,18 @@ def main():
         sha = write_f32(os.path.join(out_dir, f"f1_{name}.f32"), sel)
         # Demucs's own round trip, for comparison with the Swift one.
         back = inverse_cac(m[None], nfft, hop, length)[0]
-        ref["spectrograms"][name] = dict(
+        entry = dict(
             kind="forward", nfft=nfft, hop=hop, length=length, seed=seed,
             shape=[4, m.shape[1], m.shape[2]], binRanges=bin_ranges, frames=frames,
             file=f"f1_{name}.f32", sha256=sha, torchRoundTripSnrDb=snr_db(x, back))
+        if rt_ranges is not None:
+            # Samples of _ispec(_spec(x)) itself, [2, len(samples)]; an empty
+            # list of ranges means every sample.
+            samples = expand(rt_ranges) if rt_ranges else list(range(length))
+            entry.update(roundTripFile=f"f1_rt_{name}.f32", roundTripRanges=rt_ranges,
+                         roundTripSha256=write_f32(os.path.join(out_dir, f"f1_rt_{name}.f32"),
+                                                   back[:, samples]))
+        ref["spectrograms"][name] = entry
 
     def add_ispec(name, nfft, hop, length, stems, seed, keep_stems=None, sample_ranges=None):
         F, T = nfft // 2, math.ceil(length / hop)
@@ -264,20 +272,21 @@ def main():
     # Forward STFT.
     add_spec("spec_small", 256, 64, 1000, seed=11)
     # Shorter than the right-hand reflect pad: pad1d's zero-extension path.
-    add_spec("spec_tiny", 256, 64, 100, seed=14)
+    add_spec("spec_tiny", 256, 64, 100, seed=14, rt_ranges=[])
     add_spec("spec_htdemucs_tiny", 4096, 1024, 1000, seed=15,
-             bin_ranges=[[0, 2048, 8], [2047, 2048, 1]])
+             bin_ranges=[[0, 2048, 8], [2047, 2048, 1]], rt_ranges=[])
     add_spec("spec_htdemucs_short", 4096, 1024, 5000, seed=12,
              bin_ranges=[[0, 2048, 8], [1, 4, 1], [2045, 2048, 1]])
     add_spec("spec_htdemucs_segment", 4096, 1024, 343980, seed=13,
              bin_ranges=[[0, 2048, 16], [1, 2, 1], [2047, 2048, 1]],
-             frames=[0, 1, 2, 167, 333, 334, 335])
+             frames=[0, 1, 2, 167, 333, 334, 335],
+             rt_ranges=[[0, 1600, 1], [0, 343980, 4999], [343980 - 1600, 343980, 1]])
 
     # Inverse STFT of arbitrary CaC tensors (as a network would emit, DC imag included).
     add_ispec("ispec_small", 256, 64, 1000, stems=3, seed=21)
     add_ispec("ispec_htdemucs_short", 4096, 1024, 3001, stems=2, seed=22, keep_stems=[1])
     add_ispec("ispec_htdemucs_segment", 4096, 1024, 343980, stems=1, seed=23,
-              sample_ranges=[[0, 300, 1], [0, 343980, 199], [343980 - 300, 343980, 1]])
+              sample_ranges=[[0, 300, 1], [0, 343980, 397], [343980 - 300, 343980, 1]])
 
     # CaC layout with labelled values: _magnitude (pack) and _mask (unpack).
     C, F, T, S = 2, 3, 4, 2

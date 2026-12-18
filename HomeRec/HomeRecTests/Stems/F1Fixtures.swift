@@ -70,6 +70,8 @@ enum F1Fixtures {
         let sampleRanges: [[Int]]?
         let file: String
         let torchRoundTripSnrDb: Double?
+        let roundTripFile: String?
+        let roundTripRanges: [[Int]]?
     }
 
     struct Layout: Decodable {
