@@ -24,10 +24,10 @@ nonisolated enum StemRenderFixtures {
         in directory: URL,
         name: String = "recording_X",
         seconds: Double = 0.5
-    ) throws -> (url: URL, request: SeparationRequest) {
+    ) async throws -> (url: URL, request: SeparationRequest) {
         let url = directory.appendingPathComponent("\(name).\(format.fileExtension)")
         let buffers = Int((seconds * StemLayoutFixtures.sampleRate / Double(StemLayoutFixtures.framesPerBuffer)).rounded(.up))
-        try StemLayoutFixtures.writeFinalized(format, to: url, bufferCount: buffers)
+        try await StemLayoutFixtures.writeFinalized(format, to: url, bufferCount: buffers)
         return (url, try request(forMix: url))
     }
 

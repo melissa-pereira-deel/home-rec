@@ -36,11 +36,11 @@ struct StemRecoveryIsolationTests {
     /// an empty `"… stems (1)"`. Nothing is offered. The positive control,
     /// the same unfinalized stems copied to the top level, IS offered, so the
     /// empty result is not vacuous.
-    @Test func recoveryNeverListsPartialStems() throws {
+    @Test func recoveryNeverListsPartialStems() async throws {
         let saveFolder = try Fixtures.makeDirectory("recovery")
         defer { Fixtures.remove(saveFolder) }
         let mix = saveFolder.appendingPathComponent("recording_X.wav")
-        try Fixtures.writeFinalized(.wav, to: mix)
+        try await Fixtures.writeFinalized(.wav, to: mix)
 
         let wavLayout = try StemLayout.plan(forMix: mix, stems: StemKind.standardSet, format: .wav)
         try wavLayout.createTemporaryDirectory()
@@ -105,7 +105,7 @@ struct StemRecoveryIsolationTests {
         let saveFolder = try Fixtures.makeDirectory("crash")
         defer { Fixtures.remove(saveFolder) }
         let mix = saveFolder.appendingPathComponent("recording_X.wav")
-        try Fixtures.writeFinalized(.wav, to: mix)
+        try await Fixtures.writeFinalized(.wav, to: mix)
         let visibleBefore = Fixtures.visibleNames(in: saveFolder)
         let everythingBefore = Fixtures.snapshot(of: saveFolder)
 
@@ -159,7 +159,7 @@ struct StemRecoveryIsolationTests {
         let saveFolder = try Fixtures.makeDirectory("lifecycle")
         defer { Fixtures.remove(saveFolder) }
         let mix = saveFolder.appendingPathComponent("recording_X.wav")
-        try Fixtures.writeFinalized(.wav, to: mix)
+        try await Fixtures.writeFinalized(.wav, to: mix)
         let visibleBefore = Fixtures.visibleNames(in: saveFolder)
 
         var script = FakeSeparationEngine.Script()

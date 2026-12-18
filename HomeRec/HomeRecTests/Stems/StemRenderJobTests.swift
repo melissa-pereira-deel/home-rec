@@ -42,7 +42,7 @@ struct StemRenderJobTests {
     func eachTakeFormatGetsItsStemFormatAtTheMixLengthAndRate(_ format: FormatCase) async throws {
         let directory = try StemLayoutFixtures.makeDirectory("format")
         defer { StemLayoutFixtures.remove(directory) }
-        let (mixURL, request) = try StemRenderFixtures.makeMix(format.take, in: directory)
+        let (mixURL, request) = try await StemRenderFixtures.makeMix(format.take, in: directory)
         #expect(request.sampleRate == format.rate)
         let engine = FakeSeparationEngine()
         let layout = try StemRenderFixtures.layout(for: request, format: format.take, stems: engine.stems)

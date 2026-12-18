@@ -45,7 +45,7 @@ final class CoreMLSeparationEngineMemoryTests {
         let frames = rate * seconds
         // One second of signal, repeated: cheap to write ten minutes of.
         let period = (0..<rate).map { EngineFixtures.musicLike(sampleRate: Double(rate), frames: .max)(0, $0) }
-        let url = try EngineFixtures.writeMix(.wav, sampleRate: Double(rate), frames: frames, in: directory) { channel, frame in
+        let url = try await EngineFixtures.writeMix(.wav, sampleRate: Double(rate), frames: frames, in: directory) { channel, frame in
             period[(frame + channel * 97) % rate]
         }
         defer { try? FileManager.default.removeItem(at: url) }
