@@ -48,17 +48,24 @@ struct ModelStoreTests {
 
     // MARK: Backup exclusion
 
-    @Test func preparedRootIsExcludedFromBackupAndReExcludedAtLaunch() throws {
+    @Test func preparedRootIsExcludedFromBackup() throws {
         let temp = TemporaryModelStore()
         defer { temp.cleanup() }
         try temp.store.prepareRoot()
         #expect(try isExcludedFromBackup(temp.root))
+    }
 
-        // A restore or migration can drop the flag; the next launch puts it back.
-        var url = temp.root
-        var values = URLResourceValues()
-        values.isExcludedFromBackup = false
-        try url.setResourceValues(values)
+    @Test func launchMaintenanceReExcludesARootThatLostTheFlag() throws {
+        // A restore or a migration to a new Mac brings the folder back without
+        // the flag, written by another process. It is made here the same way:
+        // a folder this process never flagged. Clearing the flag in-process
+        // with `setResourceValues` would not model that and would race, since
+        // the system repeats every such write a moment later on a background
+        // queue: `prepareRoot`'s late write can undo the clear, or the clear's
+        // late write can remove the flag the launch just set.
+        let temp = TemporaryModelStore()
+        defer { temp.cleanup() }
+        try FileManager.default.createDirectory(at: temp.root, withIntermediateDirectories: true)
         #expect(try !isExcludedFromBackup(temp.root))
 
         try temp.store.performLaunchMaintenance(revoked: [])
