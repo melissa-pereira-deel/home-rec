@@ -60,9 +60,42 @@ class RecorderViewModel: ObservableObject {
     /// Set once the user dismisses a *soft* note. Has no effect on the hard block.
     @Published private(set) var installNoticeDismissed = false
 
-    /// True while the registering probe runs ahead of System Settings opening, so
-    /// the button that started it can disable and not be fired twice (BL-087).
-    @Published private(set) var isOpeningSystemSettings = false
+    /// One registration or retry at a time across all three permission surfaces.
+    @Published private(set) var isCheckingPermission = false
+    @Published private(set) var permissionCheckTimedOut = false
+    @Published private(set) var isReopening = false
+
+    var permissionGuidance: String {
+        if isCheckingPermission { return "Checking Screen Recording access…" }
+        if permissionCheckTimedOut { return "macOS hasn’t responded yet. The app may take a moment to appear." }
+        if permissionStatus == .checkFailed { return "Couldn’t check access. Try again or quit and reopen." }
+        if hasSoughtPermission { return "Still waiting for Screen Recording access." }
+        return "Allow Screen Recording to capture audio only."
+    }
+
+    var canReopenForPermission: Bool {
+        !isReopening && !isQuitting && allowsProcessTermination &&
+            !installLocation.blocksRecording && permissionStatus != .granted
+    }
+
+    /// Launch the exact bundle, even when a different copy is registered with Launch Services.
+    func reopenForPermission() async {
+        guard canReopenForPermission else { return }
+        isReopening = true
+        defer { isReopening = false }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = true
+        do {
+            let launched = try await NSWorkspace.shared.openApplication(
+                at: installLocationProvider.bundleURL, configuration: configuration
+            )
+            guard launched.processIdentifier != ProcessInfo.processInfo.processIdentifier,
+                  !launched.isTerminated else { throw CocoaError(.executableLoad) }
+            NSApp.terminate(nil)
+        } catch {
+            presentError("Couldn’t reopen \(PermissionKind.appName). Quit and open this copy from Finder.", recovery: nil)
+        }
+    }
 
     /// Whether a recording is actively capturing. Derived from `state`.
     var isRecording: Bool { state == .recording }
@@ -164,10 +197,10 @@ class RecorderViewModel: ObservableObject {
     /// with no click behind it, which is the whole bug class (BL-085). What intent
     /// gives up is noticing a *spontaneous* grant — a near-empty set, since an app
     /// that has never probed is not listed in System Settings to be granted.
-    private var hasSoughtPermission = false
+    @Published private(set) var hasSoughtPermission = false
     /// In-flight permission probe, so overlapping callers share one result
     /// rather than racing to write `permissionStatus`. See `checkPermission()`.
-    private var permissionProbe: Task<PermissionStatus, Never>?
+    private var permissionProbe: Task<Void, Never>?
     /// Watches for a grant made in System Settings while the app runs (BL-088).
     /// Created on first use; started only from a user's own click.
     private var grantWatcher: PermissionGrantWatcher?
@@ -376,60 +409,53 @@ class RecorderViewModel: ObservableObject {
 
     // MARK: - Public Methods
 
-    /// Check permission status.
-    ///
-    /// Single-flighted: `didBecomeActiveNotification` and the permission guide's
-    /// poll loop can both ask at once, and `SCShareableContent` is an XPC round-trip
-    /// whose latency varies. Without this, two probes overlap and the *slower* one
-    /// writes last — so a stale `.denied` can land after a fresh `.granted` and the
-    /// UI insists permission is missing seconds after the user granted it. That is
-    /// precisely the failure the guide exists to prevent, so it must not be
-    /// reintroduced by the guide's own polling.
-    ///
-    /// Single-flighting alone does not order the *writes*, which is the other half
-    /// of the same failure (BL-156). A probe's answer describes the moment it ran,
-    /// and applying it later can put a pre-grant `.denied` on top of a grant that
-    /// has since been observed — so this guard drops any answer that a newer
-    /// authoritative observation has already superseded.
+    /// Registration, activation and manual retries share the same live read.
+    /// Publish inside the task so every waiter sees the result before returning.
     func checkPermission() async {
         if let inFlight = permissionProbe {
-            _ = await inFlight.value
+            await inFlight.value
             return
         }
         let generation = permissionGeneration
-        let probe = Task { await permissions.checkPermission() }
+        let probe = Task { [weak self, permissions] in
+            let status = await permissions.checkPermission()
+            guard let self, generation == self.permissionGeneration else { return }
+            self.permissionProbe = nil
+            self.permissionCheckTimedOut = false
+            if status == .granted {
+                self.applyObservedGrant()
+            } else {
+                self.permissionStatus = status
+            }
+        }
         permissionProbe = probe
-        let status = await probe.value
-        permissionProbe = nil
-        guard generation == permissionGeneration else { return }
-        permissionStatus = status
+        await probe.value
     }
 
-    /// Record a grant the watcher observed directly.
-    ///
-    /// The watcher only fires after an authoritative probe came back `.granted`,
-    /// which is newer than anything still in flight — so this is the freshest
-    /// answer available and it must win. Routing it back through
-    /// `checkPermission()` did the opposite: the registration probe deliberately
-    /// outlives its own deadline, so it is often still in flight here, and the
-    /// call would *join* it and return without writing anything — leaving the
-    /// stale `.denied` to land afterwards. The watcher stops the instant it fires,
-    /// so nothing ever asked again and the app sat at "Almost ready" until
-    /// relaunch: the exact failure the watcher exists to prevent.
-    private func applyObservedGrant() {
+    /// Discard any older response, including a denial issued before a grant (BL-156).
+    private func invalidatePermissionProbe() {
         permissionGeneration += 1
+        permissionProbe = nil
+    }
+
+    private func applyObservedGrant() {
+        invalidatePermissionProbe()
         permissionStatus = .granted
+        permissionCheckTimedOut = false
+        grantWatcher?.stopPolling()
+        grantWatcher = nil
     }
 
     /// Request permission
     func requestPermission() async {
         hasSoughtPermission = true
-        let granted = await permissions.requestPermission()
-        permissionStatus = granted ? .granted : .denied
-
-        if !granted {
+        guard permissionStatus != .granted else { return }
+        await checkPermission()
+        if permissionStatus == .checkFailed {
+            presentError(permissionGuidance, recovery: nil)
+        } else if permissionStatus != .granted {
             presentError(
-                "Home Rec needs Screen Recording permission to capture audio (it never records your screen). You can turn it on in System Settings.",
+                PermissionKind.screenCapture.navigationHint,
                 recovery: .openSettings
             )
         }
@@ -438,7 +464,7 @@ class RecorderViewModel: ObservableObject {
     /// Start recording
     func startRecording() async {
         // Only legal from idle or a prior error state.
-        guard !isQuitting, state.canTransition(to: .starting) else { return }
+        guard !isQuitting, !isReopening, !isCheckingPermission, state.canTransition(to: .starting) else { return }
 
         // Install location is checked *before* permission (BL-082). A translocated
         // bundle can be granted permission and will still lose it on the next
@@ -458,7 +484,7 @@ class RecorderViewModel: ObservableObject {
             }
         }
 
-        guard !isQuitting else { return }
+        guard !isQuitting, !isReopening, state.canTransition(to: .starting) else { return }
         transition(to: .starting)
 
         // Drain a failed take's teardown before asking for the file back.
@@ -566,6 +592,11 @@ class RecorderViewModel: ObservableObject {
                 presentError(RecorderError.saveLocationUnavailable.message, recovery: .chooseFolder)
             }
 
+        } catch where PermissionManager.screenStatus(for: error) == .denied {
+            // The silent launch check can remain positive after a revocation.
+            invalidatePermissionProbe()
+            permissionStatus = .denied
+            transition(to: .idle)
         } catch RecordingControllerError.insufficientDiskSpace {
             Log.recorder.error("Refusing to record: insufficient disk space")
             transition(to: .error(.diskFull))
@@ -672,30 +703,6 @@ class RecorderViewModel: ObservableObject {
         NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
-    /// Open System Settings *and* leave a guide on screen (BL-081).
-    ///
-    /// Opening the pane alone is where this flow used to end, and it abandoned the
-    /// user at the hardest moment: macOS offers no way to scroll to or highlight an
-    /// app's row, the system prompt never fires twice, and Home Rec's own copy
-    /// ("only captures audio") points people at the one section it isn't listed in.
-    /// The panel outlives the focus change and says where to look; the poll loop
-    /// notices the grant without the user having to come back and check.
-    /// Runtime ordering (BL-082): the install-location check runs *before* the
-    /// permission guide, and replaces it entirely when the bundle is translocated.
-    /// Telling a translocated user to flip a toggle is actively harmful — they will
-    /// do it correctly, the grant will still evaporate on relaunch, and they will
-    /// now believe the app simply doesn't work. So neither the guide nor System
-    /// Settings is opened in that case.
-    /// Registration ordering (BL-087): an app appears in the Screen & System Audio
-    /// Recording list only once it has made a registering `SCShareableContent`
-    /// call, and the Settings list does not refresh live. Opening the pane in the
-    /// same instant as the first probe therefore lands the user in a list Home Rec
-    /// is not in yet — and the guide then points at a row that does not exist. So
-    /// the probe runs to completion *first*.
-    ///
-    /// Order is guide → probe → pane on purpose: the guide is instant, so a slow
-    /// or hung probe degrades into "panel is up, carrying its own retry button"
-    /// rather than a dead click.
     /// Ask for microphone access, prompting if macOS still will (BL-130).
     ///
     /// Separate from `requestPermission()` on purpose. Screen Recording's prompt
@@ -743,28 +750,43 @@ class RecorderViewModel: ObservableObject {
     }
 
     func openSystemSettings() {
+        checkScreenAccess(openSettings: true)
+    }
+
+    /// A failed ScreenCaptureKit query cannot tell us whether a row exists.
+    /// Keep the manual (+) route available if the failure persists.
+    func openSettingsAfterFailedCheck() {
+        guard permissionStatus == .checkFailed, !installLocation.blocksRecording,
+              !isCheckingPermission, !isReopening, state.allowsCaptureSourceChange else { return }
+        permissions.openSystemPreferences()
+    }
+
+    func checkAgain() {
+        checkScreenAccess(openSettings: false)
+    }
+
+    private func checkScreenAccess(openSettings: Bool) {
         guard !installLocation.blocksRecording else {
             showInstallLocationNotice()
             return
         }
-        // Set here explicitly, not as a side effect of some other call (BL-088):
-        // the activation observer's re-probe is gated on this flag, and losing it
-        // silently breaks the grant re-detection on returning from Settings.
+        guard !isCheckingPermission, !isReopening, !isQuitting, state.allowsCaptureSourceChange else { return }
         hasSoughtPermission = true
-        // The main window is the only in-app surface now (BL-088) — no panel. But
-        // the grant must still be *noticed* without the user doing anything: a
-        // single probe on return can race the TCC write (observed: stuck at
-        // "Almost ready" until relaunch), so a bounded poll watches for it and
-        // the window flips the moment it lands.
-        startGrantWatcher()
-        isOpeningSystemSettings = true
+        // A fresh explicit retry must be able to escape an unresponsive XPC call.
+        if permissionCheckTimedOut { invalidatePermissionProbe() }
+        isCheckingPermission = true
+        permissionCheckTimedOut = false
         Task { @MainActor in
-            await awaitRegistration()
-            isOpeningSystemSettings = false
-            // Now that the answer is known: if it was already granted, there is
-            // nothing to send the user to Settings for.
+            let completed = await awaitRegistration()
+            isCheckingPermission = false
             guard permissionStatus != .granted else { return }
-            permissions.openSystemPreferences()
+            permissionCheckTimedOut = !completed
+            // Start the independent observer only after registration or its
+            // deadline. A stalled first call must never prevent a later grant.
+            startGrantWatcher()
+            if openSettings && (!completed || permissionStatus != .checkFailed) {
+                permissions.openSystemPreferences()
+            }
         }
     }
 
@@ -793,9 +815,9 @@ class RecorderViewModel: ObservableObject {
     /// The probe is deliberately *not* cancelled when the deadline passes:
     /// registration is the whole point of running it, and it completes in the
     /// background either way. We simply stop waiting.
-    private func awaitRegistration() async {
+    private func awaitRegistration() async -> Bool {
         let probe = Task { await checkPermission() }
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
             // Whichever finishes first wins; the loser's resume is dropped.
             //
             // Deliberately *not* a task group: a group waits for every child as it
@@ -806,11 +828,11 @@ class RecorderViewModel: ObservableObject {
             let resumer = OnceResumer(continuation)
             Task { @MainActor in
                 await probe.value
-                resumer.resume()
+                resumer.resume(completed: true)
             }
             Task { @MainActor [pollClock, registrationTimeout] in
                 try? await pollClock.sleep(for: registrationTimeout)
-                resumer.resume()
+                resumer.resume(completed: false)
             }
         }
     }
@@ -1165,7 +1187,10 @@ class RecorderViewModel: ObservableObject {
             // A translocated bundle can't hold a permission grant, so "Almost
             // ready / grant permission" would be a lie — point at the real fix.
             if installLocation.blocksRecording { return "Move to Applications" }
-            guard permissionStatus == .granted else { return "Almost ready" }
+            guard permissionStatus == .granted else {
+                if permissionStatus == .checkFailed { return "Access check failed" }
+                return hasSoughtPermission ? "Waiting for access" : "Almost ready"
+            }
             // Naming the source here also pre-announces the failure that
             // `AudioSourceManager.validate()` would otherwise only raise *after*
             // the user commits to a click.
@@ -1180,14 +1205,14 @@ class RecorderViewModel: ObservableObject {
 /// Main-actor isolated, so "exactly once" needs no synchronisation.
 @MainActor
 private final class OnceResumer {
-    private var continuation: CheckedContinuation<Void, Never>?
+    private var continuation: CheckedContinuation<Bool, Never>?
 
-    init(_ continuation: CheckedContinuation<Void, Never>) {
+    init(_ continuation: CheckedContinuation<Bool, Never>) {
         self.continuation = continuation
     }
 
-    func resume() {
-        continuation?.resume()
+    func resume(completed: Bool) {
+        continuation?.resume(returning: completed)
         continuation = nil
     }
 }

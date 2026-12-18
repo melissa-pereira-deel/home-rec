@@ -61,14 +61,18 @@ enum PermissionKind: Sendable {
         }
     }
 
-    /// The one place the two section names are combined into prose. Phrased as an
-    /// observation about macOS rather than a numbered step, so a future rename is
-    /// a string edit and not a rewrite of the surrounding instructions.
-    var navigationHint: String {
+    /// Match the label macOS shows for this particular build.
+    static let appName = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
+        ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String
+        ?? "Home Rec"
+
+    var navigationHint: String { navigationHint(for: Self.appName) }
+
+    func navigationHint(for appName: String) -> String {
         guard let confusable = confusableSectionName else {
-            return "macOS lists Home Rec under \(settingsSectionName)."
+            return "Turn on \(appName) under \(settingsSectionName)."
         }
-        return "macOS lists Home Rec under \(settingsSectionName), "
+        return "Turn on \(appName) under \(settingsSectionName), "
              + "not the \u{201C}\(confusable)\u{201D} list below it."
     }
 }

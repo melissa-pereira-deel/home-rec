@@ -106,6 +106,14 @@ struct MenuBarPopoverView: View {
                 ) {
                     viewModel.revealAppInFinder()
                 }
+            } else if viewModel.permissionStatus != .granted {
+                if viewModel.permissionStatus != .checkFailed {
+                    Text(PermissionKind.screenCapture.navigationHint)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                PermissionActions(size: .medium)
             } else {
                 GlassPillButton(
                     viewModel.isRecording ? "Stop recording" : "Start recording",

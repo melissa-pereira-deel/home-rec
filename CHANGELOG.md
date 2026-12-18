@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Screen Recording guidance names the running app and offers Check again, Finder help and Quit and reopen when access is missing.
+- Developers can run `scripts/build-preview.sh` to install a signed Home Rec Preview alongside Home Rec and Home Rec Debug.
 - **Save and share from either view** — Choose or open the save folder under **Save to**. Hover over the filename for details or drag it into Finder, a DAW or another app. The filename lifts slightly and shows an open hand when you can drag it. Click **Show in Finder** below the filename to select the recording. You can drag the last finished take after reopening Home Rec when the original file is still in place.
 
 ### Changed

@@ -79,7 +79,7 @@ class MenuBarController: NSObject {
 
         // Configure status bar button
         if let button = statusItem.button {
-            button.image = NSImage(systemSymbolName: "waveform", accessibilityDescription: "Home Rec")
+            button.image = NSImage(systemSymbolName: "waveform", accessibilityDescription: PermissionKind.appName)
             button.image?.isTemplate = true
             button.action = #selector(handleStatusItemClick(_:))
             button.target = self

@@ -17,10 +17,22 @@ enum PermissionStatus {
     case notDetermined
     case granted
     case denied
+    case checkFailed
 }
 
 /// Manages the system permissions Home Rec depends on.
 class PermissionManager: PermissionProviding {
+
+    /// A connection failure or missing display tells us nothing about consent.
+    static func screenStatus(for error: Error) -> PermissionStatus {
+        // Setup throws directly, but stream startup wraps the same denial.
+        if case ScreenCaptureAudioError.startCaptureFailed(let underlying) = error {
+            return screenStatus(for: underlying)
+        }
+        let error = error as NSError
+        return error.domain == SCStreamErrorDomain && error.code == SCStreamError.Code.userDeclined.rawValue
+            ? .denied : .checkFailed
+    }
 
     /// Silent, launch-only read. See `PermissionProviding.preflight` for the
     /// latching behaviour that makes this unusable for observing changes.
@@ -65,7 +77,7 @@ class PermissionManager: PermissionProviding {
                 _ = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
                 return .granted
             } catch {
-                return .denied
+                return Self.screenStatus(for: error)
             }
         case .microphone:
             // No probing side effect to worry about here: reading the status is

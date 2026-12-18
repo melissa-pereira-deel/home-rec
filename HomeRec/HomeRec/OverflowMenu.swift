@@ -355,6 +355,9 @@ enum OverflowMenu {
             return "Installing an update restarts Home Rec, which would end the recording."
         }
         if !context.updaterIsUsable {
+            if Bundle.main.bundleIdentifier == "com.mdebritto.HomeRec.preview" {
+                return "Run scripts/build-preview.sh to update Home Rec Preview."
+            }
             // Deliberately does not say why — the causes are all misconfigured
             // builds the user cannot act on. Point at the thing they *can* do.
             return "Home Rec can't check for updates right now. You can download the latest version from homerec.app."

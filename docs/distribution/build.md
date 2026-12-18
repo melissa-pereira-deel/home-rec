@@ -57,6 +57,28 @@ spctl --assess --verbose HomeRec.app            # "accepted"
 xcrun stapler validate HomeRec.app              # "validated"
 ```
 
+## Local Preview builds
+
+Use `scripts/build-preview.sh` for a reviewed branch with Xcode 26+ and
+an Apple Development certificate. Set `TEAM_ID` to your development team
+if needed. The script uses Release optimization for this Mac and overrides
+identity settings only for its own build. It installs a single copy in
+`~/Applications/Home Rec Preview.app`. Quit Preview first, including its
+menu bar process. Open it with `open "$HOME/Applications/Home Rec Preview.app"`.
+
+| App | Bundle identifier | Signing |
+| --- | --- | --- |
+| Home Rec | `com.mdebritto.HomeRec` | Developer ID for distribution |
+| Home Rec Debug | `com.mdebritto.HomeRec.debug` | Apple Development for Xcode runs |
+| Home Rec Preview | `com.mdebritto.HomeRec.preview` | Apple Development for reviewed builds |
+
+Each identity needs its own first grant. Use the same signing identity for
+subsequent previews. The installer checks both designated requirements before
+replacement and refuses ad hoc signing. If the identity changes deliberately,
+move the old Preview aside and expect to grant access again. Never use a
+production or Preview identity to run untrusted changes. Preview skips the
+production Sparkle feed. Rerun the script to update it.
+
 ## 5. Working on the permission prompt
 
 ### The Screen Recording prompt's text cannot be authored
@@ -95,13 +117,8 @@ this resets the Debug build's grant only and leaves the installed app's alone:
 tccutil reset ScreenCapture com.mdebritto.HomeRec.debug
 ```
 
-**Quit every copy of the app first, and make sure only one is running afterwards.**
-
-```bash
-osascript -e 'quit app id "com.mdebritto.HomeRec.debug"'; sleep 1; pkill -x HomeRec
-open ~/Library/Developer/Xcode/DerivedData/HomeRec-*/Build/Products/Debug/HomeRec.app
-ps aux | grep "[H]omeRec/Contents/MacOS"     # confirm WHICH binary is running
-```
+Before resetting, save any recording and quit the specific Debug copy.
+Relaunch that copy from Xcode. Other builds can remain installed.
 
 Three things that will mislead you if you skip that:
 
