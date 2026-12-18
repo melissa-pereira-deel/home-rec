@@ -347,19 +347,32 @@ actor ModelInstaller {
     /// Launch upkeep (sweeping leftovers and revoked models, the backup
     /// exclusion), then the model to use. With no store on disk this reads one
     /// path and creates nothing.
-    func launch(catalog: ModelCatalog, supported: Set<String>) -> ReadyStemModel? {
+    ///
+    /// - Throws: `.file`, as `current` does.
+    func launch(catalog: ModelCatalog, supported: Set<String>) throws(ModelInstallError) -> ReadyStemModel? {
         do {
             try store.performLaunchMaintenance(revoked: catalog.revokedModelIDs)
         } catch {
             // Upkeep only: what could not be swept is never listed as a model.
             StemsLogEvent.modelInstall.log(token: "fail", ["reason": "file"])
         }
-        return current(catalog: catalog, supported: supported)
+        return try current(catalog: catalog, supported: supported)
     }
 
-    /// The installed model to use, if any. Passes over the ones set aside.
-    func current(catalog: ModelCatalog, supported: Set<String>) -> ReadyStemModel? {
-        store.installedModels(in: catalog, supported: supported).lazy
+    /// The installed model to use, or nil if there is none. Passes over the
+    /// ones set aside.
+    ///
+    /// - Throws: `.file` when the store could not be read, which must never be
+    ///   taken for "there is none".
+    func current(catalog: ModelCatalog, supported: Set<String>) throws(ModelInstallError) -> ReadyStemModel? {
+        let installed: [InstalledModel]
+        do {
+            installed = try store.installedModels(in: catalog, supported: supported)
+        } catch {
+            log(.file)
+            throw .file
+        }
+        return installed.lazy
             .filter { [setAside] in !setAside.contains($0.reference) }
             .compactMap(ReadyStemModel.init).first
     }
@@ -704,7 +717,7 @@ actor ModelInstaller {
             try Task.checkCancellation()
             // Asked only now, so that nothing comes between the gate's answer
             // and the load.
-            guard FileManager.default.fileExists(atPath: model.directory.path) else { throw ModelInstallError.missing }
+            guard !store.isGone(model) else { throw ModelInstallError.missing }
             throw ModelInstallError.unusable(.load)
         }
     }

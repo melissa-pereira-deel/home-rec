@@ -49,7 +49,7 @@ struct ModelStoreCrashSafetyTests {
         }
         try temp.relaunched.performLaunchMaintenance(revoked: [])
 
-        let model = try #require(temp.relaunched.activeModel(in: catalog, supported: F.supported))
+        let model = try #require(try temp.relaunched.activeModel(in: catalog, supported: F.supported))
         #expect([Self.oldDate, Self.newDate].contains(model.receipt.installedAt))
         #expect(FileManager.default.fileExists(atPath: model.compiledURL.path))
         #expect(try temp.contents() == ["htdemucs-4s"])
@@ -119,7 +119,7 @@ struct ModelStoreCrashSafetyTests {
         try fileManager.createSymbolicLink(at: temp.root.appending(path: "htdemucs-4s"), withDestinationURL: outside)
         let before = try temp.snapshot(of: outside)
 
-        #expect(temp.store.installedModels(in: catalog, supported: F.supported) == [])
+        #expect(try temp.store.installedModels(in: catalog, supported: F.supported) == [])
         #expect(throws: ModelStoreError.notInStore) { try temp.store.delete(model) }
         #expect(throws: ModelStoreError.notInStore) { try temp.store.removeOtherVersions(keeping: other) }
         #expect(try temp.snapshot(of: outside) == before)
@@ -135,7 +135,7 @@ struct ModelStoreCrashSafetyTests {
         try FileManager.default.createSymbolicLink(at: model.directory, withDestinationURL: outside)
         let before = try temp.snapshot(of: outside)
 
-        #expect(temp.store.installedModels(in: catalog, supported: F.supported) == [])
+        #expect(try temp.store.installedModels(in: catalog, supported: F.supported) == [])
         #expect(throws: ModelStoreError.notInStore) { try temp.store.delete(model) }
         #expect(try temp.snapshot(of: outside) == before)
     }

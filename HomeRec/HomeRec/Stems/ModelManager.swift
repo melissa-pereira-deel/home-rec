@@ -11,9 +11,14 @@
 //
 //      launch            → installed(v)    a usable model is in the store
 //                        → preparing       the same, not yet warmed on this
-//                                          macOS build; then installed(v)
+//                                          macOS build; then installed(v).
+//                                          With Stems off it is `installed`
+//                                          but not ready, and `preparing`
+//                                          comes when Stems is turned on
 //                        → notInstalled    nothing installed, something offered
 //                        → unavailable     nothing installed, nothing offered
+//                        → failed(other)   the store could not be read; asked
+//                                          again at the next `refresh`
 //      startDownload     → downloading → preparing → installed(v)
 //      a local archive   → preparing → installed(v)            (Debug only)
 //      any step fails    → failed(reason)
@@ -101,6 +106,14 @@ final class ModelManager: ObservableObject, ModelInstalling {
     /// it is the one that was there before.
     private var usable: ReadyStemModel?
     private var pendingLocalArchive: LocalModelArchive?
+    /// `usable` has not been warmed on this macOS build, and is kept from jobs
+    /// until it is: the warm-up waits for Stems to be on.
+    private var owesWarmUp = false
+    /// The store could not be read at launch, so `.failed` stands for "not
+    /// known" and gives way to whatever the next reading finds.
+    private var isStoreUnread = false
+    /// Whether Stems is on, so that the model is about to be used.
+    private(set) var wantsModel: Bool
 
     /// The most recent install failure, kept after the state has moved on, for
     /// the support report. In memory only: it starts empty at each launch.
@@ -109,6 +122,7 @@ final class ModelManager: ObservableObject, ModelInstalling {
     /// Reads and creates nothing; `start()` does the first read.
     ///
     /// - Parameters:
+    ///   - wantsModel: whether Stems is on; see `setWantsModel`.
     ///   - policy: the delays after launch and after a take.
     ///   - clock: waits out those delays. Must run on the same time as `uptime`.
     ///   - uptime: the runner's and the machine-state policy's own.
@@ -121,6 +135,7 @@ final class ModelManager: ObservableObject, ModelInstalling {
         supported: Set<String> = ModelContract.supported,
         environment: ModelInstallEnvironment = .live,
         notificationCenter: NotificationCenter = .default,
+        wantsModel: Bool = true,
         policy: StemsRunPolicy = StemsRunPolicy(),
         clock: any PollClock = SystemPollClock(),
         uptime: @escaping @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
@@ -131,6 +146,7 @@ final class ModelManager: ObservableObject, ModelInstalling {
         self.downloader = downloader
         self.isModelInUse = isModelInUse
         self.notificationCenter = notificationCenter
+        self.wantsModel = wantsModel
         gate = ModelInstallGate()
         gateKeeper = ModelInstallGateKeeper(gate: gate, policy: policy, clock: clock, uptime: uptime)
         installer = ModelInstaller(store: store, gate: gate, environment: environment)
@@ -168,6 +184,17 @@ final class ModelManager: ObservableObject, ModelInstalling {
         gateKeeper.setMachinePauseReasons(reasons)
     }
 
+    /// Stems was turned on or off.
+    ///
+    /// While it is off, a model that an OS update left cold stays cold: the
+    /// warm-up loads hundreds of megabytes, for nobody. It is done when Stems
+    /// is turned on, and no job gets the model before that. An install isn't
+    /// affected; the user asked for it.
+    func setWantsModel(_ wanted: Bool) {
+        wantsModel = wanted
+        if current == nil, subject.value != nil { startOwedWarmUp() }
+    }
+
     /// Whether a step of an install, or a model load, could start now: no take
     /// is open, none has just ended, and no machine state forbids it.
     var mayStartWork: Bool { gate.isOpen }
@@ -185,13 +212,18 @@ final class ModelManager: ObservableObject, ModelInstalling {
         gateKeeper.launched()
         let (installer, catalog, supported) = (installer, catalog, supported)
         lastTask = Task(priority: .utility) {
-            let found = await installer.launch(catalog: catalog, supported: supported)
-            guard !isTerminating else { return }
-            usable = found
-            if let found, installer.needsWarmUp(found) {
-                rewarm(found)
-            } else {
+            do throws(ModelInstallError) {
+                let found = try await installer.launch(catalog: catalog, supported: supported)
+                guard !isTerminating else { return }
+                adopt(found)
                 settle()
+            } catch {
+                guard !isTerminating else { return }
+                // Not `notInstalled`: that would drop the queue's jobs. The
+                // next `refresh` asks again.
+                isStoreUnread = true
+                publish(.failed(.other))
+                startPendingLocalArchive()
             }
         }
     }
@@ -213,14 +245,15 @@ final class ModelManager: ObservableObject, ModelInstalling {
     var offeredEntry: ModelEntry? { catalog.recommended(supported: supported) }
 
     /// The installed model and its contract: non-nil exactly while the state
-    /// is `.installed`. Everything needed to build an engine.
+    /// is `.installed` and the model is warm. Everything needed to build an
+    /// engine.
     var readyModel: ReadyStemModel? {
-        if case .installed = subject.value { return usable }
+        if case .installed = subject.value, !owesWarmUp { return usable }
         return nil
     }
 
-    /// Whether an attempt may start now, for the queue's `isModelReady`:
-    /// exactly while the state is `.installed`.
+    /// Whether an attempt may start now, for the queue's `isModelReady`.
+    /// False beside `.installed` only while Stems is off and the model cold.
     var isModelReady: Bool { readyModel != nil }
 
     /// Whether a usable model is on this Mac, for the queue's
@@ -246,12 +279,33 @@ final class ModelManager: ObservableObject, ModelInstalling {
     private func settle(failure: ModelInstallFailure? = nil) {
         current = nil
         if let failure { lastInstallFailure = failure }
+        if startOwedWarmUp() { return }
         if let failure, usable == nil {
             publish(.failed(failure))
         } else {
             publish(settledState)
         }
         startPendingLocalArchive()
+    }
+
+    /// Makes what the store holds the usable model. One that turns up cold
+    /// (at launch after an OS update, or put back in the Finder) owes its
+    /// warm-up. One that was in use already keeps its standing, so a warm-up
+    /// the user cancelled isn't started again by a look at the store.
+    private func adopt(_ found: ReadyStemModel?) {
+        if found?.compiledURL != usable?.compiledURL {
+            owesWarmUp = found.map(installer.needsWarmUp) ?? false
+        }
+        usable = found
+    }
+
+    /// Returns false if there is nothing to warm, or nobody wants it.
+    @discardableResult
+    private func startOwedWarmUp() -> Bool {
+        guard wantsModel, owesWarmUp, let usable, !isTerminating else { return false }
+        owesWarmUp = false
+        rewarm(usable)
+        return true
     }
 
     // MARK: - Operations
@@ -329,6 +383,7 @@ final class ModelManager: ObservableObject, ModelInstalling {
                 return failed(id, nil)
             }
             usable = model
+            owesWarmUp = false
             settle()
         } catch {
             // Read, not assumed: a model whose first prediction merely failed
@@ -353,6 +408,11 @@ final class ModelManager: ObservableObject, ModelInstalling {
         begin(.warmUp, showing: .preparing) { id, _ in
             // Cut short only by a cancel, which `rewarm` then reports.
             try? await self.gateKeeper.waitOutLaunch()
+            if !self.wantsModel, self.isCurrent(id), !Task.isCancelled {
+                // Stems was turned off before it began.
+                self.owesWarmUp = true
+                return self.settle()
+            }
             do throws(ModelInstallError) {
                 let warmed = try await installer.rewarm(model)
                 guard self.isCurrent(id) else { return }
@@ -369,11 +429,18 @@ final class ModelManager: ObservableObject, ModelInstalling {
     }
 
     /// Reads the store again, and corrects the state unless an operation owns
-    /// it. A failure on show stays until there is a model to replace it.
+    /// it. A failure on show stays until there is a model to replace it. A
+    /// store that can't be read changes nothing: the next look may succeed.
     private func reread() async {
-        usable = await installer.current(catalog: catalog, supported: supported)
+        do throws(ModelInstallError) {
+            adopt(try await installer.current(catalog: catalog, supported: supported))
+        } catch {
+            return
+        }
         guard current == nil, !isTerminating else { return }
-        if case .failed = subject.value, usable == nil { return }
+        if startOwedWarmUp() { return }
+        if case .failed = subject.value, usable == nil, !isStoreUnread { return }
+        isStoreUnread = false
         publish(settledState)
     }
 
@@ -385,7 +452,8 @@ final class ModelManager: ObservableObject, ModelInstalling {
         let condemned = error.condemns(model.installed)
         guard condemned || error.setsAside(model.installed) || error == .missing else { return }
         if condemned { await installer.discard(model) }
-        usable = await installer.current(catalog: catalog, supported: supported)
+        // Unreadable or not, this one is out of use.
+        adopt(try? await installer.current(catalog: catalog, supported: supported))
     }
 
     // MARK: - Local archive (developer)

@@ -84,7 +84,7 @@ struct ModelDownloaderConsentTests {
         let live = ModelDownloader(store: h.store)
         _ = ModelCatalog.shipped.bundledDownloadBytes
         _ = h.catalog.bundledDownloadBytes
-        _ = h.catalog.launchState(installed: h.store.activeModel(in: h.catalog))
+        _ = h.catalog.launchState(installed: try h.store.activeModel(in: h.catalog))
         try h.store.performLaunchMaintenance(revoked: h.catalog.revokedModelIDs)
         _ = h.store.mustAskForAcknowledgment(of: h.entry)
         // The user acknowledges the terms; the installer takes a permit and
