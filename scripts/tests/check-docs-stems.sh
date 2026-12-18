@@ -1,0 +1,325 @@
+#!/usr/bin/env bash
+#
+# Prove every Stems guard in scripts/check-docs.sh can fail.
+#
+#   scripts/tests/check-docs-stems.sh
+#
+# A guard that has never been seen failing is a guard nobody knows works: the
+# ghost-file check reported success for months while looking at one file. Each
+# case copies the repository's files (tracked and untracked, as they are on
+# disk) into a temporary git repository, seeds one violation, runs the copy's
+# check-docs.sh and asserts both the exit status and the message that names
+# the violation. The paired passing cases show the same inputs, fixed, pass.
+#
+# Release mode is exercised against local URLs only (a file:// page, and a
+# closed port for the fetch failure), so this never touches the network. Its
+# cases assert the Stems lines only: the rest of --release needs a real DMG
+# and tag, which a temporary copy does not have.
+#
+# Plain shell, portable between GNU and BSD tools, like check-docs.sh.
+
+set -uo pipefail
+
+repo=$(cd "$(dirname "$0")/../.." && pwd)
+work=$(mktemp -d "${TMPDIR:-/tmp}/check-docs-stems.XXXXXX") || exit 2
+trap 'rm -rf "$work"' EXIT
+
+passed=0
+failed=0
+case_dir=
+output=
+status=
+
+# A fresh copy of the working tree's files, as a git repository with
+# everything staged, so `git ls-files` sees what the real checkout would.
+fresh_copy() {
+  case_dir="$work/$1"
+  mkdir -p "$case_dir"
+  git -C "$repo" ls-files -z --cached --others --exclude-standard \
+    | while IFS= read -r -d '' f; do [ -e "$repo/$f" ] && printf '%s\0' "$f"; done \
+    | (cd "$repo" && tar -cf - --null -T -) \
+    | (cd "$case_dir" && tar -xf -)
+  (cd "$case_dir" && git init -q && git add -A) || exit 2
+}
+
+# Literal, in-place replacement; sed -i differs between GNU and BSD.
+replace() {
+  OLD="$2" NEW="$3" perl -0pi -e 's/\Q$ENV{OLD}\E/$ENV{NEW}/g' "$case_dir/$1"
+}
+
+stage() { (cd "$case_dir" && git add -A); }
+
+run_check() {
+  output=$(cd "$case_dir" && "$@" 2>&1)
+  status=$?
+  output=$(printf '%s\n' "$output" | sed "s/$(printf '\033')\\[[0-9;]*m//g")
+}
+
+# expect NAME EXIT-STATUS|any MUST-CONTAIN [MUST-NOT-CONTAIN]
+expect() {
+  local name=$1 want=$2 needle=$3 forbidden=${4:-}
+  local why=
+  if [ "$want" != any ] && [ "$status" != "$want" ]; then
+    why="exit $status, wanted $want"
+  elif ! grep -qF -- "$needle" <<< "$output"; then
+    why="output lacks: $needle"
+  elif [ -n "$forbidden" ] && grep -qF -- "$forbidden" <<< "$output"; then
+    why="output contains: $forbidden"
+  fi
+  if [ -z "$why" ]; then
+    printf '  ok    %s\n' "$name"
+    passed=$((passed + 1))
+  else
+    printf '  FAIL  %s (%s)\n' "$name" "$why"
+    printf '%s\n' "$output" | sed -n '/^Stems disclosure:/,/^$/p' | sed 's/^/        /'
+    failed=$((failed + 1))
+  fi
+}
+
+model_line="Separation model: test-model 1.0 (harness line)"
+
+# Everything a shipping flip changes, in one place, as the flip commit would.
+flip_on() {
+  replace HomeRec/HomeRec/Stems/StemsFeature.swift \
+    "static let isShipping = false" "static let isShipping = true"
+  replace scripts/check-docs.sh 'stems_model_line=""' "stems_model_line=\"$model_line\""
+  replace README.md "Home Rec makes one kind of network request:" \
+    "Home Rec makes two kinds of network request, the second only if you turn on Stems and press Download:"
+  printf '\n%s\n' "$model_line" >> "$case_dir/NOTICE"
+  printf '{\\rtf1\\ansi\n%s\\par\n}\n' "$model_line" > "$case_dir/HomeRec/HomeRec/Credits.rtf"
+  replace CHANGELOG.md "## [Unreleased]" "## [Unreleased]
+
+### Added
+
+- **Stems** — Splits each new recording into four stems."
+  stage
+}
+
+checkdocs=scripts/check-docs.sh
+
+echo "Stems guards in check-docs.sh:"
+
+fresh_copy baseline
+run_check "$checkdocs"
+expect "unchanged tree passes" 0 "No semaphores, sleeps or blocking waits"
+
+# --- the flag ----------------------------------------------------------------
+fresh_copy flag-renamed
+replace HomeRec/HomeRec/Stems/StemsFeature.swift "static let isShipping = false" "static let isShippingNow = false"
+run_check "$checkdocs"
+expect "renamed flag fails loudly" 1 "Could not read one \`static let isShipping = true|false\` line"
+
+fresh_copy flag-computed
+replace HomeRec/HomeRec/Stems/StemsFeature.swift "static let isShipping = false" "static let isShipping = Bool(\"false\")!"
+run_check "$checkdocs"
+expect "non-literal flag fails loudly" 1 "Could not read one"
+
+# --- banned copy -------------------------------------------------------------
+fresh_copy banned-swift
+printf 'let seeded = "Make KARAOKE tracks"\n' > "$case_dir/HomeRec/HomeRec/Stems/Seeded.swift"
+run_check "$checkdocs"
+expect "banned word in a Swift string fails" 1 "Seeded.swift:1:let seeded = \"Make KARAOKE tracks\""
+
+fresh_copy banned-readme
+printf '\nWorks with Apple Music.\n' >> "$case_dir/README.md"
+run_check "$checkdocs"
+expect "banned phrase in README fails" 1 "README.md:"
+
+fresh_copy banned-xcstrings
+printf '{ "strings": { "x": { "comment": "vocal remover" } } }\n' > "$case_dir/HomeRec/HomeRec/Seeded.xcstrings"
+stage
+run_check "$checkdocs"
+expect "banned phrase in an .xcstrings file fails" 1 "Seeded.xcstrings:1:"
+
+# --- flag against the docs ---------------------------------------------------
+fresh_copy flip-complete
+flip_on
+run_check "$checkdocs"
+expect "a complete flip passes" 0 "NOTICE carries the model line" "✗"
+
+fresh_copy flag-on-old-readme
+flip_on
+replace README.md "Home Rec makes two kinds of network request, the second only if you turn on Stems and press Download:" \
+  "Home Rec makes one kind of network request:"
+run_check "$checkdocs"
+expect "flag on with the old README fails" 1 "Stems ships, but README still says \"one kind of network request\""
+
+fresh_copy flag-off-new-readme
+replace README.md "Home Rec makes one kind of network request:" \
+  "Home Rec makes two kinds of network request, the second only if you turn on Stems and press Download:"
+run_check "$checkdocs"
+expect "flag off with the new README fails" 1 "Stems is dark, but README no longer says"
+
+fresh_copy flag-on-no-notice-line
+flip_on
+replace NOTICE "$model_line" ""
+run_check "$checkdocs"
+expect "flag on without the model line in NOTICE fails" 1 "Stems ships, but NOTICE lacks the model line"
+
+fresh_copy flag-on-no-credits
+flip_on
+rm "$case_dir/HomeRec/HomeRec/Credits.rtf"
+stage
+run_check "$checkdocs"
+expect "flag on without Credits fails" 1 "Stems ships, but HomeRec/HomeRec/Credits.rtf is missing"
+
+fresh_copy flag-on-unset-model-line
+flip_on
+replace scripts/check-docs.sh "stems_model_line=\"$model_line\"" 'stems_model_line=""'
+run_check "$checkdocs"
+expect "flag on with an empty model line fails" 1 "stems_model_line in this script is empty"
+
+# --- CHANGELOG while dark ----------------------------------------------------
+fresh_copy changelog-dark
+replace CHANGELOG.md "### Fixed" "### Added
+
+- **Stems** — splits recordings.
+
+### Fixed"
+run_check "$checkdocs"
+expect "Stems in [Unreleased] while dark fails" 1 "CHANGELOG [Unreleased] mentions Stems while it is dark"
+
+fresh_copy changelog-system
+replace CHANGELOG.md "### Fixed" "### Changed
+
+- **System audio** — filesystem and ecosystem changes; each word contains the letters of the singular noun.
+
+### Fixed"
+run_check "$checkdocs"
+expect "\"system\" in [Unreleased] is not a Stems mention" 0 "does not mention Stems while it is dark"
+
+fresh_copy changelog-old-release
+replace CHANGELOG.md "## [1.1.3]" "### Added
+
+- An old Stems line in a released section.
+
+## [1.1.3]"
+run_check "$checkdocs"
+expect "Stems in a released section is not checked" 0 "does not mention Stems while it is dark"
+
+# --- network allowlist -------------------------------------------------------
+fresh_copy network-elsewhere
+printf 'import Foundation\nlet s = URLSession.shared\n' > "$case_dir/HomeRec/HomeRec/Seeded.swift"
+run_check "$checkdocs"
+expect "networking API outside the downloader fails" 1 "      HomeRec/HomeRec/Seeded.swift"
+
+fresh_copy network-import
+printf 'import Network\n' > "$case_dir/HomeRec/HomeRec/Stems/Seeded.swift"
+run_check "$checkdocs"
+expect "import Network outside the downloader fails" 1 "Networking APIs outside"
+
+fresh_copy network-downloader
+printf 'import Foundation\nlet s = URLSession.shared\n' > "$case_dir/HomeRec/HomeRec/Stems/ModelDownloader.swift"
+run_check "$checkdocs"
+expect "networking API in the downloader passes" 0 "Networking APIs appear only in HomeRec/HomeRec/Stems/ModelDownloader.swift"
+
+fresh_copy network-comment
+printf '// Sparkle makes its own URLSession requests.\n' > "$case_dir/HomeRec/HomeRec/Seeded.swift"
+run_check "$checkdocs"
+expect "a comment naming the API passes" 0 "No networking APIs in the app target"
+
+# --- fixtures and weights ----------------------------------------------------
+fresh_copy audio
+printf 'RIFF' > "$case_dir/HomeRec/HomeRecTests/Fixtures/Stems/take.WAV"
+stage
+run_check "$checkdocs"
+expect "a tracked audio file fails" 1 "HomeRec/HomeRecTests/Fixtures/Stems/take.WAV"
+
+fresh_copy musdb
+printf 'x' > "$case_dir/docs/MUSDB18-notes.md"
+stage
+run_check "$checkdocs"
+expect "a tracked MUSDB path fails" 1 "Tracked paths mention MUSDB"
+
+fresh_copy mlpackage
+mkdir -p "$case_dir/HomeRec/HomeRecTests/Fixtures/Stems/m.mlpackage/Data"
+printf 'x' > "$case_dir/HomeRec/HomeRecTests/Fixtures/Stems/m.mlpackage/Data/weight.bin"
+stage
+run_check "$checkdocs"
+expect "a tracked .mlpackage fails, even in the fixtures folder" 1 "Tracked Core ML models"
+
+fresh_copy mlmodel
+printf 'x' > "$case_dir/tools/stems/htdemucs.mlmodel"
+stage
+run_check "$checkdocs"
+expect "a tracked .mlmodel fails" 1 "tools/stems/htdemucs.mlmodel"
+
+fresh_copy aar-outside
+printf 'x' > "$case_dir/HomeRec/HomeRec/standin.aar"
+stage
+run_check "$checkdocs"
+expect "an .aar outside the fixtures folder fails" 1 "Tracked .aar outside"
+
+fresh_copy fixtures-too-big
+head -c 4200000 /dev/zero > "$case_dir/HomeRec/HomeRecTests/Fixtures/Stems/big.aar"
+stage
+run_check "$checkdocs"
+expect "a fixtures folder over 4 MiB fails" 1 "over the 4 MiB limit"
+
+fresh_copy untracked-model
+mkdir -p "$case_dir/.claude/stems/htdemucs.mlpackage"
+head -c 5000000 /dev/zero > "$case_dir/.claude/stems/htdemucs.mlpackage/weight.bin"
+printf 'RIFF' > "$case_dir/.claude/stems/mix.wav"
+stage
+run_check "$checkdocs"
+expect "an ignored local model and audio are not tracked, so pass" 0 "No tracked Core ML models"
+
+# --- blocking waits ----------------------------------------------------------
+fresh_copy semaphore
+printf 'import Foundation\nlet s = DispatchSemaphore(value: 0)\n' > "$case_dir/HomeRec/HomeRec/Stems/Seeded.swift"
+run_check "$checkdocs"
+expect "DispatchSemaphore in stems code fails" 1 "Seeded.swift:2:let s = DispatchSemaphore(value: 0)"
+
+fresh_copy group-wait
+printf 'import Foundation\nfunc f(_ g: DispatchGroup) { _ = g.wait(timeout: .now()) }\n' > "$case_dir/HomeRec/HomeRec/Stems/Seeded.swift"
+run_check "$checkdocs"
+expect "a group's .wait( in stems code fails" 1 "Blocking waits in stems code"
+
+fresh_copy awaited-wait
+printf 'enum Step { case wait(Int) }\nfunc f(_ g: Gate) async { await g.wait()\n  let s: Step = .wait(2) }\n' > "$case_dir/HomeRec/HomeRec/Stems/Seeded.swift"
+run_check "$checkdocs"
+expect "an awaited wait and enum cases pass" 0 "No semaphores, sleeps or blocking waits"
+
+# --- --release and the live Privacy page -------------------------------------
+release=("$checkdocs" --release 0.0.0 "$work/none.dmg")
+
+fresh_copy release-dark
+HOME_REC_PRIVACY_URL="http://127.0.0.1:9/privacy" run_check "${release[@]}"
+expect "--release while dark does not fetch" any "• Stems is dark: the live Privacy page is not checked" "Could not fetch"
+
+fresh_copy docs-mode-shipping
+flip_on
+HOME_REC_PRIVACY_URL="http://127.0.0.1:9/privacy" run_check "$checkdocs"
+expect "default mode never fetches" 0 "• The live Privacy page is checked only with --release" "Could not fetch"
+
+fresh_copy release-unreachable
+flip_on
+HOME_REC_PRIVACY_URL="http://127.0.0.1:9/privacy" run_check "${release[@]}"
+expect "--release fails closed when the fetch fails" 1 "✗ Could not fetch http://127.0.0.1:9/privacy"
+
+fresh_copy release-missing-file
+flip_on
+HOME_REC_PRIVACY_URL="file://$work/no-such-page.html" run_check "${release[@]}"
+expect "--release fails closed on a missing page" 1 "✗ Could not fetch file://"
+
+printf '<p>The app makes one kind of network request.</p>\n' > "$work/old.html"
+fresh_copy release-old-page
+flip_on
+HOME_REC_PRIVACY_URL="file://$work/old.html" run_check "${release[@]}"
+expect "--release fails when the page lacks the marker" 1 "✗ Privacy page file://$work/old.html lacks \"only if you turn on Stems\"" "✓ Privacy page"
+
+printf '<p>Only if you turn on <strong>Stems</strong>\n and press Download. Also: one kind of network request.</p>\n' > "$work/both.html"
+fresh_copy release-both
+flip_on
+HOME_REC_PRIVACY_URL="file://$work/both.html" run_check "${release[@]}"
+expect "--release fails when the page keeps the old claim" 1 "✗ Privacy page file://$work/both.html still says" "✓ Privacy page"
+
+printf '<p>Two kinds of network request: updates, and only if you turn on <strong>Stems</strong>\n and press Download, the model.</p>\n' > "$work/new.html"
+fresh_copy release-new-page
+flip_on
+HOME_REC_PRIVACY_URL="file://$work/new.html" run_check "${release[@]}"
+expect "--release accepts a page that discloses the download" any "✓ Privacy page file://$work/new.html discloses the model download" "Privacy page file://$work/new.html lacks"
+
+echo
+echo "$passed passed, $failed failed"
+[ "$failed" -eq 0 ]
