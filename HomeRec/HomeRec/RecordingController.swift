@@ -86,6 +86,8 @@ class RecordingController: RecordingControlling {
         do {
             // Creates the file in the chosen format.
             try audioRecorder.startRecording(to: fileURL, format: format)
+            // Pin the file before capture setup suspends and the path can be reused.
+            self.session?.file = RecordingDrag(url: fileURL)
 
             // Set up capture with audio callback
             let recorder = audioRecorder  // Keep strong reference
@@ -247,6 +249,8 @@ class RecordingController: RecordingControlling {
     var recordingURL: URL? {
         return session?.fileURL
     }
+
+    var recordingFile: RecordingDrag? { session?.file }
 
     // MARK: - File path
 

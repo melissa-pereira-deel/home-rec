@@ -356,6 +356,7 @@ final class MockRecordingControlling: RecordingControlling {
     var onWriteError: (@MainActor (WriteFailure) -> Void)?
     private(set) var isRecording = false
     private(set) var recordingURL: URL?
+    var recordingFile: RecordingDrag? { recordingURL.flatMap(RecordingDrag.init(url:)) }
 
     private(set) var startCount = 0
     private(set) var stopCount = 0

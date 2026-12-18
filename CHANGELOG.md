@@ -9,9 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Drag a recording straight out of the menu-bar popover** — Once a take has finished saving, drag its name from the last-recording row into Finder, your DAW, or a chat, instead of revealing it in Finder first. Reveal works as before.
+- **Save and share from either view** — Choose or open the save folder under **Save to**. Hover over the filename for details or drag it into Finder, a DAW or another app. The filename lifts slightly and shows an open hand when you can drag it. Click **Show in Finder** below the filename to select the recording. You can drag the last finished take after reopening Home Rec when the original file is still in place.
 
 ### Changed
+
+- **Recorder layout** — A compact amber notice appears above the recording instructions when Home Rec runs outside Applications. The last filename is smaller and quieter, with file details closer on hover.
 
 - **One, deeper red** — The record and stop buttons, the waveform and the recording indicator are now the same, slightly darker red. Before, the "Recording" label and the menu-bar icon were a brighter red than the button beside them. The white label on the button is easier to read against the deeper colour.
 

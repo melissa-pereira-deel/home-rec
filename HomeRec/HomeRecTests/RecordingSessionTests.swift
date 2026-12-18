@@ -70,12 +70,32 @@ struct RecordingSessionTests {
 
         func expectProtected(_ url: URL, state: RecordingState) {
             #expect(recorder.state == state)
-            #expect(recorder.recordingDragURL == nil, "an unfinished recording must not be exported")
+            #expect(recorder.recordingDrag?.url == nil, "an unfinished recording must not be exported")
             #expect(controller.recordingURL == url)
             #expect(scanner.scan(excluding: nil).count == 1, "fixture must be recoverable without exclusion")
             recovery.refresh()
             #expect(recovery.recordings.isEmpty)
         }
+    }
+
+    @Test("A file swapped during capture startup never becomes draggable")
+    func replacedBeforeCapture() async throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        let gate = Gate()
+        defer { gate.release() }
+        f.writer.onStart = { try writeInterruptedWAV(at: $0) }
+        f.capture.onSetup = { await gate.wait() }
+        let start = Task { await f.recorder.startRecording() }
+        await waitUntil("capture setup suspension") { gate.isWaiting }
+        let url = try #require(f.controller.recordingURL)
+        try FileManager.default.moveItem(at: url, to: f.directory.appendingPathComponent("original.wav"))
+        try Data("replacement".utf8).write(to: url)
+        gate.release()
+        await start.value
+        await f.recorder.stopRecording()
+        #expect(f.recorder.state == .idle)
+        #expect(f.recorder.recordingDrag == nil)
     }
 
     @Test("Ownership precedes file creation and covers both starting awaits", arguments: [false, true])
@@ -154,14 +174,14 @@ struct RecordingSessionTests {
         #expect(f.recorder.recordingURLProvider() == nil)
         #expect(f.recorder.lastRecordingURL == url)
         if finalizeFails {
-            #expect(f.recorder.recordingDragURL == nil)
+            #expect(f.recorder.recordingDrag?.url == nil)
             guard case .error = f.recorder.state else {
                 Issue.record("expected the finalize error to reach the UI")
                 return
             }
         } else {
             #expect(f.recorder.state == .idle)
-            #expect(f.recorder.recordingDragURL == url)
+            #expect(f.recorder.recordingDrag?.url == url)
         }
         f.recovery.refresh()
         #expect(f.recovery.recordings.count == 1, "a released file is eligible again")
@@ -174,12 +194,12 @@ struct RecordingSessionTests {
         f.writer.onStart = { try writeInterruptedWAV(at: $0) }
         await f.recorder.startRecording()
         await f.recorder.stopRecording()
-        let url = try #require(f.recorder.recordingDragURL)
+        let url = try #require(f.recorder.recordingDrag?.url)
 
         await f.recorder.startRecording()
-        #expect(f.recorder.recordingDragURL == nil)
+        #expect(f.recorder.recordingDrag?.url == nil)
         await f.recorder.stopRecording()
-        let nextURL = try #require(f.recorder.recordingDragURL)
+        let nextURL = try #require(f.recorder.recordingDrag?.url)
         #expect(nextURL != url)
     }
 
@@ -190,7 +210,7 @@ struct RecordingSessionTests {
         f.writer.onStart = { try writeInterruptedWAV(at: $0) }
         await f.recorder.startRecording()
         await f.recorder.stopRecording()
-        let url = try #require(f.recorder.recordingDragURL)
+        let url = try #require(f.recorder.recordingDrag?.url)
 
         f.source.setSelectedSource(.mic(deviceUID: "scarlett-2i2"))
         f.permissions.micStatus = .denied
@@ -198,7 +218,7 @@ struct RecordingSessionTests {
 
         #expect(f.recorder.state == .error(.microphoneDenied))
         #expect(f.recorder.lastRecordingURL == url)
-        #expect(f.recorder.recordingDragURL == url)
+        #expect(f.recorder.recordingDrag?.url == url)
     }
 
     @Test("Failed starts retain ownership until rollback finalization and cleanup finish",

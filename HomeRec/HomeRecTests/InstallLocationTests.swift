@@ -198,7 +198,7 @@ struct InstallLocationTests {
     func elsewhereIsDismissible() {
         let location = InstallLocation.elsewhere(URL(fileURLWithPath: "/Users/someone/Downloads/Home Rec.app"))
         #expect(location.noticeIsDismissible)
-        #expect(location.explanation != nil)
+        #expect(location.explanation == "Home Rec isn't in your Applications folder.")
     }
 
     @Test("Read-only copy explains updates and shares the canonical move instruction")

@@ -67,7 +67,9 @@ struct LastRecordingTests {
 
         LastRecordingStore(defaults: f.defaults).save(url)
 
-        #expect(f.relaunchedStore().load() == url)
+        let restored = try #require(f.relaunchedStore().load())
+        #expect(restored.url == url)
+        #expect(restored.drag == nil)
     }
 
     @Test("A recording moved or deleted since is not offered, and is forgotten")
@@ -86,6 +88,47 @@ struct LastRecordingTests {
         #expect(f.relaunchedStore().load() == nil)
     }
 
+    @Test("Legacy paths, malformed identities and failed saves remain reveal-only")
+    func unverifiedFiles() throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        let url = try f.makeFile("a take café.wav")
+        f.defaults.set(url.path, forKey: "lastRecordingPath")
+        let legacy = try #require(f.relaunchedStore().load())
+        #expect(legacy.url == url)
+        #expect(legacy.drag == nil)
+        f.defaults.set(Data("invalid".utf8), forKey: "lastRecordingDrag")
+        #expect(f.relaunchedStore().load()?.drag == nil)
+
+        let drag = try #require(RecordingDrag(url: url))
+        let store = f.relaunchedStore()
+        store.save(url, drag: drag)
+        #expect(f.relaunchedStore().load()?.drag == drag)
+        store.save(url)
+        #expect(f.relaunchedStore().load()?.drag == nil)
+        store.save(url, drag: drag)
+        store.save(nil)
+        #expect(f.defaults.data(forKey: "lastRecordingDrag") == nil)
+    }
+
+    @Test("A stale identity never authorizes another path or a symlink back to the original")
+    func replacedBeforeRelaunch() throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        let url = try f.makeFile("take.wav")
+        let drag = try #require(RecordingDrag(url: url))
+        f.relaunchedStore().save(url, drag: drag)
+        let other = try f.makeFile("other.wav")
+        f.defaults.set(other.path, forKey: "lastRecordingPath")
+        #expect(f.relaunchedStore().load()?.drag == nil)
+
+        f.defaults.set(url.path, forKey: "lastRecordingPath")
+        let original = f.directory.appendingPathComponent("original.wav")
+        try FileManager.default.moveItem(at: url, to: original)
+        try FileManager.default.createSymbolicLink(at: url, withDestinationURL: original)
+        #expect(f.makeViewModel(MockRecordingControlling()).recordingDrag == nil)
+    }
+
     // MARK: - The view model
 
     @Test("A stopped take is the last recording after a relaunch")
@@ -101,7 +144,17 @@ struct LastRecordingTests {
         #expect(first.state == .idle)
 
         let relaunched = f.makeViewModel(MockRecordingControlling())
+        #expect(first.recordingDrag?.url == controller.fileURL)
         #expect(relaunched.lastRecordingURL == controller.fileURL)
+        let drag = try #require(relaunched.recordingDrag)
+        #expect(drag == first.recordingDrag)
+        #expect(RecordedFileView.pasteboardItem(for: drag) != nil)
+
+        // Another process can replace the path after restoration.
+        try FileManager.default.moveItem(at: controller.fileURL, to: f.directory.appendingPathComponent("moved.wav"))
+        _ = try f.makeFile("take.wav")
+        #expect(RecordedFileView.pasteboardItem(for: drag) == nil)
+        #expect(f.makeViewModel(MockRecordingControlling()).recordingDrag == nil)
     }
 
     @Test("A take that is still open is not remembered over the last closed one")
@@ -121,7 +174,9 @@ struct LastRecordingTests {
         await viewModel.startRecording()
         #expect(viewModel.state == .recording)
 
-        #expect(f.relaunchedStore().load() == closed)
+        let restored = try #require(f.relaunchedStore().load())
+        #expect(restored.url == closed)
+        #expect(restored.drag?.url == closed)
     }
 
     @Test("A failed take is remembered once its file has closed, not before")
@@ -142,7 +197,9 @@ struct LastRecordingTests {
 
         gate.release()
         await waitUntil("teardown to finish") { viewModel.allowsProcessTermination }
-        #expect(f.relaunchedStore().load() == controller.fileURL)
+        let restored = try #require(f.relaunchedStore().load())
+        #expect(restored.url == controller.fileURL)
+        #expect(restored.drag == nil)
     }
 
     @Test("A launch whose last recording has gone shows no row")
