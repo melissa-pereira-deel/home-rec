@@ -34,13 +34,12 @@ class MenuBarController: NSObject {
         self.viewModel = viewModel
         // Read at the moment Sparkle asks, not captured now: this object outlives
         // many recordings. `weak` so a torn-down controller can't keep the view
-        // model alive — and `false` when it is gone, because "unknown" must mean
-        // "don't terminate the process".
+        // model alive. The whole predicate, and why it answers `false` when the
+        // view model is gone, is in AppSafetyGates; the docs check pins this
+        // line to it.
         self.updater = UpdaterController(
             installLocation: viewModel.installLocation,
-            isSafeToInstall: { [weak viewModel] in
-                viewModel?.allowsProcessTermination ?? false
-            }
+            isSafeToInstall: { [weak viewModel] in AppSafetyGates.isSafeToInstall(viewModel) }
         )
         super.init()
 
