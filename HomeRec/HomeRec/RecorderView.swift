@@ -135,8 +135,8 @@ struct RecorderView: View {
                 }
             }
 
-            // Primary action + contextual Reveal, grouped tighter than the rest.
-            VStack(spacing: 16) {
+            // Keep the destination close to the transport control.
+            VStack(spacing: 12) {
                 // Main Control Button
                 // `canRecord` is exactly "this button is about to record or stop".
                 // When it is false the same control carries a corrective action
@@ -166,21 +166,8 @@ struct RecorderView: View {
                 .frame(width: 220)
                 .keyboardShortcut("r", modifiers: .command)
 
-                // Reveal in Finder — contextual action, only after a recording.
-                if viewModel.lastRecordingURL != nil, !viewModel.isRecording {
-                    // The outline this used to draw is gone on purpose: rank is
-                    // carried by fill alone, and the stroke is reserved for the
-                    // focus ring so that keyboard focus has something to say that
-                    // nothing else is already saying.
-                    GlassPillButton(
-                        "Reveal in Finder",
-                        systemImage: "folder",
-                        emphasis: .tertiary,
-                        size: .small
-                    ) {
-                        viewModel.revealInFinder()
-                    }
-                    .keyboardShortcut("o", modifiers: .command)
+                if viewModel.showsRecordingControls {
+                    RecordingControls(compact: false)
                 }
             }
 

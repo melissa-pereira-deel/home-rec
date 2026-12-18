@@ -218,20 +218,21 @@ below. A Debug build cannot answer it.
 - [ ] Mic unplugged mid-recording → partial file plays, banner shown
 - [ ] Mic unplugged while idle → menu shows "(not connected)", checked, disabled
 - [ ] **The last recording survives a relaunch (BL-143)** — record, stop, ⌘Q,
-      reopen. The popover's last-recording row and the window's Reveal in
-      Finder are both there and reveal that file. Then move the file to another
-      folder and press Reveal: the row goes away, and it is still gone after
-      the next relaunch. The unit tests use a mock recorder and their own
-      settings domain, so only this run shows the app's real settings and the
-      real file.
-- [ ] **Drag the last recording out of the popover** — record, stop, open the
-      waveform menu and hover over the filename beside Reveal. Check the hand
-      cursor, highlight and tooltip. Drag the filename into another Finder folder,
-      a DAW and a chat app (Messages): each receives a copy of the file that
-      plays, and the original stays in the save folder. Reveal still selects
-      the file. After ⌘Q and a relaunch the remembered row is shown but does
-      not highlight or start a drag. Make another take and move it away.
-      A different file at the original path should never start a drag.
+      reopen. In the window and popover, **Show in Finder** selects that
+      file, and dragging the button does nothing. Move the file away and
+      click the button. It disappears and stays gone after relaunch.
+- [ ] **Choose the next destination** — open and change the save folder from
+      each view. Both views and Settings reflect the choice. Show in Finder
+      still selects the previous file. Record again, confirm the new folder
+      holds the new take, then reset to Desktop.
+- [ ] **Click or drag Show in Finder** — record, stop, then try both views.
+      Check the filename, duration and size on hover, including near screen
+      edges. The tooltip should close on exit, click or drag. Click or use
+      ⌘O to select the recording. Drag to another Finder folder, a DAW and
+      a chat draft. The copy should play and the original should stay in place.
+      Cancel a drag and check that Finder stays closed. During a take the file
+      controls should disappear. Move the completed file away and check a
+      replacement at its old path cannot be dragged.
 
 ## Crash durability — one force-quit per format
 

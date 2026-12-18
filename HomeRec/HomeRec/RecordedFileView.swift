@@ -2,42 +2,39 @@ import SwiftUI
 import AppKit
 
 struct RecordedFileView: View {
-    let fileName: String
+    let url: URL
     let drag: RecordingDrag?
+    let compact: Bool
+    let reveal: () -> Void
+
     @State private var hovering = false
+    @FocusState private var focused: Bool
 
     var body: some View {
-        HStack {
-            Image(systemName: "doc.fill")
-            Text(fileName)
-                .font(.custom("Archivo", size: 12, relativeTo: .caption))
-                .lineLimit(1)
-                .truncationMode(.middle)
-            Spacer()
+        Button(action: reveal) {
+            Text("Show in Finder")
+                .font(.custom("Archivo", size: compact ? 12 : 13))
+                .fontWeight(.medium)
+                .foregroundStyle(.white.opacity(hovering ? 1 : 0.88))
+                .padding(.horizontal, compact ? 13 : 15)
+                .frame(height: compact ? 30 : 32)
+                .background(.white.opacity(hovering ? 0.16 : 0.08), in: Capsule())
+                .overlay(Capsule().strokeBorder(.white.opacity(0.075), lineWidth: 0.75))
+                .contentShape(Capsule())
         }
-        .foregroundStyle(hovering ? .primary : .secondary)
-        .background {
-            if hovering {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(.primary.opacity(0.10))
-                    .padding(.horizontal, -5)
-                    .padding(.vertical, -3)
-            }
-        }
-        .contentShape(Rectangle())
+        .buttonStyle(.plain)
+        .focused($focused)
+        .keyboardShortcut("o", modifiers: .command)
         .overlay {
-            if let drag {
-                RecordedFileDragSource(drag: drag)
-                    .onHover { hovering = $0 }
-                    .onDisappear { hovering = false }
-            }
+            RecordedFileDragSource(url: url, drag: drag, showDetails: hovering || focused, reveal: reveal)
+                .accessibilityHidden(true)
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Last recording: \(fileName)")
-        .accessibilityHint(drag == nil ? "" : Self.dragHint)
+        .onHover { hovering = $0 }
+        .onDisappear { hovering = false }
+        .accessibilityLabel("Show in Finder")
+        .accessibilityValue(url.lastPathComponent)
+        .accessibilityHint(drag == nil ? "Show the last recording" : "Show or drag the last recording")
     }
-
-    static let dragHint = "Drag recording to another app"
 
     /// AppKit derives the legacy filenames representation from a file URL.
     /// NSPasteboardItem accepts UTIs only, so write just the native type.
@@ -49,45 +46,77 @@ struct RecordedFileView: View {
     }
 }
 
+/// SwiftUI owns keyboard and accessibility activation. The AppKit overlay
+/// distinguishes a click from a file drag without competing recognizers.
 private struct RecordedFileDragSource: NSViewRepresentable {
-    let drag: RecordingDrag
+    let url: URL
+    let drag: RecordingDrag?
+    let showDetails: Bool
+    let reveal: () -> Void
 
-    func makeNSView(context: Context) -> RecordedFileDragView {
-        let view = RecordedFileDragView()
-        view.toolTip = RecordedFileView.dragHint
-        return view
-    }
+    func makeNSView(context: Context) -> RecordedFileDragView { RecordedFileDragView() }
 
     func updateNSView(_ view: RecordedFileDragView, context: Context) {
+        view.reveal = reveal
         view.drag = drag
+        view.detailsURL = showDetails ? url : nil
+    }
+
+    static func dismantleNSView(_ view: RecordedFileDragView, coordinator: ()) {
+        view.detailsURL = nil
     }
 }
 
-private final class RecordedFileDragView: NSView, NSDraggingSource {
+final class RecordedFileDragView: NSView, NSDraggingSource {
+    var reveal: (() -> Void)?
+    private let tooltip = RecordingTooltipPresenter()
+    var detailsURL: URL? {
+        didSet {
+            guard detailsURL != oldValue else { return }
+            if let detailsURL {
+                tooltip.schedule(for: detailsURL, drag: drag, at: self)
+            } else {
+                tooltip.dismiss()
+            }
+        }
+    }
     var drag: RecordingDrag? {
         didSet {
-            if drag != oldValue { mouseDownPoint = nil }
+            if drag != oldValue {
+                mouseDownPoint = nil
+                detailsURL = nil
+                window?.invalidateCursorRects(for: self)
+            }
         }
     }
     private var mouseDownPoint: NSPoint?
 
     override var mouseDownCanMoveWindow: Bool { false }
 
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            detailsURL = nil
+            mouseDownPoint = nil
+        }
+    }
+
     override func resetCursorRects() {
         super.resetCursorRects()
-        addCursorRect(bounds, cursor: .openHand)
+        addCursorRect(bounds, cursor: drag == nil ? .pointingHand : .openHand)
     }
 
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
-        true
-    }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func mouseDown(with event: NSEvent) {
+        tooltip.dismiss()
         mouseDownPoint = convert(event.locationInWindow, from: nil)
     }
 
     override func mouseUp(with event: NSEvent) {
+        guard mouseDownPoint != nil else { return }
         mouseDownPoint = nil
+        if bounds.contains(convert(event.locationInWindow, from: nil)) { reveal?() }
     }
 
     override func mouseDragged(with event: NSEvent) {

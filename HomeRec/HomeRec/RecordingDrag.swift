@@ -3,7 +3,7 @@ import Darwin
 
 /// Session-only identity of the file the encoder created. A path alone can
 /// point to a different recording by the time someone starts a drag.
-struct RecordingDrag: Equatable {
+nonisolated struct RecordingDrag: Equatable, Sendable {
     let url: URL
     private let device: dev_t
     private let inode: ino_t

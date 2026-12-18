@@ -7,7 +7,7 @@ import Testing
 struct RecordedFileViewTests {
     @Test("A real encoded file exports a native URL and AppKit provides legacy filenames",
           arguments: AudioFormat.available)
-    func exportsFileURL(format: AudioFormat) throws {
+    func exportsFileURL(format: AudioFormat) async throws {
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("recording café \(UUID().uuidString).\(format.fileExtension)")
         defer { try? FileManager.default.removeItem(at: url) }
@@ -22,6 +22,13 @@ struct RecordedFileViewTests {
         try encoder.finalize()
 
         let drag = try #require(original)
+        let metadata = await RecordingDetails.read(url, matching: drag)
+        let details = try #require(metadata)
+        let duration = try #require(details.duration)
+        #expect(abs(duration - 0.256) < 0.1)
+        let bytes = try Data(contentsOf: url).count
+        #expect(details.bytes == Int64(bytes))
+
         let item = try #require(RecordedFileView.pasteboardItem(for: drag))
         #expect(item.types == [.fileURL])
         let pasteboard = NSPasteboard(name: NSPasteboard.Name("RecordedFileViewTests.\(UUID().uuidString)"))
@@ -56,5 +63,65 @@ struct RecordedFileViewTests {
         try fm.createSymbolicLink(at: url, withDestinationURL: moved)
         #expect(RecordingDrag(url: url) == nil)
         #expect(RecordedFileView.pasteboardItem(for: drag) == nil)
+    }
+
+    @Test("Only a click inside the Finder button reveals the file")
+    func clickOrDrag() throws {
+        let view = RecordedFileDragView(frame: NSRect(x: 0, y: 0, width: 120, height: 32))
+        var reveals = 0
+        view.reveal = { reveals += 1 }
+        func mouse(_ type: NSEvent.EventType, x: CGFloat) throws -> NSEvent {
+            try #require(NSEvent.mouseEvent(
+                with: type, location: NSPoint(x: x, y: 16), modifierFlags: [],
+                timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0,
+                clickCount: 1, pressure: 1
+            ))
+        }
+        view.mouseDown(with: try mouse(.leftMouseDown, x: 12))
+        view.mouseDragged(with: try mouse(.leftMouseDragged, x: 14))
+        view.mouseUp(with: try mouse(.leftMouseUp, x: 14))
+        #expect(reveals == 1)
+
+        // A non-exportable drag still consumes the gesture, even if released inside.
+        view.mouseDown(with: try mouse(.leftMouseDown, x: 12))
+        view.mouseDragged(with: try mouse(.leftMouseDragged, x: 15))
+        view.mouseUp(with: try mouse(.leftMouseUp, x: 12))
+        view.mouseDown(with: try mouse(.leftMouseDown, x: 12))
+        view.mouseUp(with: try mouse(.leftMouseUp, x: 135))
+        #expect(reveals == 1)
+    }
+
+    @Test("Tooltip duration handles long recordings and unavailable metadata")
+    func durationSummary() {
+        let hour = RecordingDetails(duration: 3601.25, bytes: 42)
+        #expect(hour.summary.contains("60:01"))
+        let invalid = RecordingDetails(duration: .nan, bytes: 42)
+        #expect(invalid.summary == RecordingDetails(duration: nil, bytes: 42).summary)
+    }
+
+    @Test("The destination for the next take never retargets the completed file")
+    func distinctDestinations() async throws {
+        let directory = FileManager.default.temporaryDirectory
+        let file = directory.appendingPathComponent(UUID().uuidString + ".wav")
+        try Data("take".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let controller = MockRecordingControlling()
+        controller.fileURL = file
+        let location = MockSaveLocationProviding(directory: directory)
+        let model = RecorderViewModel(
+            controller: controller, permissions: MockPermissionProviding(.granted),
+            clock: ManualClock(), saveLocation: location, audioSource: MockAudioSourceProviding(),
+            installLocation: MockInstallLocationProviding(), notificationCenter: NotificationCenter()
+        )
+        #expect(model.showsRecordingControls)
+        #expect(model.lastRecordingURL == nil)
+        await model.startRecording()
+        #expect(!model.showsRecordingControls)
+        await model.stopRecording()
+        model.resetSaveLocation()
+        #expect(model.showsRecordingControls)
+        #expect(model.saveLocationName == "Desktop")
+        #expect(model.lastRecordingURL == file)
+        #expect(model.recordingDrag?.url == file)
     }
 }

@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Drag a recording straight out of the menu-bar popover** — Once a take has finished saving, drag its name from the last-recording row into Finder, your DAW, or a chat, instead of revealing it in Finder first. Hover over the filename for a hint. Home Rec checks that the file still matches the take when you start dragging. After reopening the app, use Reveal to find the previous take.
+- **Save and share from either view** — Choose or open the save folder under **Save to**. After saving, hover over **Show in Finder** for the filename, duration and size. Click to select the file or drag the button into Finder, a DAW or another app. Dragging is available for the latest take saved during this launch.
 
 ### Changed
 

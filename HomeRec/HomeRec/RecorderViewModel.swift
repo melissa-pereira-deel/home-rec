@@ -67,7 +67,13 @@ class RecorderViewModel: ObservableObject {
     /// Whether a recording is actively capturing. Derived from `state`.
     var isRecording: Bool { state == .recording }
 
-    /// The take the popover row may offer as a drag, gated on state only.
+    /// Keep file controls out of capture transitions and failed-take teardown.
+    var showsRecordingControls: Bool {
+        showsSettingsShelf && !isFinishingFailedTake && !installLocationBlocksRecording
+            && (canRecord || lastRecordingURL != nil)
+    }
+
+    /// The take both Finder buttons may offer as a drag, gated on state only.
     /// This is read on every redraw, so it never touches the disk: a sleeping
     /// external drive or a network folder would stall the popover. Whether the
     /// file is still there is checked when a drag starts.
@@ -891,6 +897,11 @@ class RecorderViewModel: ObservableObject {
     /// Whether the guide panel is currently on screen.
     /// Whether the grant watcher's poll is currently running (BL-088 test seam).
     var grantWatcherIsPolling: Bool { grantWatcher?.isPolling ?? false }
+
+    /// Use the same fallback as the writer if a custom volume has disappeared.
+    func openSaveLocation() {
+        NSWorkspace.shared.open(saveLocation.resolvedDirectory)
+    }
 
     /// Present the folder chooser; persist the picked directory.
     func chooseSaveLocation() {
