@@ -353,6 +353,9 @@ nonisolated protocol SeparationEngine: Sendable {
 ///   of the sequence and its iterators released), it runs in a detached task
 ///   with `.abandoned`. That is where readers are closed, buffers and the
 ///   model released, and the busy mark cleared.
+/// - Neither `produce` nor `onTermination` may touch the run they belong to:
+///   no `next()`, no `cancel()`. Both wait for the cleanup that is itself
+///   waiting for the hook to return, so the run deadlocks.
 nonisolated struct SeparationRun: AsyncSequence, Sendable {
     typealias Element = SeparationEvent
     typealias Failure = any Error
