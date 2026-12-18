@@ -130,6 +130,17 @@ class RecorderViewModel: ObservableObject {
     /// the selection is cached in memory (BL-111), duplicates diverge for real.
     let audioSource: AudioSourceProviding
     private var recordingStartTime: Date?
+    /// Told once per take whose file closed cleanly, before the stop is
+    /// reported. `nil` unless the stems feature is built, and while it is nil
+    /// nothing is captured for it or called, so the recorder behaves exactly
+    /// as it does without the feature.
+    ///
+    /// Synchronous on purpose: it runs on the stop path, so it can't await,
+    /// and a receiver must not open the take or do anything slow.
+    var onTakeFinalized: (@MainActor (FinalizedTake) -> Void)?
+    /// The open take's format and source kind, captured at start for
+    /// `onTakeFinalized`, and only while it is set.
+    private var takeTraits: (format: AudioFormat, sourceKind: AudioSourceKind)?
     private var longRecordingWarned = false
     private var activationObserver: NSObjectProtocol?
     /// Whether the user has done something that asks for permission.
@@ -522,6 +533,7 @@ class RecorderViewModel: ObservableObject {
             let fileURL = try await controller.startRecording(format: selectedFormat)
             lastRecordingURL = fileURL
             recordingStartTime = clock.now
+            takeTraits = onTakeFinalized == nil ? nil : (selectedFormat, audioSource.selectedSource.kind)
             duration = 0
             longRecordingWarned = false
 
@@ -599,6 +611,8 @@ class RecorderViewModel: ObservableObject {
         stopTimer()
         defer { waveformSamples = Array(repeating: 0, count: 200) }
 
+        // From the session owner, not `lastRecordingURL` (BL-171b).
+        let takeURL = controller.recordingURL
         let outcome: RecordingState
         do {
             try await controller.stopRecording()
@@ -612,7 +626,21 @@ class RecorderViewModel: ObservableObject {
         pendingFailure = nil
         // Persist before announcing the safe transition to Sparkle.
         lastRecordingStore?.save(lastRecordingURL)
+        if outcome == .idle { reportFinalizedTake(at: takeURL) }
         transition(to: outcome)
+    }
+
+    /// The file is closed and the take ended cleanly. Failed takes never get
+    /// here, and neither do recovered ones: Recover Recordings doesn't stop.
+    private func reportFinalizedTake(at url: URL?) {
+        defer { takeTraits = nil }
+        guard let onTakeFinalized, let url, let traits = takeTraits, let start = recordingStartTime else { return }
+        onTakeFinalized(FinalizedTake(
+            closedFileAt: url,
+            format: traits.format,
+            sourceKind: traits.sourceKind,
+            duration: clock.now.timeIntervalSince(start)
+        ))
     }
 
     /// Toggle recording state
