@@ -228,6 +228,29 @@ struct ModelInstallGateTests {
         try await gate.waitUntilOpen()
     }
 
+    /// The take that ends and the next one that starts, before the installer's
+    /// queue got round to the waiter. This test and the waiter share the main
+    /// actor, so the waiter can't run between the two.
+    @Test func anOpeningThatIsOverBeforeTheWaiterRunsLetsNothingThrough() async throws {
+        let gate = ModelInstallGate()
+        final class Passed { var value = false }
+        let passed = Passed()
+        let wait = Task {
+            try await gate.waitUntilOpen()
+            passed.value = true
+        }
+        await waitUntil("the waiter") { gate.waiterCount == 1 }
+
+        for _ in 0..<3 {
+            gate.set(isOpen: true)
+            gate.set(isOpen: false)
+            await waitUntil("the waiter to have run") { passed.value || gate.waiterCount == 1 }
+            #expect(!passed.value, "a step started beside a take")
+        }
+        gate.set(isOpen: true)
+        try await wait.value
+    }
+
     @Test func aCancelledWaitEndsAndLeavesNoWaiter() async throws {
         let gate = ModelInstallGate()
         let wait = Task { try await gate.waitUntilOpen() }

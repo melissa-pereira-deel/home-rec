@@ -32,6 +32,16 @@
 //  so the state changes at once and the compile finishes unseen; whatever it
 //  produced is deleted. A new install may be started meanwhile: it downloads
 //  straight away, and waits for the old one to clean up before it prepares.
+//  With a usable model already there, `installed` would invite the next job to
+//  load it beside the one the cancelled work still holds. The state then stays
+//  `preparing` until that work has returned: at most one Core ML call, and
+//  nothing at all while it only waits.
+//
+//  Timing. `ModelInstallGateKeeper` holds every step back during a take, for a
+//  few seconds after it, and while the Mac is short of memory, hot or asleep.
+//  The delay after launch applies only to the warm-up an OS update makes
+//  necessary, which nobody is waiting for; a download the user starts then
+//  isn't held up by it.
 //
 //  Quit and updates never wait for any of this: nothing here is registered
 //  with either gate. On `willTerminate` the download is told to stop and no
@@ -53,6 +63,7 @@ final class ModelManager: ObservableObject, ModelInstalling {
     private let supported: Set<String>
     private let downloader: any ModelDownloading
     private let gate: ModelInstallGate
+    private let gateKeeper: ModelInstallGateKeeper
     private let installer: ModelInstaller
     private let isModelInUse: @MainActor () -> Bool
     private let notificationCenter: NotificationCenter
@@ -92,6 +103,9 @@ final class ModelManager: ObservableObject, ModelInstalling {
     /// Reads and creates nothing; `start()` does the first read.
     ///
     /// - Parameters:
+    ///   - policy: the delays after launch and after a take.
+    ///   - clock: waits out those delays. Must run on the same time as `uptime`.
+    ///   - uptime: the runner's and the machine-state policy's own.
     ///   - isModelInUse: whether a separation may be using the installed model.
     ///     A local archive, which can replace it, is refused while it is.
     init(
@@ -101,6 +115,9 @@ final class ModelManager: ObservableObject, ModelInstalling {
         supported: Set<String> = ModelContract.supported,
         environment: ModelInstallEnvironment = .live,
         notificationCenter: NotificationCenter = .default,
+        policy: StemsRunPolicy = StemsRunPolicy(),
+        clock: any PollClock = SystemPollClock(),
+        uptime: @escaping @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         isModelInUse: @escaping @MainActor () -> Bool = { false }
     ) {
         self.catalog = catalog
@@ -109,6 +126,7 @@ final class ModelManager: ObservableObject, ModelInstalling {
         self.isModelInUse = isModelInUse
         self.notificationCenter = notificationCenter
         gate = ModelInstallGate()
+        gateKeeper = ModelInstallGateKeeper(gate: gate, policy: policy, clock: clock, uptime: uptime)
         installer = ModelInstaller(store: store, gate: gate, environment: environment)
         terminationObserver = notificationCenter.addObserver(
             forName: NSApplication.willTerminateNotification, object: nil, queue: nil
@@ -125,14 +143,23 @@ final class ModelManager: ObservableObject, ModelInstalling {
     // MARK: - Wiring
 
     /// Subscribes to the recorder's gate: no step of an install, and no model
-    /// load, starts while it is closed. Pass
+    /// load, starts while it is closed or within the policy's delay after it
+    /// reopens. Pass
     /// `RecorderViewModel.allowsProcessTerminationPublisher` as it is, with no
     /// `receive(on:)`, which would let a step start after a take had. Until
     /// the first value the gate is closed.
     func bind(recordingGate: AnyPublisher<Bool, Never>) {
-        gateCancellable = recordingGate.sink { [gate] isOpen in
-            gate.set(isOpen: isOpen)
+        gateCancellable = recordingGate.sink { [gateKeeper] isOpen in
+            MainActor.assumeIsolated { gateKeeper.recordingGateChanged(isOpen: isOpen) }
         }
+    }
+
+    /// Every machine condition in force, as `StemsMachineStatePolicy` reports
+    /// them to the runner. Memory pressure, heat and sleep hold every step of
+    /// an install and every model load back, like a take does; the other
+    /// reasons are ignored here.
+    func setMachinePauseReasons(_ reasons: Set<StemsPauseReason>) {
+        gateKeeper.setMachinePauseReasons(reasons)
     }
 
     /// Sweeps the store and reads what is installed, off the main actor. Call
@@ -145,6 +172,7 @@ final class ModelManager: ObservableObject, ModelInstalling {
     func start() {
         guard !isStarted else { return }
         isStarted = true
+        gateKeeper.launched()
         let (installer, catalog, supported) = (installer, catalog, supported)
         lastTask = Task(priority: .utility) {
             let found = await installer.launch(catalog: catalog, supported: supported)
@@ -298,6 +326,8 @@ final class ModelManager: ObservableObject, ModelInstalling {
     private func rewarm(_ model: ReadyStemModel) {
         let installer = installer
         begin(.warmUp, showing: .preparing) { id, _ in
+            // Cut short only by a cancel, which `rewarm` then reports.
+            try? await self.gateKeeper.waitOutLaunch()
             do throws(ModelInstallError) {
                 let warmed = try await installer.rewarm(model)
                 guard self.isCurrent(id) else { return }
