@@ -41,20 +41,20 @@ struct StemJobModelTests {
         let kind: AudioSourceKind
         let duration: TimeInterval
         let enabled: Bool
-        let modelReady: Bool
+        let modelInstalled: Bool
         let expected: StemsEligibility.EnqueueVerdict
         var testDescription: String { name }
     }
 
     nonisolated static let enqueueRows: [EnqueueRow] = [
-        .init(name: "system audio, 12 s", kind: .systemAll, duration: 12, enabled: true, modelReady: true, expected: .eligible),
-        .init(name: "one app, 12 s", kind: .app, duration: 12, enabled: true, modelReady: true, expected: .eligible),
-        .init(name: "exactly 10 s", kind: .systemAll, duration: 10, enabled: true, modelReady: true, expected: .eligible),
-        .init(name: "9.99 s", kind: .systemAll, duration: 9.99, enabled: true, modelReady: true, expected: .tooShort),
-        .init(name: "not a number", kind: .systemAll, duration: .nan, enabled: true, modelReady: true, expected: .tooShort),
-        .init(name: "microphone", kind: .microphone, duration: 60, enabled: true, modelReady: true, expected: .microphone),
-        .init(name: "Stems off", kind: .systemAll, duration: 60, enabled: false, modelReady: true, expected: .stemsOff),
-        .init(name: "model not ready", kind: .systemAll, duration: 60, enabled: true, modelReady: false, expected: .modelNotReady),
+        .init(name: "system audio, 12 s", kind: .systemAll, duration: 12, enabled: true, modelInstalled: true, expected: .eligible),
+        .init(name: "one app, 12 s", kind: .app, duration: 12, enabled: true, modelInstalled: true, expected: .eligible),
+        .init(name: "exactly 10 s", kind: .systemAll, duration: 10, enabled: true, modelInstalled: true, expected: .eligible),
+        .init(name: "9.99 s", kind: .systemAll, duration: 9.99, enabled: true, modelInstalled: true, expected: .tooShort),
+        .init(name: "not a number", kind: .systemAll, duration: .nan, enabled: true, modelInstalled: true, expected: .tooShort),
+        .init(name: "microphone", kind: .microphone, duration: 60, enabled: true, modelInstalled: true, expected: .microphone),
+        .init(name: "Stems off", kind: .systemAll, duration: 60, enabled: false, modelInstalled: true, expected: .stemsOff),
+        .init(name: "no model installed", kind: .systemAll, duration: 60, enabled: true, modelInstalled: false, expected: .modelNotInstalled),
     ]
 
     @Test("Enqueue eligibility table", arguments: enqueueRows)
@@ -62,7 +62,7 @@ struct StemJobModelTests {
         let verdict = StemsEligibility.atEnqueue(
             take(kind: row.kind, duration: row.duration),
             isEnabled: row.enabled,
-            isModelReady: row.modelReady
+            isModelInstalled: row.modelInstalled
         )
         #expect(verdict == row.expected)
     }

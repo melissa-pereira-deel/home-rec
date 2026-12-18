@@ -98,6 +98,7 @@ final class StemJobQueueHarness {
     let stemsDirectory: URL
     let probe: FileSystemProbe
 
+    var modelInstalled = true
     var modelReady = true
     var sessionURL: URL?
     var recoveredPaths: Set<String> = []
@@ -132,6 +133,7 @@ final class StemJobQueueHarness {
     /// work, say) must fail an expectation, not crash the test host.
     func dependencies() -> StemJobQueue.Dependencies {
         StemJobQueue.Dependencies(
+            isModelInstalled: { [weak self] in self?.modelInstalled ?? false },
             isModelReady: { [weak self] in self?.modelReady ?? false },
             sessionURL: { [weak self] in self?.sessionURL },
             recoveredPaths: { [weak self] in self?.recoveredPaths ?? [] },
