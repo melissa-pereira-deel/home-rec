@@ -472,6 +472,12 @@ final class StemJobRunner: StemJobRunning {
         guard let layout = try? StemLayout.plan(forMix: url, stems: engine.stems, format: format) else {
             return .ended(.skipped(.ineligible), reason: StemSkipReason.ineligible.rawValue)
         }
+        // Known from the mix's length alone, so decided before any I/O: a take
+        // whose stems can't fit their format is skipped, not failed.
+        guard !StemWriter.exceedsSizeLimit(frameCount: info.frameCount, channelCount: info.channelCount,
+                                           format: layout.fileFormat) else {
+            return .ended(.skipped(.ineligible), reason: StemSkipReason.ineligible.rawValue)
+        }
 
         // Write-ahead: recorded on disk before the folder exists.
         guard await queue.recordPendingCleanup(layout.temporaryDirectory) else {
