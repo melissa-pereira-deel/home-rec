@@ -792,9 +792,8 @@ final class StemJobRunner: StemJobRunning {
                 askAgainAt = nil
             }
 
-            let readStarted = dependencies.uptime()
-            let read = await StemsBackgroundIO.readIdentity(atPath: job.takePath, using: dependencies.fileSystem)
-            let readTook = dependencies.uptime() - readStarted
+            let (read, readTook) = await StemsBackgroundIO.timedReadIdentity(
+                atPath: job.takePath, using: dependencies.fileSystem)
 
             guard !isTerminating else { return }
             guard stillOurs() else {

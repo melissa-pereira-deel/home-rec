@@ -559,7 +559,7 @@ struct StemRunnerTests {
         rig.performer.releaseHold()
         await waitUntil("the commit's identity read to be in flight") { probe.identityReadCount == 1 }
         // The volume takes longer than the limit to answer the stat.
-        rig.clock.advance(by: StemJobRunner.Policy().commitReadLimit + 0.05)
+        probe.advance(by: StemJobRunner.Policy().commitReadLimit + 0.05)
         probe.release()
         await waitUntil("the stems to be held for a later look") { rig.clock.sleeperCount == 1 }
         #expect(rig.stemsFolders().isEmpty, "no rename on the main actor after a slow answer")
@@ -571,6 +571,54 @@ struct StemRunnerTests {
         #expect(probe.identityReadCount == 2)
         #expect(rig.performer.performs == 1)
         #expect(rig.stemsFolders().first?.lastPathComponent == take.deletingPathExtension().lastPathComponent + " stems")
+    }
+
+    /// The way back to the main actor takes its time on a busy Mac. Counted as
+    /// the volume's, a few of those would throw finished stems away.
+    @Test("A commit read that answered quickly commits, however long its answer took to be heard")
+    func aBusyMacDoesNotMakeTheVolumeSlow() async throws {
+        let rig = try await StemRunnerRig(runnerProbe: FileSystemProbe())
+        defer { Task { await rig.tearDown() } }
+        _ = try await rig.recordTake()
+        rig.performer.holdNextBeforeReturning()
+        await rig.passResumeDelay()
+        await waitUntil("the performer to hold") { rig.performer.isHolding }
+
+        let probe = rig.runnerProbe
+        probe.hold()
+        rig.performer.releaseHold()
+        await waitUntil("the commit's identity read to be in flight") { probe.identityReadCount == 1 }
+        rig.clock.advance(by: StemJobRunner.Policy().commitReadLimit * 20)
+        probe.release()
+
+        await rig.waitForRunnerIdle("the commit, or the stems to be held")
+        #expect(rig.stemsFolders().count == 1)
+        #expect(probe.identityReadCount == 1)
+    }
+
+    @Test("A job that waits for the model to be ready starts when told, and looks at nothing until then")
+    func aJobWaitsForReadinessWithoutSpinning() async throws {
+        let rig = try await StemRunnerRig()
+        defer { Task { await rig.tearDown() } }
+        rig.files.modelReady = false
+        let take = try await rig.recordTake()
+        await rig.passResumeDelay()
+        await waitUntil("the driver to wait for a wake") { rig.runner.wakeWaiterCount == 1 }
+        let reads = rig.files.probe.identityReadCount
+
+        rig.clock.advance(by: 3600)
+        await settle()
+        #expect(rig.runner.wakeWaiterCount == 1 && rig.clock.sleeperCount == 0, "it waits for a wake, not for a time")
+        #expect(rig.files.probe.identityReadCount == reads, "it kept asking about the take")
+        #expect(rig.runner.attemptsStarted == 0)
+        #expect(rig.queue.status(for: take) == .queued)
+
+        rig.files.modelReady = true
+        rig.runner.jobsDidBecomeRunnable()
+        await waitUntil("the job to be done") {
+            if case .done = rig.queue.status(for: take) { return true }
+            return false
+        }
     }
 
     @Test("A mix read the volume doesn't answer in time gives the attempt back and waits for a wake; the job is never skipped")

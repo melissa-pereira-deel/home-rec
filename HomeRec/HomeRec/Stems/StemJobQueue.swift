@@ -132,6 +132,9 @@ nonisolated struct StemQueueFileSystem: Sendable {
     /// ones in use. `StemTempSweeper` owns the rules.
     var sweep: @Sendable (_ directories: [URL], _ excluding: Set<URL>) -> Void
     var identityTimeout: TimeInterval = StemsPolicy.identityTimeout
+    /// Seconds on a monotonic clock, read on the thread that makes a call, to
+    /// tell how long the volume took to answer.
+    var uptime: @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
 
     static let live = StemQueueFileSystem(
         identity: { FileIdentity(atPath: $0) },
@@ -157,20 +160,32 @@ nonisolated enum StemsBackgroundIO {
     /// that hangs keeps its GCD thread until the volume answers, but nothing
     /// waits for it past the timeout.
     static func readIdentity(atPath path: String, using fileSystem: StemQueueFileSystem) async -> StemIdentityRead {
+        await timedReadIdentity(atPath: path, using: fileSystem).read
+    }
+
+    /// `readIdentity`, and how long the volume took over it.
+    ///
+    /// Timed on the reading thread, around the call alone. Timed by the
+    /// caller, it would include the wait for a GCD thread and the way back to
+    /// the caller's actor, which on a busy Mac say nothing about the volume.
+    static func timedReadIdentity(atPath path: String, using fileSystem: StemQueueFileSystem)
+        async -> (read: StemIdentityRead, took: TimeInterval) {
         await withCheckedContinuation { continuation in
             let answered = OSAllocatedUnfairLock(initialState: false)
-            let answer: @Sendable (StemIdentityRead) -> Void = { read in
+            let answer: @Sendable (StemIdentityRead, TimeInterval) -> Void = { read, took in
                 let isFirst = answered.withLock { done -> Bool in
                     defer { done = true }
                     return !done
                 }
-                if isFirst { continuation.resume(returning: read) }
+                if isFirst { continuation.resume(returning: (read, took)) }
             }
             DispatchQueue.global(qos: .utility).async {
-                answer(fileSystem.identity(path).map(StemIdentityRead.found) ?? .missing)
+                let started = fileSystem.uptime()
+                let read = fileSystem.identity(path).map(StemIdentityRead.found) ?? .missing
+                answer(read, fileSystem.uptime() - started)
             }
             DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + fileSystem.identityTimeout) {
-                answer(.timedOut)
+                answer(.timedOut, fileSystem.identityTimeout)
             }
         }
     }
