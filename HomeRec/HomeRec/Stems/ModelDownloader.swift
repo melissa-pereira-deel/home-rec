@@ -324,8 +324,10 @@ nonisolated final class ModelDownloader: ModelDownloading {
         let id = UUID()
         // On a queue of its own: a disk that stops answering blocks the write,
         // which must not take one of the concurrency pool's few threads.
-        let queue = DispatchSerialQueue(label: Self.executorLabel, qos: .utility, autoreleaseFrequency: .workItem)
-        let work = Task.detached(executorPreference: queue, priority: .utility) { await transfer.run() }
+        let executor = TransferExecutor()
+        // This call outlives the task, and keeps its executor alive until then.
+        defer { withExtendedLifetime(executor) {} }
+        let work = Task.detached(executorPreference: executor, priority: .utility) { await transfer.run() }
         inFlight.withLock { $0[id] = work }
         defer { _ = inFlight.withLock { $0.removeValue(forKey: id) } }
         let result = await withTaskCancellationHandler {
@@ -339,6 +341,18 @@ nonisolated final class ModelDownloader: ModelDownloading {
     func cancel() {
         let tasks = inFlight.withLock { Array($0.values) }
         for task in tasks { task.cancel() }
+    }
+}
+
+/// Runs one transfer's task on a serial queue. `DispatchQueue` is a
+/// `TaskExecutor` itself only from macOS 15.4.
+private nonisolated final class TransferExecutor: TaskExecutor {
+    private let queue = DispatchQueue(label: ModelDownloader.executorLabel, qos: .utility,
+                                      autoreleaseFrequency: .workItem)
+
+    func enqueue(_ job: consuming ExecutorJob) {
+        let job = UnownedJob(job)
+        queue.async { job.runSynchronously(on: self.asUnownedTaskExecutor()) }
     }
 }
 
