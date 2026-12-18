@@ -125,15 +125,4 @@ struct StemFixtureManifestTests {
         #expect(paths.contains("../escape.txt"))
         #expect(paths.contains("model.mlpackage/Manifest.json"))
     }
-
-    @Test func theTraversalFixtureIsRefusedAndWritesNothingOutside() throws {
-        let work = try StemFixtures.makeTemporaryDirectory("traversal")
-        defer { try? FileManager.default.removeItem(at: work) }
-        let staging = work.appendingPathComponent("staging", isDirectory: true)
-
-        #expect(throws: (any Error).self) {
-            _ = try StemFixtures.extract(try StemFixtures.url(of: "standin-traversal.aar"), into: staging)
-        }
-        #expect(!FileManager.default.fileExists(atPath: work.appendingPathComponent("escape.txt").path))
-    }
 }

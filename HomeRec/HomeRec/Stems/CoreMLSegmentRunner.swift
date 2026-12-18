@@ -107,31 +107,34 @@ nonisolated final class CoreMLSegmentRunner {
     /// backings, so it had to be copied. Expected to stay 0.
     private(set) var outputCopyCount = 0
 
+    /// The call that runs one prediction. Production calls Core ML; tests
+    /// substitute one they can hold open, to reach the states that only
+    /// exist while a prediction is in flight.
+    typealias PredictionCall = (_ input: any MLFeatureProvider, _ options: MLPredictionOptions)
+        async throws -> any MLFeatureProvider
+
     private let model: MLModel
-    // Internal (not private) so tests can check the arrays are the same
-    // objects from one segment to the next.
-    let mixArray: MLMultiArray
-    let specArray: MLMultiArray
-    let specOutArray: MLMultiArray
-    let waveOutArray: MLMultiArray
+    private let predictionCall: PredictionCall?
+    private let mixArray: MLMultiArray
+    private let specArray: MLMultiArray
+    private let specOutArray: MLMultiArray
+    private let waveOutArray: MLMultiArray
     private let inputs: MLDictionaryFeatureProvider
     private let options: MLPredictionOptions
 
     // MARK: Loading
 
-    /// Loads a compiled model, checks it against the contract and allocates
+    /// Takes a loaded model, checks it against the contract and allocates
     /// every buffer a segment needs.
     ///
-    /// - Throws: `SeparationError.modelUnavailable` if the model can't be
-    ///   loaded, `.modelContractMismatch` if it doesn't meet the contract.
+    /// Production passes the model the installer loaded (with its
+    /// recompile-once policy and the production configuration); `sending`
+    /// because the runner keeps it for its own actor from then on.
+    ///
+    /// - Throws: `SeparationError.modelContractMismatch` if the model doesn't
+    ///   meet the contract (sizes included: see `StemModelContract.Limits`).
     ///   Nothing is predicted.
-    init(compiledModelAt url: URL, computeUnits: StemComputeUnits) async throws {
-        let model: MLModel
-        do {
-            model = try await MLModel.load(contentsOf: url, configuration: Self.configuration(computeUnits))
-        } catch {
-            throw SeparationError.modelUnavailable
-        }
+    init(model: sending MLModel, predictionCall: PredictionCall? = nil) throws {
         let contract: StemModelContract
         do {
             contract = try StemModelContract(validating: model.modelDescription)
@@ -140,6 +143,7 @@ nonisolated final class CoreMLSegmentRunner {
         }
         self.model = model
         self.contract = contract
+        self.predictionCall = predictionCall
 
         let inputShapes = contract.inputShapes
         let outputShapes = contract.outputShapes
@@ -158,16 +162,36 @@ nonisolated final class CoreMLSegmentRunner {
         ]
     }
 
-    /// A zeroed, contiguous Float32 array over memory it frees itself.
+    /// Loads a compiled model itself, for tests and tools. Production loads
+    /// through the installer and uses `init(model:)`.
+    ///
+    /// - Throws: `SeparationError.modelUnavailable` if the model can't be
+    ///   loaded; otherwise as `init(model:)`.
+    convenience init(compiledModelAt url: URL, computeUnits: StemComputeUnits,
+                     predictionCall: PredictionCall? = nil) async throws {
+        let model: MLModel
+        do {
+            model = try await MLModel.load(contentsOf: url, configuration: Self.configuration(computeUnits))
+        } catch {
+            throw SeparationError.modelUnavailable
+        }
+        try self.init(model: model, predictionCall: predictionCall)
+    }
+
+    /// A zeroed, contiguous Float32 array over memory it frees itself. Every
+    /// size is computed with overflow checks, although the contract has
+    /// already capped them.
     private static func makeArray(_ shape: [Int]?) throws -> MLMultiArray {
-        guard let shape else { throw SeparationError.modelContractMismatch }
-        let count = shape.reduce(1, *)
-        let memory = UnsafeMutableRawPointer.allocate(byteCount: count * MemoryLayout<Float>.stride,
-                                                      alignment: 64)
+        guard let shape, let count = StemModelContract.elementCount(shape) else {
+            throw SeparationError.modelContractMismatch
+        }
+        let (byteCount, overflow) = count.multipliedReportingOverflow(by: MemoryLayout<Float>.stride)
+        guard !overflow else { throw SeparationError.modelContractMismatch }
+        let memory = UnsafeMutableRawPointer.allocate(byteCount: byteCount, alignment: 64)
         memory.initializeMemory(as: Float.self, repeating: 0, count: count)
         var strides = [Int](repeating: 1, count: shape.count)
         for axis in shape.indices.dropLast().reversed() {
-            strides[axis] = strides[axis + 1] * shape[axis + 1]
+            strides[axis] = strides[axis + 1] * shape[axis + 1]   // ≤ count: cannot overflow
         }
         do {
             return try MLMultiArray(dataPointer: memory,
@@ -190,10 +214,14 @@ nonisolated final class CoreMLSegmentRunner {
     /// CaC planes L.re, L.im, R.re, R.im. The memory is reused by every
     /// segment, so whatever the previous segment left there is overwritten
     /// only where `body` writes.
+    ///
+    /// - Throws: `SeparationError.busy` while a prediction is in flight (the
+    ///   owner re-entered during `predict`): Core ML is reading these buffers
+    ///   then. Otherwise whatever `body` throws.
     func withInputs<R>(
         _ body: (_ mix: UnsafeMutableBufferPointer<Float>, _ spec: UnsafeMutableBufferPointer<Float>) throws -> R
-    ) rethrows -> R {
-        assert(!isPredicting, "inputs written during a prediction")
+    ) throws -> R {
+        guard !isPredicting else { throw SeparationError.busy }
         return try mixArray.withUnsafeMutableBufferPointer(ofType: Float.self) { mix, _ in
             try specArray.withUnsafeMutableBufferPointer(ofType: Float.self) { spec, _ in
                 try body(mix, spec)
@@ -206,10 +234,13 @@ nonisolated final class CoreMLSegmentRunner {
     /// Contiguous Float32 in C order: `specOut` is `[source][cac][bin][frame]`
     /// and `waveOut` is `[source][channel][sample]`, with `source` indexing
     /// `contract.sources`. Valid until the next `predict`.
+    ///
+    /// - Throws: `SeparationError.busy` while a prediction is in flight (Core
+    ///   ML is writing these buffers then). Otherwise whatever `body` throws.
     func withOutputs<R>(
         _ body: (_ specOut: UnsafeBufferPointer<Float>, _ waveOut: UnsafeBufferPointer<Float>) throws -> R
-    ) rethrows -> R {
-        assert(!isPredicting, "outputs read during a prediction")
+    ) throws -> R {
+        guard !isPredicting else { throw SeparationError.busy }
         return try specOutArray.withUnsafeBufferPointer(ofType: Float.self) { specOut in
             try waveOutArray.withUnsafeBufferPointer(ofType: Float.self) { waveOut in
                 try body(specOut, waveOut)
@@ -229,9 +260,12 @@ nonisolated final class CoreMLSegmentRunner {
     ///   an error.
     /// - Throws: `CancellationError` if the task is cancelled before a
     ///   prediction starts (none is then started) or while one runs (its
-    ///   result is discarded); `SeparationError.inferenceFailed(segment:)` if
-    ///   Core ML fails; `.nonFiniteOutput(segment:)` if both attempts return a
-    ///   non-finite value.
+    ///   result is discarded, and it is not retried);
+    ///   `SeparationError.inferenceFailed(segment:)` if Core ML fails;
+    ///   `.modelContractMismatch` if a result lacks an output or has another
+    ///   shape or type than the contract (the model lied about itself, so a
+    ///   retry can't help); `.nonFiniteOutput(segment:)` if both attempts
+    ///   return a non-finite value;
     ///   `SeparationError.busy` if called while another prediction of this
     ///   runner is in flight (actor reentrancy), which is an owner bug.
     func predict(segment: Int) async throws {
@@ -251,17 +285,21 @@ nonisolated final class CoreMLSegmentRunner {
             nonisolated(unsafe) let model = model
             nonisolated(unsafe) let inputs: any MLFeatureProvider = inputs
             nonisolated(unsafe) let options = options
-            let result: MLFeatureProvider
+            let result: any MLFeatureProvider
             do {
-                result = try await model.prediction(from: inputs, options: options)
+                if let predictionCall {
+                    result = try await predictionCall(inputs, options)
+                } else {
+                    result = try await model.prediction(from: inputs, options: options)
+                }
             } catch {
                 // Core ML may surface a cancelled task as its own error.
                 try Task.checkCancellation()
                 throw SeparationError.inferenceFailed(segment: segment)
             }
             try Task.checkCancellation()
-            try adoptOutput(StemModelContract.Tensor.specOut, into: specOutArray, from: result, segment: segment)
-            try adoptOutput(StemModelContract.Tensor.waveOut, into: waveOutArray, from: result, segment: segment)
+            try adoptOutput(StemModelContract.Tensor.specOut, into: specOutArray, from: result)
+            try adoptOutput(StemModelContract.Tensor.waveOut, into: waveOutArray, from: result)
             if Self.isFinite(specOutArray) && Self.isFinite(waveOutArray) { return }
         }
         throw SeparationError.nonFiniteOutput(segment: segment)
@@ -271,14 +309,25 @@ nonisolated final class CoreMLSegmentRunner {
     /// it was given; if it ever returns a different array instead, its values
     /// are copied in, honouring that array's strides.
     private func adoptOutput(_ name: String, into backing: MLMultiArray,
-                             from result: MLFeatureProvider, segment: Int) throws {
+                             from result: any MLFeatureProvider) throws {
         guard let produced = result.featureValue(for: name)?.multiArrayValue,
               produced.shape == backing.shape, produced.dataType == .float32
-        else { throw SeparationError.inferenceFailed(segment: segment) }
+        else { throw SeparationError.modelContractMismatch }
         guard produced !== backing else { return }
-        outputCopyCount += 1
         let shape = produced.shape.map(\.intValue)
         let strides = produced.strides.map(\.intValue)
+        // The furthest element the strides reach must lie inside the array.
+        var reach = 0
+        for (extent, stride) in zip(shape, strides) {
+            let (step, overflow) = (extent - 1).multipliedReportingOverflow(by: stride)
+            let (sum, overflowed) = reach.addingReportingOverflow(step)
+            guard stride >= 0, !overflow, !overflowed else { throw SeparationError.modelContractMismatch }
+            reach = sum
+        }
+        guard produced.withUnsafeBufferPointer(ofType: Float.self, { reach < $0.count }) else {
+            throw SeparationError.modelContractMismatch
+        }
+        outputCopyCount += 1
         produced.withUnsafeBufferPointer(ofType: Float.self) { source in
             backing.withUnsafeMutableBufferPointer(ofType: Float.self) { destination, _ in
                 var index = [Int](repeating: 0, count: shape.count)

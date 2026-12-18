@@ -115,6 +115,46 @@ struct StemModelContractTests {
         #expect(contract.outputShapes["wave_out"] == [1, 2, 2, 343_980])
     }
 
+    // MARK: Caps
+
+    @Test(arguments: [
+        (StemModelContract.MetadataKey.sampleRate, "192001"),
+        // 600 s at 44.1 kHz is 26 460 000 frames.
+        (.segmentFrames, "26460001"), (.segmentFrames, "9223372036854775807"),
+        (.nfft, "131072"), (.hop, "65537"), (.hop, "9223372036854775807"),
+    ])
+    func valuesJustOverTheirCapAreRefused(key: StemModelContract.MetadataKey, value: String) {
+        #expect(throws: StemModelContract.Violation.exceedsLimit(key)) {
+            try StemModelContract(metadata: metadata(key, value))
+        }
+    }
+
+    @Test func moreThanEightSourcesAreRefused() throws {
+        let eight = (1...8).map { "s\($0)" }
+        #expect(try StemModelContract(metadata: metadata(.sources, eight.joined(separator: ","))).sources.count == 8)
+        #expect(throws: StemModelContract.Violation.exceedsLimit(.sources)) {
+            try StemModelContract(metadata: metadata(.sources, (eight + ["s9"]).joined(separator: ",")))
+        }
+    }
+
+    @Test func valuesAtTheirCapAreAccepted() throws {
+        var m = metadata(.sampleRate, "192000")
+        m["homerec.nfft"] = "65536"
+        m["homerec.hop"] = "16384"
+        let contract = try StemModelContract(metadata: m)
+        #expect(contract.geometry.frequencyBins == 32_768)
+    }
+
+    @Test func buffersOverHalfAGigabyteAreRefused() throws {
+        // Within the 10-minute cap (453 s), but 4 stereo sources of it are
+        // 640 MB of `wave_out` alone.
+        #expect(throws: StemModelContract.Violation.buffersTooLarge) {
+            try StemModelContract(metadata: metadata(.segmentFrames, "20000000"))
+        }
+        // The real model needs about 60 MB.
+        #expect(throws: Never.self) { try StemModelContract(metadata: Self.realMetadata) }
+    }
+
     // MARK: Tensors
 
     private var realTensors: (inputs: [String: StemModelContract.TensorDescription],

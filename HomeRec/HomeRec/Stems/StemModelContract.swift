@@ -125,6 +125,25 @@ nonisolated struct StemModelContract: Equatable, Sendable {
         /// A flexible (enumerated or ranged) shape; the contract is fixed-shape.
         case flexibleShape(String)
         case wrongShape(String, expected: [Int], actual: [Int])
+        /// Above the sanity cap for this value (see `Limits`).
+        case exceedsLimit(MetadataKey)
+        /// The four segment buffers together would need more than
+        /// `Limits.maxBufferBytes`, or their size doesn't fit in an `Int`.
+        case buffersTooLarge
+    }
+
+    /// Sanity caps, far above any real separation model, so a malformed or
+    /// hostile model is refused instead of making the engine overflow an
+    /// index or try to allocate gigabytes. HTDemucs needs about 60 MB of
+    /// segment buffers.
+    enum Limits {
+        static let maxSampleRate = 192_000.0
+        /// One segment may be at most this long at the model's own rate.
+        static let maxSegmentSeconds = 600.0
+        static let maxFFTSize = 65_536
+        static let maxSources = 8
+        static let maxAudioChannels = 8
+        static let maxBufferBytes = 512 << 20
     }
 
     /// The contract id (`homerec.io`).
@@ -152,9 +171,15 @@ nonisolated struct StemModelContract: Equatable, Sendable {
         guard let sampleRate = Double(try value(.sampleRate)), sampleRate.isFinite, sampleRate > 0 else {
             throw Violation.malformedMetadata(.sampleRate)
         }
+        guard sampleRate <= Limits.maxSampleRate else { throw Violation.exceedsLimit(.sampleRate) }
         let segmentFrames = try positiveInt(.segmentFrames)
+        guard Double(segmentFrames) <= sampleRate * Limits.maxSegmentSeconds else {
+            throw Violation.exceedsLimit(.segmentFrames)
+        }
         let nfft = try positiveInt(.nfft)
+        guard nfft <= Limits.maxFFTSize else { throw Violation.exceedsLimit(.nfft) }
         let hop = try positiveInt(.hop)
+        guard hop <= Limits.maxFFTSize else { throw Violation.exceedsLimit(.hop) }
         guard let overlap = Double(try value(.overlap)), overlap.isFinite else {
             throw Violation.malformedMetadata(.overlap)
         }
@@ -172,6 +197,7 @@ nonisolated struct StemModelContract: Equatable, Sendable {
             }
             sources.append(stem)
         }
+        guard sources.count <= Limits.maxSources else { throw Violation.exceedsLimit(.sources) }
 
         switch framing {
         case .htdemucs:
@@ -197,6 +223,36 @@ nonisolated struct StemModelContract: Equatable, Sendable {
             sourceCount: sources.count,
             audioChannels: 2
         )
+        guard geometry.audioChannels <= Limits.maxAudioChannels,
+              let bytes = Self.bufferBytes(inputShapes.values, outputShapes.values),
+              bytes <= Limits.maxBufferBytes
+        else { throw Violation.buffersTooLarge }
+    }
+
+    /// Elements in a tensor of `shape`, or nil if the count overflows `Int`.
+    static func elementCount(_ shape: [Int]) -> Int? {
+        var count = 1
+        for dimension in shape {
+            guard dimension >= 0 else { return nil }
+            let (product, overflow) = count.multipliedReportingOverflow(by: dimension)
+            guard !overflow else { return nil }
+            count = product
+        }
+        return count
+    }
+
+    /// Float32 bytes of every tensor in `shapes`, or nil on overflow.
+    private static func bufferBytes(_ shapes: Dictionary<String, [Int]>.Values...) -> Int? {
+        var total = 0
+        for shape in shapes.joined() {
+            guard let count = elementCount(shape) else { return nil }
+            let (bytes, overflow) = count.multipliedReportingOverflow(by: MemoryLayout<Float>.stride)
+            guard !overflow else { return nil }
+            let (sum, overflowed) = total.addingReportingOverflow(bytes)
+            guard !overflowed else { return nil }
+            total = sum
+        }
+        return total
     }
 
     /// Parses the metadata of `description` and checks its tensors against it.
