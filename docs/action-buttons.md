@@ -76,18 +76,16 @@ between control frames, independent of the visible height of the text.
 | Gap from destination to filename group | 48 | 24 |
 | Filename capsule height / horizontal inset per side | 26 / 12 | 24 / 6 |
 | Filename Archivo size / maximum text width | 13 / 260 | 12 / 236 |
-| Gap below capsule / system hint size | 4 / 11 | 4 / 10.5 |
-| Filename group height including hint space | 44 | 42 |
+| Filename hit height | 28 | 28 |
 | Gap from filename group to Finder target | 6 | 4 |
 | Finder label, Archivo medium | 12 | 11 |
 | Finder hit height / horizontal inset per side | 28 / 8 | 28 / 8 |
-| Minimum controls stack height | 154, top aligned | Content height |
+| Minimum controls stack height | 138, top aligned | Content height |
 
-Center the filename, “Drag to copy” hint and Show in Finder vertically in that
-order on one axis. Give the folder name medium weight. Use secondary ink for
-“Save to” and its chevron. Reserve the main-window space before a file exists
-so Record stays still. Keep the filename group height when the hint retires
-so the Finder target stays still. Its hit area remains larger than its text.
+Center the filename directly above Show in Finder. Keep the space between
+them clear of captions and icons. Use medium weight for the folder name
+and secondary ink for “Save to” and its chevron. Reserve the main-window
+space before a file exists so Record stays still.
 
 ### Filename length
 
@@ -107,20 +105,21 @@ an install block. In idle or settled error, show the destination if `canRecord`
 and the file action if a last URL exists. Either can appear alone. Hide absent
 actions instead of leaving disabled placeholders. Neither has a loading variant.
 
-| State | Save to | Filename and hint | Show in Finder |
+| State | Save to | Filename | Show in Finder |
 |---|---|---|---|
-| Rest | Plain native menu, one target. | White text at 88%, fill at 8%, 0.75 pt white edge at 7.5%. Hint at 70%. | White text at 72%. Keep the surface clear. |
-| Hover | Native menu feedback. | Eligible file gets an open hand, white text and 16% fill. Request details even for a restored file. | Pointing hand and white text. No plate or outline. |
+| Rest | Plain native menu, one target. | White text at 88%, fill at 8%, 0.75 pt white edge at 7.5%. | White text at 72%. Keep the surface clear. |
+| Hover | Native menu feedback. | An eligible file lifts 1 pt with a soft shadow, open hand, white text and 16% fill. Request details even for a restored file. | Pointing hand and white text. No plate or outline. |
 | Keyboard focus | Native menu navigation and dismissal. | Request the same details as hover. | Native keyboard activation and ⌘O. Preserve keyboard focus indication. |
-| Press and click | Choose Folder…, Open Folder, or Reset to Desktop for a custom location. Cancel preserves the choice. | Dismiss details on mouse down. Clicking the file alone does nothing. | Native press and release select the last file in Finder. |
+| Press and click | Choose Folder…, Open Folder, or Reset to Desktop for a custom location. Cancel preserves the choice. | Dismiss details on mouse down. Close the hand while pressing a draggable file. Clicking the file alone does nothing. | Native press and release select the last file in Finder. |
 | Drag | None. | At 3 pt movement, revalidate the file once. Offer the native file URL, copy only, with a 32 pt moving file preview. | Never export a file from this button. |
-| Relaunch | Retain the selected folder. | A remembered path has no drag identity, open hand or hint. | Reveal the remembered file. A missing file clears the filename and Finder action on click. |
+| Relaunch | Retain the selected folder. | A remembered path has no drag identity, lift or hand cursor. | Reveal the remembered file. A missing file clears the filename and Finder action on click. |
 
-Show **Drag to copy** only for an eligible file until the first successful
-copy. Persist `hasCopiedRecordingByDragging` across launches and both surfaces.
-A click, canceled gesture, rejected drop or failed identity check must leave
-the preference unchanged. Hiding the hint leaves drag enabled for eligible
-takes. Never export a replacement at the same path.
+Keep the filename target and tooltip anchor fixed. Animate only the capsule
+using the Glass hover token (120 ms). With Reduce Motion enabled, skip the
+lift and apply the contrast and shadow changes immediately. Return control
+of the cursor to AppKit when the drag begins. A canceled or rejected drop
+must leave the file available for another drag. Never export a replacement
+at the same path.
 
 Expose the full filename and its drag hint when eligible as one accessible
 element. Keep the [AppKit overlay](../HomeRec/HomeRec/RecordedFileView.swift)

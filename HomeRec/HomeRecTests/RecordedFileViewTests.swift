@@ -106,11 +106,11 @@ struct RecordedFileViewTests {
         }
     }
 
-    @Test("A click or a short mouse movement on the filename never completes a copy")
+    @Test("Only draggable filenames show a hand, closing on press and reopening on release")
     func filenameClick() throws {
-        let view = RecordedFileDragView(frame: NSRect(x: 0, y: 0, width: 120, height: 44))
-        var outcomes: [Bool] = []
-        view.didEndDrag = { outcomes.append($0) }
+        let view = RecordedFileDragView(frame: NSRect(x: 0, y: 0, width: 120, height: 28))
+        var ended = false
+        view.didEndDrag = { ended = true }
         func mouse(_ type: NSEvent.EventType, _ x: CGFloat) throws -> NSEvent {
             try #require(NSEvent.mouseEvent(
                 with: type, location: NSPoint(x: x, y: 16), modifierFlags: [],
@@ -118,14 +118,25 @@ struct RecordedFileViewTests {
                 clickCount: 1, pressure: 1
             ))
         }
+        #expect(view.dragCursor == nil)
+        view.mouseDown(with: try mouse(.leftMouseDown, 10))
+        #expect(view.dragCursor == nil)
+        view.mouseUp(with: try mouse(.leftMouseUp, 10))
+
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+        try Data("take".utf8).write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        view.drag = RecordingDrag(url: url)
+        #expect(view.dragCursor == NSCursor.openHand)
         view.mouseDown(with: try mouse(.leftMouseDown, 10))
         view.mouseDragged(with: try mouse(.leftMouseDragged, 12))
+        #expect(view.dragCursor == NSCursor.closedHand)
         view.mouseUp(with: try mouse(.leftMouseUp, 12))
-        // A restored file has no drag identity, even beyond the gesture threshold.
+        #expect(view.dragCursor == NSCursor.openHand)
         view.mouseDown(with: try mouse(.leftMouseDown, 10))
-        view.mouseDragged(with: try mouse(.leftMouseDragged, 40))
-        view.mouseUp(with: try mouse(.leftMouseUp, 40))
-        #expect(outcomes.isEmpty)
+        view.drag = nil
+        #expect(view.dragCursor == nil)
+        #expect(!ended)
     }
 
     @Test("Tooltip duration handles long recordings and unavailable metadata")

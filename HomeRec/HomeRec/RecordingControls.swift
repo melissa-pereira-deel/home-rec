@@ -19,7 +19,7 @@ struct RecordingControls: View {
         }
         // Reserve the filename and Finder button on the fixed-size window so the record
         // button doesn't jump after saving. The popover sizes to its content.
-        .frame(maxWidth: .infinity, minHeight: compact ? nil : 154, alignment: .top)
+        .frame(maxWidth: .infinity, minHeight: compact ? nil : 138, alignment: .top)
     }
 
     private var destination: some View {

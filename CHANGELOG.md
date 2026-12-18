@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Save and share from either view** — Choose or open the save folder under **Save to**. Hover over the filename for details or drag it into Finder, a DAW or another app. The first successful copy dismisses the hint. Click **Show in Finder** below the filename to select the recording. Dragging is available for the latest take saved during this launch.
+- **Save and share from either view** — Choose or open the save folder under **Save to**. Hover over the filename for details or drag it into Finder, a DAW or another app. The filename lifts slightly and shows an open hand when you can drag it. Click **Show in Finder** below the filename to select the recording. Dragging is available for the latest take saved during this launch.
 
 ### Changed
 

@@ -219,7 +219,7 @@ below. A Debug build cannot answer it.
 - [ ] Mic unplugged while idle → menu shows "(not connected)", checked, disabled
 - [ ] **The last recording survives a relaunch (BL-143)** — record, stop, ⌘Q,
       reopen. In the window and popover, **Show in Finder** selects that
-      file. The filename has no drag hint and cannot be dragged. Move the file away and
+      file. The filename stays still on hover and cannot be dragged. Move the file away and
       click the button. It disappears and stays gone after relaunch.
 - [ ] **Recording control layout** — compare both sizes with the
       [action and icon guide](action-buttons.md). Check a long folder name,
@@ -234,16 +234,16 @@ below. A Debug build cannot answer it.
       each view. Both views and Settings reflect the choice. Show in Finder
       still selects the previous file. Record again, confirm the new folder
       holds the new take, then reset to Desktop.
-- [ ] **Drag the filename, click Show in Finder** — start with fresh preferences
-      in a test profile. Record and stop. Check both views for “Drag to copy”.
-      Cancel a filename drag. The hint should remain and Finder should stay
-      closed. Click the filename and check that Finder stays closed.
+- [ ] **Drag the filename, click Show in Finder** — record and stop. In both
+      views, check that the centered filename sits above the Finder action
+      without a caption. Hover for a slight lift and an open hand, then press
+      for a closed hand. Check that Reduce Motion suppresses the lift.
+      Cancel a drag or click the filename. Finder should stay closed.
       Check the filename, duration and size on hover, including near screen
       edges. The tooltip should close on exit, mouse down or drag. Click Show
       in Finder or use ⌘O to select the recording. Drag the filename to a
-      different Finder folder. The hint should disappear in both views and
-      stay gone after relaunch and a new recording. A second drag should
-      still work. Check that the button stays in place. Try a DAW and
+      different Finder folder. A second drag should still work. Check that
+      the button stays in place. Try a DAW and
       a chat draft. The copy should play and the original should stay in place.
       The file controls should disappear during a take. Move the completed
       file away and check a replacement at its old path cannot be dragged.

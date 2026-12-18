@@ -7,7 +7,7 @@ struct RecordedFileView: View {
     let compact: Bool
     let reveal: () -> Void
 
-    @AppStorage("hasCopiedRecordingByDragging") private var hasCopied = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hoveringFile = false
     @State private var hoveringButton = false
     @FocusState private var fileFocused: Bool
@@ -22,42 +22,35 @@ struct RecordedFileView: View {
     private var filename: some View {
         let label = RecordingFilename(compact: compact)
         let highlighted = hoveringFile && drag != nil
-        return VStack(spacing: 4) {
-            Text(verbatim: label.displayName(url.lastPathComponent))
-                .font(Font(label.font))
-                .foregroundStyle(.white.opacity(highlighted ? 1 : 0.88))
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .padding(.horizontal, compact ? 6 : 12)
-                .frame(height: compact ? 24 : 26)
-                .background(.white.opacity(highlighted ? 0.16 : 0.08), in: Capsule())
-                .overlay(Capsule().strokeBorder(.white.opacity(0.075), lineWidth: 0.75))
-            if drag != nil && !hasCopied {
-                Text("Drag to copy")
-                    .font(.system(size: compact ? 10.5 : 11))
-                    .foregroundStyle(.white.opacity(0.70))
+        return Text(verbatim: label.displayName(url.lastPathComponent))
+            .font(Font(label.font))
+            .foregroundStyle(.white.opacity(highlighted ? 1 : 0.88))
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .padding(.horizontal, compact ? 6 : 12)
+            .frame(height: compact ? 24 : 26)
+            .background(.white.opacity(highlighted ? 0.16 : 0.08), in: Capsule())
+            .overlay(Capsule().strokeBorder(.white.opacity(0.075), lineWidth: 0.75))
+            .shadow(color: .black.opacity(highlighted ? 0.20 : 0), radius: 3, y: 2)
+            // Lift the artwork only. Keep the cursor rect and tooltip anchor fixed.
+            .offset(y: highlighted && !reduceMotion ? -1 : 0)
+            .glassAnimation(.hover, value: highlighted)
+            .frame(height: 28)
+            .contentShape(Rectangle())
+            .focusable()
+            .focused($fileFocused)
+            .overlay {
+                RecordedFileDragSource(url: url, drag: drag, showDetails: hoveringFile || fileFocused) {
+                    // AppKit can finish a drag without a SwiftUI hover exit.
+                    hoveringFile = false
+                }
+                .accessibilityHidden(true)
             }
-        }
-        .multilineTextAlignment(.center)
-        // Keep the Finder target stationary when the hint retires.
-        .frame(height: compact ? 42 : 44)
-        .contentShape(Rectangle())
-        .focusable()
-        .focused($fileFocused)
-        .overlay {
-            RecordedFileDragSource(url: url, drag: drag, showDetails: hoveringFile || fileFocused) { copied in
-                // AppKit can finish a drag outside the window without a SwiftUI hover exit.
-                hoveringFile = false
-                if copied { hasCopied = true }
-            }
-            .accessibilityHidden(true)
-        }
-        .onHover { hoveringFile = $0 }
-        .onDisappear { hoveringFile = false }
-        .accessibilityElement(children: .ignore)
-        .accessibilityIdentifier("lastRecordingFilename")
-        .accessibilityLabel(Text(verbatim: url.lastPathComponent))
-        .accessibilityHint(drag == nil ? "" : "Drag to copy the last recording")
+            .onHover { hoveringFile = $0 }
+            .onDisappear { hoveringFile = false }
+            .accessibilityIdentifier("lastRecordingFilename")
+            .accessibilityLabel(Text(verbatim: url.lastPathComponent))
+            .accessibilityHint(drag == nil ? "" : "Drag to copy the last recording")
     }
 
     private var finderButton: some View {
@@ -92,7 +85,7 @@ private struct RecordedFileDragSource: NSViewRepresentable {
     let url: URL
     let drag: RecordingDrag?
     let showDetails: Bool
-    let didEndDrag: (Bool) -> Void
+    let didEndDrag: () -> Void
 
     func makeNSView(context: Context) -> RecordedFileDragView { RecordedFileDragView() }
 
@@ -108,7 +101,7 @@ private struct RecordedFileDragSource: NSViewRepresentable {
 }
 
 final class RecordedFileDragView: NSView, NSDraggingSource {
-    var didEndDrag: ((Bool) -> Void)?
+    var didEndDrag: (() -> Void)?
     private let tooltip = RecordingTooltipPresenter()
     var detailsURL: URL? {
         didSet {
@@ -129,7 +122,13 @@ final class RecordedFileDragView: NSView, NSDraggingSource {
             }
         }
     }
-    private var mouseDownPoint: NSPoint?
+    private var mouseDownPoint: NSPoint? {
+        didSet {
+            if (mouseDownPoint == nil) != (oldValue == nil) {
+                window?.invalidateCursorRects(for: self)
+            }
+        }
+    }
 
     override var mouseDownCanMoveWindow: Bool { false }
 
@@ -141,15 +140,21 @@ final class RecordedFileDragView: NSView, NSDraggingSource {
         }
     }
 
+    var dragCursor: NSCursor? {
+        guard drag != nil else { return nil }
+        return mouseDownPoint == nil ? .openHand : .closedHand
+    }
+
     override func resetCursorRects() {
         super.resetCursorRects()
-        if drag != nil { addCursorRect(bounds, cursor: .openHand) }
+        if let dragCursor { addCursorRect(bounds, cursor: dragCursor) }
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func mouseDown(with event: NSEvent) {
         tooltip.dismiss()
+        guard drag != nil else { return }
         mouseDownPoint = convert(event.locationInWindow, from: nil)
     }
 
@@ -177,7 +182,7 @@ final class RecordedFileDragView: NSView, NSDraggingSource {
     }
 
     func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
-        didEndDrag?(operation.contains(.copy))
+        didEndDrag?()
     }
 
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {

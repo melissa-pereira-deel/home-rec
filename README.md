@@ -118,7 +118,7 @@ If you want to build it yourself:
 3. **Check the destination and start recording** — In the main window or menu bar popover, use **Save to** to choose or open a folder. Home Rec remembers your selection and defaults to Desktop. Click **Start recording** to begin.
 4. **Play audio** from any app on your Mac — or talk, if you selected a microphone.
 5. **Click "Stop recording"** when done — from either the window or the menu bar.
-6. **Use your recording** — Hover over the filename for its full name, duration and size. Drag the filename to another folder or app to copy the recording. The “Drag to copy” hint disappears after your first successful drop. Click **Show in Finder** or press ⌘O to select the file. Changing **Save to** affects the next recording. After restarting Home Rec, click **Show in Finder** and drag the remembered file from there.
+6. **Use your recording** — Hover over the filename for its full name, duration and size. Drag the filename to another folder or app to copy the recording. An open hand over the filename means you can drag it. Click **Show in Finder** or press ⌘O to select the file. Changing **Save to** affects the next recording. After restarting Home Rec, click **Show in Finder** and drag the remembered file from there.
 
 > **Tip:** Close the main window and keep recording from the menu bar. The app stays alive as long as the icon is visible. Quit via the popover or ⌘Q.
 
