@@ -68,9 +68,24 @@ nonisolated struct ModelReceipt: Codable, Equatable, Sendable {
     /// a model is recompiled at most once per OS build.
     var recompiledOnOSBuild: String?
     let installedAt: Date
+    /// The model's own `homerec.*` metadata, as read when it was validated.
+    ///
+    /// Kept so the engine can be built from the installed model's contract at
+    /// launch without loading the model. Parsed with
+    /// `StemModelContract(metadata:)`; a receipt without it, or with metadata
+    /// that no longer parses, names a model this build can't run.
+    var contractMetadata: [String: String]?
+    /// The macOS build on which the installed model's warm-up was last begun.
+    ///
+    /// An OS update throws away Core ML's specialised copy of the model, so a
+    /// different build means it must be warmed again, outside any job. Written
+    /// before the warm-up rather than after, so a warm-up that takes the app
+    /// down with it is never repeated at every launch.
+    var warmedOnOSBuild: String?
 
     init(id: String, version: String, contract: String, archiveSHA256: String, source: Source,
          compiledOnOSBuild: String, recompiledOnOSBuild: String? = nil, installedAt: Date,
+         contractMetadata: [String: String]? = nil, warmedOnOSBuild: String? = nil,
          schema: Int = ModelReceipt.currentSchema) {
         self.schema = schema
         self.id = id
@@ -81,6 +96,8 @@ nonisolated struct ModelReceipt: Codable, Equatable, Sendable {
         self.compiledOnOSBuild = compiledOnOSBuild
         self.recompiledOnOSBuild = recompiledOnOSBuild
         self.installedAt = installedAt
+        self.contractMetadata = contractMetadata
+        self.warmedOnOSBuild = warmedOnOSBuild
     }
 }
 
@@ -500,6 +517,22 @@ nonisolated struct ModelStore: Sendable {
         try fileOperations.checkpoint(.committed)
         try? fileManager.removeItem(at: trash)
         return committed
+    }
+
+    /// Rewrites an installed model's receipt in place, atomically, and returns
+    /// the model as it now stands. For the two facts learned after a commit:
+    /// that a recompile, or a warm-up, was begun on this macOS build.
+    ///
+    /// Reads the receipt from disk rather than trusting `model`'s copy, which
+    /// may be older than the last change.
+    @discardableResult
+    func updateReceipt(of model: InstalledModel, _ change: (inout ModelReceipt) -> Void) throws -> InstalledModel {
+        let directory = try checkedDirectory(of: model)
+        guard var receipt = Self.readReceipt(in: directory) else { throw ModelStoreError.notInStore }
+        change(&receipt)
+        guard receipt.id == model.id, receipt.version == model.version else { throw ModelStoreError.notInStore }
+        try Self.makeEncoder().encode(receipt).write(to: directory.appending(path: Self.receiptName), options: .atomic)
+        return InstalledModel(receipt: receipt, directory: directory)
     }
 
     /// The volume does not implement the requested `renamex_np` flag.
