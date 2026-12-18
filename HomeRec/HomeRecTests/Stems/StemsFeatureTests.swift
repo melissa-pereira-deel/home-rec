@@ -12,6 +12,7 @@
 //  depends on nor pollutes the host's real defaults.
 //
 
+import CoreML
 import Testing
 import Foundation
 @testable import HomeRec
@@ -72,6 +73,23 @@ struct StemsFeatureTests {
         try FileManager.default.contentsOfDirectory(atPath: dir.path)
     }
 
+    /// The enabled path's inputs, which the disabled one must not even make:
+    /// among them are the monitor of the Mac's condition and the installer's.
+    private static func neverNeeded() -> StemsEnvironment {
+        Issue.record("the environment was made while disabled")
+        return StemsEnvironment()
+    }
+
+    /// The app's own environment, except that the support report's provider,
+    /// which is one for the whole process, is kept instead of registered, and
+    /// defaults are not the host's.
+    private func liveEnvironment(registering register: @escaping @MainActor () -> Void = {}) -> StemsEnvironment {
+        var environment = StemsEnvironment()
+        environment.registerDiagnostics = { _ in register() }
+        environment.defaults = UserDefaults(suiteName: "stems-feature-\(UUID().uuidString)") ?? .standard
+        return environment
+    }
+
     /// Proves "off means inert" twice over: nothing appears on disk, and the
     /// file manager is never called, so reads and existence checks that
     /// leave no trace on disk are caught too.
@@ -84,7 +102,8 @@ struct StemsFeatureTests {
         let components = StemsComposition.make(
             isEnabled: false,
             applicationSupportDirectory: appSupport,
-            fileManager: spy
+            fileManager: spy,
+            environment: Self.neverNeeded()
         )
 
         #expect(components == nil)
@@ -94,19 +113,38 @@ struct StemsFeatureTests {
         #expect(!FileManager.default.fileExists(atPath: appSupport.appendingPathComponent("Home Rec/Stems").path))
     }
 
-    @Test("Enabled composition returns components and, for now, creates nothing on disk")
-    func enabledCompositionReturnsComponents() throws {
+    /// The launch's main thread pays for construction alone: with the app's
+    /// real parts, nothing is read, created or started until a recorder is
+    /// connected.
+    @Test("Enabled composition builds everything idle, and creates nothing on disk")
+    func enabledCompositionBuildsIdleComponents() throws {
         let appSupport = try makeTempApplicationSupport()
         defer { try? FileManager.default.removeItem(at: appSupport) }
+        let spy = SpyFileManager()
+        var registrations = 0
 
-        let components = StemsComposition.make(
+        let components = try #require(StemsComposition.make(
             isEnabled: true,
             applicationSupportDirectory: appSupport,
-            fileManager: .default
-        )
+            fileManager: spy,
+            environment: liveEnvironment(registering: { registrations += 1 })
+        ))
 
-        #expect(components != nil)
+        #expect(registrations == 1)
+        #expect(components.capability == nil)
+        #expect(components.machinePolicy == nil)
+        #expect(!components.models.isStateKnown)
+        #expect(!components.queue.isLoaded)
+        #expect(!components.queue.isEnabled)
+        #expect(components.runner.attemptsStarted == 0)
+        #expect(spy.calls.isEmpty)
         #expect(try contents(of: appSupport).isEmpty)
+    }
+
+    @Test("Models load on the GPU and CPU, never the Neural Engine")
+    func theAppsComputeUnits() {
+        #expect(StemsEnvironment().install.computeUnits == .cpuAndGPU)
+        #expect(StemsEnvironment().install.computeUnits.coreML == .cpuAndGPU)
     }
 
     // MARK: - Launch call site
@@ -121,9 +159,18 @@ struct StemsFeatureTests {
         let spy = SpyFileManager()
         let delegate = AppDelegate()
 
-        delegate.composeStems(isEnabled: false, applicationSupportDirectory: appSupport, fileManager: spy)
+        let recorder = RecorderViewModel(
+            controller: MockRecordingControlling(), permissions: MockPermissionProviding(.granted),
+            audioSource: MockAudioSourceProviding()
+        )
+
+        delegate.composeStems(isEnabled: false, applicationSupportDirectory: appSupport, fileManager: spy,
+                              environment: Self.neverNeeded())
+        delegate.connectStems(to: recorder)
 
         #expect(delegate.stemsComponents == nil)
+        #expect(recorder.onTakeFinalized == nil)
+        #expect(StemsDiagnostics.snapshotProvider == nil)
         #expect(spy.calls.isEmpty, "file manager was used while disabled: \(spy.calls)")
         #expect(try contents(of: appSupport).isEmpty)
     }
@@ -134,9 +181,39 @@ struct StemsFeatureTests {
         defer { try? FileManager.default.removeItem(at: appSupport) }
         let delegate = AppDelegate()
 
-        delegate.composeStems(isEnabled: true, applicationSupportDirectory: appSupport, fileManager: .default)
+        delegate.composeStems(isEnabled: true, applicationSupportDirectory: appSupport, fileManager: .default,
+                              environment: liveEnvironment())
 
         #expect(delegate.stemsComponents != nil)
+    }
+
+    /// This process did launch, with the feature dark.
+    @Test("This very launch hooked nothing and registered nothing")
+    func thisLaunchIsDark() async throws {
+        await settle()
+        let recorder = try #require(HomeRecApp.launchedViewModel, "the app's scene was never built")
+        #expect(recorder.onTakeFinalized == nil)
+        #expect(StemsDiagnostics.snapshotProvider == nil)
+    }
+
+    /// What a support report reads, and that it keeps nothing alive.
+    @Test("The support report's provider is registered by the composition")
+    func diagnosticsAreRegistered() throws {
+        let appSupport = try makeTempApplicationSupport()
+        defer {
+            StemsDiagnostics.snapshotProvider = nil
+            try? FileManager.default.removeItem(at: appSupport)
+        }
+        var environment = liveEnvironment()
+        environment.registerDiagnostics = StemsEnvironment().registerDiagnostics
+
+        var components = StemsComposition.make(isEnabled: true, applicationSupportDirectory: appSupport,
+                                               fileManager: .default, environment: environment)
+        let provider = try #require(StemsDiagnostics.snapshotProvider)
+        #expect(provider().queue != nil)
+        #expect(components != nil)
+        components = nil
+        #expect(provider().queue == nil)
     }
 }
 

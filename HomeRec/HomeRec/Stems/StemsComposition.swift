@@ -13,19 +13,325 @@
 //  else would escape that proof, so later work adds its objects here rather
 //  than in `AppDelegate` or `HomeRecApp`.
 //
-//  The file system is injected (base directory and `FileManager`) so the test
-//  can point at an empty temporary directory and assert it stays empty.
+//  What runs when. None of it waits for a file, a volume or Core ML on the
+//  main thread:
+//
+//      make      at launch, on the main thread. Constructs objects, and reads
+//                the Stems preference from defaults. No file, no request, and
+//                no observer but two for the app's termination.
+//      connect   once the recorder exists. Subscribes the runner and the
+//                installer to the recorder's gate, in that turn, then asks
+//                what this Mac is on a utility thread.
+//      start     when that has answered, and only on a Mac that can split
+//                stems. Hooks the recorder, then starts the machine-state
+//                policy, the model manager, the runner and the queue's load;
+//                each does its reading on threads of its own.
+//
+//  The order inside `connect` and `start` is the safety argument. The gates
+//  come first, so nothing that could load a model ever runs without knowing
+//  whether a take is open. The machine's state comes before the two it holds
+//  back. The manager's state is followed before the manager starts, so its
+//  first answer is not missed.
+//
+//  Off is absolute: `make` returns before it evaluates even the environment.
 //
 
+import AppKit
+import Combine
 import Foundation
+import os
 
-/// The stems feature's long-lived objects, owned by whoever called
-/// `StemsComposition.make`.
+// MARK: - The outside world
+
+/// Everything the stems objects take from outside the feature, so a test can
+/// run the app's own wiring over temporary folders, the CPU and a clock that
+/// only moves when told to.
+@MainActor
+struct StemsEnvironment {
+    /// Every delay. One value, because the runner, the model manager and the
+    /// machine-state policy each serve a part of it.
+    var runPolicy = StemsRunPolicy()
+    /// Waits out those delays. One clock and one `uptime` for all three: their
+    /// delays are deadlines on one scale, so they overlap and never add up.
+    var clock: any PollClock = SystemPollClock()
+    var uptime: @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    /// Where the app's activation and termination are posted.
+    var notificationCenter: NotificationCenter = .default
+    /// Where the Mac's sleep and wake are posted.
+    var workspaceCenter: NotificationCenter = NSWorkspace.shared.notificationCenter
+    var defaults: UserDefaults = .standard
+    /// Called once, on a utility thread.
+    var readHardware: @Sendable () -> HardwareFacts = { LiveHardwareFacts.read() }
+    var conditions: any RuntimeConditionsMonitoring = RuntimeConditionsMonitor.live()
+    var catalog: ModelCatalog = .shipped
+    var download: ModelDownloadEnvironment = .live
+    /// Also how models are loaded for separation: GPU and CPU in the app,
+    /// never the Neural Engine.
+    var install: ModelInstallEnvironment = .live
+    var performer: any StemAttemptPerforming = StemRenderPerformer()
+    /// Free space, for the check before each attempt.
+    var availableBytes: @Sendable (URL) -> Int64? = { DiskSpace.availableBytes(at: $0) }
+    var fileSystem: StemQueueFileSystem = .live
+    /// The engine's prediction. Nil calls Core ML directly, as the app does.
+    var predictionCall: CoreMLSeparationEngine.PredictionCall?
+    var registerDiagnostics: @MainActor (@escaping @MainActor () -> StemsDiagnosticsSnapshot) -> Void = {
+        StemsDiagnostics.snapshotProvider = $0
+    }
+    #if DEBUG
+    /// Where the developer session writes its progress.
+    var devLog: @MainActor (String) -> Void = StemsDevSession.writeToLog
+    #endif
+}
+
+// MARK: - The objects
+
+/// The stems feature's long-lived objects and the connections between them,
+/// owned by whoever called `StemsComposition.make`.
 ///
-/// Empty for now. Each later piece of the feature (model manager, job queue,
-/// the take-finalized hook, the Settings model) adds a stored property here
-/// and constructs it in `StemsComposition.make`, never elsewhere.
-struct StemsComponents {}
+/// Built idle. They do nothing until `connect(to:)`.
+@MainActor
+final class StemsComponents {
+    let models: ModelManager
+    let queue: StemJobQueue
+    let runner: StemJobRunner
+
+    /// What this Mac can do. Nil until it has been asked, after `connect`.
+    private(set) var capability: StemsCapability?
+    /// Nil until then, and for good on a Mac that can't split stems.
+    private(set) var machinePolicy: StemsMachineStatePolicy?
+
+    private let environment: StemsEnvironment
+    private let links: Links
+    private var isConnected = false
+    private var modelStates: AnyCancellable?
+    private var activationObserver: (any NSObjectProtocol)?
+    #if DEBUG
+    private let devSession: StemsDevSession?
+    #endif
+
+    /// What the objects ask of each other, and of a recorder that may not
+    /// exist yet, when they are built.
+    private final class Links {
+        weak var runner: StemJobRunner?
+        var recordingURL: @MainActor () -> URL? = { nil }
+    }
+
+    /// Reads no file and starts nothing.
+    fileprivate init(applicationSupportDirectory: URL, environment: StemsEnvironment) {
+        self.environment = environment
+        let links = Links()
+        self.links = links
+
+        let store = ModelStore(root: ModelStore.root(inAppDataFolder: applicationSupportDirectory))
+        let models = ModelManager(
+            store: store,
+            catalog: environment.catalog,
+            downloader: ModelDownloader(store: store, environment: environment.download),
+            environment: environment.install,
+            notificationCenter: environment.notificationCenter,
+            policy: environment.runPolicy,
+            clock: environment.clock,
+            uptime: environment.uptime,
+            // The attempt's own task, not the queue's idea of it: an attempt
+            // whose job was cancelled still holds the model until it returns.
+            isModelInUse: { [links] in (links.runner?.liveAttempts ?? 0) > 0 }
+        )
+        self.models = models
+
+        // Read here and nowhere else. Later changes go through
+        // `queue.setEnabled`, from whatever writes the preference.
+        var isStemsOn = environment.defaults.bool(forKey: StemsFeature.enabledPreferenceKey)
+        #if DEBUG
+        devSession = StemsDevSession(defaults: environment.defaults, write: environment.devLog)
+        if devSession?.turnsStemsOn == true { isStemsOn = true }
+        #endif
+
+        let defaults = environment.defaults
+        queue = StemJobQueue(
+            directory: StemJobStore.directory(inAppDataFolder: applicationSupportDirectory),
+            isEnabled: isStemsOn,
+            dependencies: StemJobQueue.Dependencies(
+                isModelInstalled: { [weak models] in models?.isModelInstalled ?? false },
+                isModelReady: { [weak models] in models?.isModelReady ?? false },
+                sessionURL: { [links] in links.recordingURL() },
+                recoveredPaths: { Self.recoveredPaths(in: defaults) },
+                saveDirectory: { Self.saveDirectory(in: defaults) },
+                fileSystem: environment.fileSystem
+            )
+        )
+
+        let policy = environment.runPolicy
+        var dependencies = StemJobRunner.Dependencies(
+            engine: { [weak models] in Self.makeEngine(from: models, predictionCall: environment.predictionCall) },
+            performer: environment.performer
+        )
+        dependencies.availableBytes = environment.availableBytes
+        dependencies.fileSystem = environment.fileSystem
+        dependencies.clock = environment.clock
+        dependencies.uptime = environment.uptime
+        dependencies.notificationCenter = environment.notificationCenter
+        dependencies.resumeDelay = { policy.resumeDelay(at: $0) }
+        runner = StemJobRunner(queue: queue, dependencies: dependencies)
+        links.runner = runner
+
+        environment.registerDiagnostics { [weak self] in self?.diagnostics ?? StemsDiagnosticsSnapshot() }
+    }
+
+    isolated deinit {
+        if let activationObserver { environment.notificationCenter.removeObserver(activationObserver) }
+    }
+
+    // MARK: Starting
+
+    /// Connects the recorder and starts everything. Later calls do nothing:
+    /// the app has one recorder.
+    ///
+    /// The gates are subscribed before this returns, with the recorder's
+    /// publisher as it is. A `receive(on:)` would move both out of the
+    /// transition that opens a take, and let a model load start beside it.
+    func connect(to recorder: RecorderViewModel) {
+        guard !isConnected else { return }
+        isConnected = true
+        links.recordingURL = recorder.recordingURLProvider
+        models.bind(recordingGate: recorder.allowsProcessTerminationPublisher)
+        runner.bind(recordingGate: recorder.allowsProcessTerminationPublisher)
+
+        let readHardware = environment.readHardware
+        Task(priority: .utility) { [weak self, weak recorder] in
+            let capability = await StemsBackgroundIO.run { CapabilityProbe.capability(for: readHardware()) }
+            guard let self else { return }
+            self.capability = capability
+            guard let tier = capability.tier, let recorder, !runner.isTerminating else { return }
+            start(on: tier, recorder: recorder)
+        }
+    }
+
+    private func start(on tier: StemsTier, recorder: RecorderViewModel) {
+        recorder.onTakeFinalized = { [weak queue] take in queue?.takeDidFinalize(take) }
+
+        let machinePolicy = StemsMachineStatePolicy(
+            policy: environment.runPolicy,
+            tier: tier,
+            monitor: environment.conditions,
+            clock: environment.clock,
+            uptime: environment.uptime,
+            workspaceCenter: environment.workspaceCenter,
+            apply: { [weak runner, weak models] reasons in
+                runner?.setMachinePauseReasons(reasons)
+                models?.setMachinePauseReasons(reasons)
+            }
+        )
+        self.machinePolicy = machinePolicy
+        machinePolicy.start()
+
+        modelStates = models.statePublisher.sink { [weak self] _ in
+            MainActor.assumeIsolated { self?.applyModelState() }
+        }
+        activationObserver = environment.notificationCenter.addObserver(
+            forName: NSApplication.didBecomeActiveNotification, object: nil, queue: nil
+        ) { [weak self] _ in
+            // AppKit posts it on the main thread.
+            MainActor.assumeIsolated { self?.refreshModels() }
+        }
+        #if DEBUG
+        devSession?.begin(with: models, queue: queue)
+        #endif
+
+        models.start()
+        runner.start()
+        Task(priority: .utility) { [weak self, queue] in
+            await queue.load()
+            self?.applyModelState()
+        }
+    }
+
+    // MARK: Following the model
+
+    /// Tells the queue and the runner what the model's state means for them.
+    ///
+    /// Only a model that is really gone clears the queue. While one is being
+    /// prepared, or has failed in a way that may pass, the jobs wait. The
+    /// manager is silent until it has read its store, so "not read yet" is
+    /// never taken for "gone".
+    ///
+    /// Nothing is said before the queue has read its own file. Clearing an
+    /// empty queue would leave the jobs on disk to be dropped a moment later
+    /// for the wrong reason. Nothing is lost meanwhile: an unread queue starts
+    /// no attempt, and refuses takes itself when there is no model.
+    private func applyModelState() {
+        guard queue.isLoaded, models.isStateKnown else { return }
+        switch models.state {
+        case .notInstalled, .unavailable:
+            queue.modelBecameUnavailable()
+        case .installed:
+            #if DEBUG
+            // Its queue was turned off if there was no model at launch.
+            if devSession?.turnsStemsOn == true, !queue.isEnabled { queue.setEnabled(true) }
+            #endif
+            runner.jobsDidBecomeRunnable()
+        case .downloading, .preparing, .failed:
+            break
+        }
+    }
+
+    /// The model's folder may have been deleted, or put back, in the Finder.
+    private func refreshModels() {
+        Task(priority: .utility) { [models] in await models.refresh() }
+    }
+
+    /// An engine for the model installed at this moment. Called for every
+    /// attempt and never kept, so a model that was replaced or recompiled
+    /// between two attempts is the one the second uses.
+    private static func makeEngine(
+        from models: ModelManager?,
+        predictionCall: CoreMLSeparationEngine.PredictionCall?
+    ) -> (any SeparationEngine)? {
+        guard let models, let model = models.readyModel else { return nil }
+        do {
+            return try CoreMLSeparationEngine(
+                model: model.modelID,
+                contract: model.contract,
+                loadModel: models.loader(for: model),
+                predictionCall: predictionCall
+            )
+        } catch {
+            // The jobs wait. Another model is the only thing that can help.
+            Log.stems.error("The installed model's geometry can't be run by this build")
+            return nil
+        }
+    }
+
+    // MARK: Facts for others
+
+    private var diagnostics: StemsDiagnosticsSnapshot {
+        .current(
+            capability: capability,
+            modelReference: models.modelReference,
+            installState: models.isStateKnown ? models.state : nil,
+            lastInstallFailure: models.lastInstallFailure,
+            queue: queue
+        )
+    }
+
+    /// The chosen save folder, whether or not it can be reached: asking would
+    /// be a file-system call on the main actor. The Desktop when none was
+    /// chosen, which only computes a path.
+    private static func saveDirectory(in defaults: UserDefaults) -> URL {
+        let location = SaveLocationManager(defaults: defaults)
+        return location.configuredDirectory ?? location.resolvedDirectory
+    }
+
+    /// The recovered recordings' paths as stored. Not through
+    /// `RecoveredRecordingsStore.load()`, which looks at every file: a path
+    /// whose file has since been replaced only costs that one take its stems.
+    private static func recoveredPaths(in defaults: UserDefaults) -> Set<String> {
+        guard let data = defaults.data(forKey: RecoveredRecordingsStore.defaultsKey),
+              let stored = try? PropertyListDecoder().decode([String: FileIdentity].self, from: data) else { return [] }
+        return Set(stored.keys)
+    }
+}
+
+// MARK: - The factory
 
 /// Builds `StemsComponents`, or nothing at all when the feature is off.
 enum StemsComposition {
@@ -35,23 +341,19 @@ enum StemsComposition {
     ///   - applicationSupportDirectory: this build's own data folder under
     ///     Application Support (`defaultApplicationSupportDirectory()`); stems
     ///     storage lives in its `Models` and `Stems` subfolders. Nothing is
-    ///     created or read there while disabled.
-    ///   - fileManager: the file manager later components use for that storage.
-    /// - Returns: `nil` when disabled, with no side effects: the file manager
-    ///   is not called at all, not even to read.
+    ///     created there until a model is installed or a take is queued.
+    ///   - fileManager: never called. Tests pass one that records calls, which
+    ///     keeps this function from growing a file access on the main thread.
+    ///   - environment: evaluated only when enabled.
+    /// - Returns: `nil` when disabled, with no side effects.
     static func make(
         isEnabled: Bool,
         applicationSupportDirectory: URL,
-        fileManager: FileManager
+        fileManager: FileManager,
+        environment: @autoclosure () -> StemsEnvironment = StemsEnvironment()
     ) -> StemsComponents? {
         guard isEnabled else { return nil }
-        return build(applicationSupportDirectory: applicationSupportDirectory, fileManager: fileManager)
-    }
-
-    /// The enabled path. Every component's construction, folder creation and
-    /// disk read goes here, after the guard in `make`, never before it.
-    private static func build(applicationSupportDirectory: URL, fileManager: FileManager) -> StemsComponents {
-        StemsComponents()
+        return StemsComponents(applicationSupportDirectory: applicationSupportDirectory, environment: environment())
     }
 
     /// This build's own data folder under Application Support, resolved

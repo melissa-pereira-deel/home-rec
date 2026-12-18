@@ -22,19 +22,39 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     /// feature's "off means nothing exists" guarantee has a single place to hold.
     private(set) var stemsComponents: StemsComponents?
 
+    /// The app's recorder, for `stemsComponents`. Weak: the app owns it.
+    private weak var recorderForStems: RecorderViewModel?
+
     /// The launch-time stems composition, separated from
     /// `applicationDidFinishLaunching` so a test can run the same call with an
     /// injected directory instead of launching a second app.
     func composeStems(
         isEnabled: Bool = StemsFeature.isEnabledForThisProcess,
         applicationSupportDirectory: URL = StemsComposition.defaultApplicationSupportDirectory(),
-        fileManager: FileManager = .default
+        fileManager: FileManager = .default,
+        environment: @autoclosure () -> StemsEnvironment = StemsEnvironment()
     ) {
         stemsComponents = StemsComposition.make(
             isEnabled: isEnabled,
             applicationSupportDirectory: applicationSupportDirectory,
-            fileManager: fileManager
+            fileManager: fileManager,
+            environment: environment()
         )
+        connectStemsIfReady()
+    }
+
+    /// Hands over the recorder stems follows. SwiftUI builds it, and doesn't
+    /// promise to do so before or after `applicationDidFinishLaunching`, so
+    /// whichever of the two comes second makes the connection. With the feature
+    /// off there is never anything to connect, and the recorder is not touched.
+    func connectStems(to recorder: RecorderViewModel) {
+        recorderForStems = recorder
+        connectStemsIfReady()
+    }
+
+    private func connectStemsIfReady() {
+        guard let stemsComponents, let recorderForStems else { return }
+        stemsComponents.connect(to: recorderForStems)
     }
 
     /// A test host must not take focus or show in the Dock (see

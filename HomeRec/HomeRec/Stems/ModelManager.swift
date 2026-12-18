@@ -168,6 +168,10 @@ final class ModelManager: ObservableObject, ModelInstalling {
         gateKeeper.setMachinePauseReasons(reasons)
     }
 
+    /// Whether a step of an install, or a model load, could start now: no take
+    /// is open, none has just ended, and no machine state forbids it.
+    var mayStartWork: Bool { gate.isOpen }
+
     /// Sweeps the store and reads what is installed, off the main actor. Call
     /// once, after `bind`.
     ///
