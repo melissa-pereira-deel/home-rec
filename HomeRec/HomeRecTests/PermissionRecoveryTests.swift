@@ -32,48 +32,51 @@ struct PermissionRecoveryTests {
         permissions.preflightStatus = .denied
         let model = RecorderViewModel(controller: MockRecordingControlling(), permissions: permissions,
                                       notificationCenter: NotificationCenter(), pollClock: NeverPollClock())
-        model.openSystemSettings()
-        await waitUntil("failed check") { !model.isCheckingPermission }
+        await model.requestPermission()
         #expect(model.permissionStatus == .checkFailed)
         #expect(model.canReopenForPermission)
         #expect(permissions.openSettingsCount == 0)
         permissions.status = .granted
-        model.checkAgain()
+        model.allowAccess()
         await waitUntil("manual grant") { model.canRecord }
         #expect(!model.canReopenForPermission)
-        #expect(!model.grantWatcherIsPolling)
+        #expect(permissions.checkCount == 2)
         #expect(permissions.openSettingsCount == 0)
     }
 
-    @Test("Manual Settings fallback is available only after a failed check")
+    @Test("Only a deliberate second action opens Settings, including after a failed check")
     func manualSettings() async {
-        let permissions = MockPermissionProviding(.denied)
+        let permissions = MockPermissionProviding(.checkFailed)
         let model = RecorderViewModel(controller: MockRecordingControlling(), permissions: permissions,
                                       notificationCenter: NotificationCenter())
-        model.openSettingsAfterFailedCheck()
+        model.openSystemSettings()
         #expect(permissions.openSettingsCount == 0)
-        permissions.status = .checkFailed
-        await model.checkPermission()
-        model.openSettingsAfterFailedCheck()
+        await model.requestPermission()
+        #expect(permissions.openSettingsCount == 0)
+        model.openSystemSettings()
         #expect(permissions.openSettingsCount == 1)
+        #expect(permissions.checkCount == 1)
     }
 
-    @Test("Repeated clicks share one registration and one Settings open")
+    @Test("Rapid clicks and activation during registration cannot open Settings or issue a second request")
     func repeatedClick() async {
         let permissions = MockPermissionProviding(.denied)
         permissions.holdsChecks = true
+        let center = NotificationCenter()
         let model = RecorderViewModel(controller: MockRecordingControlling(), permissions: permissions,
-                                      notificationCenter: NotificationCenter(), pollClock: NeverPollClock())
-        model.openSystemSettings()
-        model.openSystemSettings()
-        model.checkAgain()
+                                      notificationCenter: center, pollClock: NeverPollClock())
+        model.allowAccess()
+        model.allowAccess()
         await waitUntil("registration") { permissions.checkCount > 0 }
+        model.openSystemSettings()
+        center.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+        await settle()
         #expect(permissions.checkCount == 1)
         #expect(permissions.openSettingsCount == 0)
         permissions.holdsChecks = false
         permissions.resumePendingChecks()
-        await waitUntil("settings") { !model.isCheckingPermission }
-        #expect(permissions.openSettingsCount == 1)
+        await waitUntil("registration finished") { !model.isCheckingPermission }
+        #expect(permissions.openSettingsCount == 0)
         #expect(!model.permissionCheckTimedOut)
     }
 
@@ -84,19 +87,18 @@ struct PermissionRecoveryTests {
         permissions.holdsChecks = true
         let model = RecorderViewModel(controller: MockRecordingControlling(), permissions: permissions,
                                       notificationCenter: NotificationCenter(), pollClock: ImmediatePollClock())
-        model.openSystemSettings()
-        await waitUntil("registration and watcher stalled") {
-            model.permissionCheckTimedOut && permissions.checkCount >= 2
-        }
+        await model.requestPermission()
+        #expect(model.permissionCheckTimedOut)
+        #expect(permissions.checkCount == 1)
         permissions.holdsChecks = false
         permissions.status = .granted
-        model.checkAgain()
+        model.allowAccess()
         await waitUntil("fresh probe") { model.canRecord }
         permissions.resumePendingChecks()
         await settle()
         #expect(model.canRecord)
         #expect(!model.permissionCheckTimedOut)
-        #expect(permissions.openSettingsCount == 1)
+        #expect(permissions.openSettingsCount == 0)
     }
 
     @Test("A revoked grant during setup or stream start returns to permission recovery", arguments: [false, true])
@@ -122,7 +124,7 @@ struct PermissionRecoveryTests {
         #expect(model.isRecording)
         model.permissionStatus = .denied
         #expect(!model.canReopenForPermission)
-        model.checkAgain()
+        model.allowAccess()
         #expect(!model.isCheckingPermission)
         await model.stopRecording()
     }

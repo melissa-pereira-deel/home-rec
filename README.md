@@ -39,7 +39,7 @@ Home Rec is a lightweight macOS app that captures system audio output and saves 
 - **Crash/quit-safe WAV** — The header is rewritten every ~0.7s so a force-quit or kernel panic still leaves a playable file.
 - **Recover Recordings** — If Home Rec was force-quit, crashed, or the Mac lost power mid-recording, the take is usually still on disk. Home Rec finds interrupted recordings, shows what it found, and repairs them so they play. It only lists files it can prove were interrupted, never the recording in progress, and repairs are written atomically — an interruption during recovery leaves you with either the original or a working file, never a broken one.
 - **First-run onboarding** — One-screen explanation of what Home Rec does and why it needs Screen Recording permission. Re-openable from the Help menu.
-- **Live permission re-detection** — Home Rec watches for access after you ask. Use Check again or the recovery guide if the switch is already on.
+- **Live permission re-detection** — Home Rec checks access when you return from System Settings. Use Check again or the recovery guide if the switch is already on.
 - **Diagnostics export + "Report a Problem"** — A menu-bar action gathers recent `os.Logger` entries plus app/macOS version into a shareable text file. "Report a Problem" lets you open a prefilled email to support@homerec.app, copy the diagnostics report, or open a GitHub issue prefilled with version information.
 - **Disk-space + long-recording guardrails** — Refuses to start when the destination volume has < 100 MB free; warns once a recording passes 30 minutes.
 - **Automatic updates** — Home Rec checks for new versions and can install them itself, signed and verified with a key only the developer holds. It will never interrupt a recording: while a take is open the check is declined, and an update that finishes downloading mid-recording waits until you stop.
@@ -64,7 +64,7 @@ Home Rec is designed for users who want the simplest possible path to recording 
 
 - macOS 15 (Sequoia) or later
 - Apple Silicon or Intel
-- Screen Recording permission (requested when you open Settings from the app or first try to record) — required by ScreenCaptureKit even for audio-only capture
+- Screen Recording permission (requested when you choose Allow access or first try to record) — required by ScreenCaptureKit even for audio-only capture
 - Microphone permission, **only** if you record from a microphone. macOS asks once: **if you decline, it will not ask again.** Home Rec says microphone access is missing and offers to open the Microphone pane in System Settings, where you can grant it by hand.
 
 For building from source: Xcode 26+ (Swift 6.2 or newer) and a free Apple Developer account.
@@ -133,9 +133,9 @@ granted. See [Preview setup](docs/distribution/build.md#local-preview-builds).
 
 ### Granting Screen Recording permission
 
-1. Choose **Open System Settings** in the app. This requests access for the running copy.
+1. Choose **Allow access**. Follow the macOS prompt. If no prompt appears, choose **Open System Settings** in Home Rec.
 2. In **Privacy & Security → Screen & System Audio Recording**, turn on the name shown in the guide. Use the upper list. Home Rec, Home Rec Debug and Home Rec Preview each have their own switch.
-3. After macOS grants access, look for **Start recording**. Choose **Check again** if needed.
+3. Return to Home Rec or reopen its menu bar popover. Look for **Start recording**. Choose **Check again** if needed.
 
 > **Why Screen Recording?** macOS gates all ScreenCaptureKit audio capture behind this permission, even when the app records audio only (Home Rec does not record your screen visually). See the [Privacy Policy](https://homerec.app/privacy) for the full data-flow story — short version: nothing leaves your Mac.
 
@@ -331,15 +331,14 @@ _Note: Test coverage is a work in progress._
 ### The switch is on but access still looks blocked
 
 Check the exact name shown in the app. Choose **Check again** to refresh access
-without leaving the app. If necessary, open **Can’t find the app? → Quit and
+without leaving the app. If necessary, open **Need help? → Quit and
 reopen** to restart this copy. A failed access check can also mean the system
 capture service is unavailable.
 
 ### The app is missing from the list
 
-Choose **Open System Settings** from the running copy first. If the list was
-already open, leave the pane and return. Still missing? Choose **Can’t find the
-app? → Show this app in Finder**, click **+** under the upper list and select
+Choose **Allow access** from the running copy first. If the list was
+already open, leave the pane and return. Still missing? Choose **Need help? → Show this app in Finder**, click **+** under the upper list and select
 that exact app. Leave the other builds’ entries in place.
 
 ### Recording file is empty (44 bytes)
@@ -348,7 +347,7 @@ Historical bug, fixed long ago in v0.1.0. If you're on v1.0+ and still seeing it
 
 ### Permission resets after rebuilding from source
 
-The project signs with your team's Apple Development certificate when built locally — different signature than the production Developer ID. macOS's TCC keys permission grants by `(bundle ID + designated requirement)`, so changing the signing identity *can* invalidate prior grants. If that happens, just re-grant in System Settings.
+The project signs with your team's Apple Development certificate when built locally — different signature than the production Developer ID. macOS's TCC keys permission grants by `(bundle ID + designated requirement)`, so changing the signing identity *can* invalidate prior grants. Use the same signing identity for each build channel. If Debug still fails with the switch on, see the [Debug-only recovery steps](docs/distribution/build.md#resetting-the-grant-to-see-the-prompt-again).
 
 ## Contributing
 

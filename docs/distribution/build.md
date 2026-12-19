@@ -108,7 +108,7 @@ Two traps sit in front of that conclusion, and both cost time before it was reac
 ### Resetting the grant to see the prompt again
 
 Still useful for BL-130's microphone prompt and for testing the first-run funnel.
-The prompt fires once per grant decision, so a reset is the only way to see it twice.
+Use a fresh test profile for first-run tests. If the Debug switch is on but macOS rejects a rebuilt copy, verify its signing identity before resetting anything.
 
 Debug builds have their own bundle ID, `com.mdebritto.HomeRec.debug` (BL-188), so
 this resets the Debug build's grant only and leaves the installed app's alone:
@@ -118,7 +118,7 @@ tccutil reset ScreenCapture com.mdebritto.HomeRec.debug
 ```
 
 Before resetting, save any recording and quit the specific Debug copy.
-Relaunch that copy from Xcode. Other builds can remain installed.
+Relaunch the intended, consistently signed Debug copy. Choose **Allow access** and approve that copy in macOS. A reset only removes the old decision. Keep Preview and release permissions intact.
 
 Three things that will mislead you if you skip that:
 

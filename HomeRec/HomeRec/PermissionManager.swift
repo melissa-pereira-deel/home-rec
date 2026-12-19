@@ -89,9 +89,8 @@ class PermissionManager: PermissionProviding {
 
     /// Probe, prompting if macOS still can.
     ///
-    /// The system prompt only ever appears once; after a deny or a dismiss there is
-    /// no second chance at it, which is why the in-app guide (BL-081) is the real
-    /// recovery path rather than a nicety.
+    /// A previous denial can leave Settings as the only way to grant access.
+    /// A live query can also prompt again when a build identity changes.
     ///
     /// This deliberately does **not** open System Settings any more (BL-087). It
     /// used to, as a side effect, which meant the record-while-denied path opened
