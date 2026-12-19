@@ -1,0 +1,68 @@
+# Running Stems in a Debug build
+
+Stem separation is not shipped: `StemsFeature.isShipping` is `false`, and a
+Release build contains no way to turn it on. A Debug build can run it, without
+any UI, from three launch arguments.
+
+| Argument | Value |
+|---|---|
+| `-HomeRecStemsDevEnabled` | `YES` builds the feature for this launch |
+| `-HomeRecStemsDevArchivePath` | absolute path of a converted model, an `.aar` from `tools/stems/python/convert.py` |
+| `-HomeRecStemsDevArchiveSHA256` | its SHA-256, from `shasum -a 256` |
+
+With all three, the app installs the model if it is not installed yet, turns
+Stems on for that launch, and splits every system-audio or app take of 10 s or
+more after you stop it. The stems go in a folder beside the take.
+
+With only the first, Stems follows the user's preference, which nothing sets
+yet, so no take is split.
+
+## Run it
+
+Quit any Debug copy first. `open` on a running app only brings it forward, and
+the arguments are lost.
+
+```bash
+xcodebuild build -project HomeRec/HomeRec.xcodeproj -scheme HomeRec \
+  -configuration Debug -destination 'platform=macOS' -derivedDataPath /tmp/homerec-debug
+
+MODEL="/absolute/path/to/model.aar"
+open /tmp/homerec-debug/Build/Products/Debug/HomeRec.app --args \
+  -HomeRecStemsDevEnabled YES \
+  -HomeRecStemsDevArchivePath "$MODEL" \
+  -HomeRecStemsDevArchiveSHA256 "$(shasum -a 256 "$MODEL" | cut -d' ' -f1)"
+```
+
+The Debug app is "Home Rec Debug", with a Screen Recording grant of its own.
+macOS may also ask for access to the folder the model or your recordings are in.
+
+Keep the arguments on the command line. Written with `defaults write`, they
+would apply to every later launch, test runs included.
+
+## Watch it
+
+```bash
+log stream --predicate 'subsystem == "com.mdebritto.homerec" AND category == "stems"'
+```
+
+Lines starting with `dev session:` say in plain words what the model and each
+job are doing. The others (`model.install`, `stems.start`, `stems.done` …) are
+the feature's own events; `stems.done` carries the time taken and its ratio to
+the take's length, and `reason=` on a `fail` line says what went wrong. No line
+names a file.
+
+A job starts 10 s after launch or 5 s after a take at the earliest, and waits
+while the Mac is on battery, in Low Power Mode, hot or short of memory.
+
+## Undo it
+
+Launch without the arguments, and Stems is gone. What is left on disk is the
+installed model and the queue:
+
+```bash
+rm -r ~/Library/Application\ Support/Home\ Rec\ Debug/Models \
+      ~/Library/Application\ Support/Home\ Rec\ Debug/Stems
+```
+
+A job cut off by quitting can leave a hidden `.homerec-stems-…` folder beside
+its take. The next launch with Stems on removes it once it is ten minutes old.

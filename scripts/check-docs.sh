@@ -453,6 +453,48 @@ else
   printf '%s\n' "$blocking" | sed 's/^/      /'
 fi
 
+# 8b. No hidden disk access in stems code. `URL(fileURLWithPath:)` and
+# `appendingPathComponent(_:)` ask the disk whether the path is a folder unless
+# `isDirectory:` tells them, and the standardizing calls ask it about links. On
+# the main actor any of them can freeze Record, Stop and ⌘Q on a share that has
+# stopped answering, and nothing at the call site says so. `StemPath` is the
+# replacement and explains the measurements.
+#
+# ModelStore may standardize: it runs on the installer's queue, over the app's
+# own folder, and resolves links on purpose before it deletes anything.
+# `NSString`'s appendingPathComponent only joins text, so `as NSString)` is let
+# through. Whole files are read, so an argument list may span lines; a nested
+# call's `isDirectory:` does not count for the outer one.
+# Through xargs, because GNU find refuses a second `{}`, and the script has some.
+hidden_io=$(find HomeRec/HomeRec/Stems -name '*.swift' -print0 | xargs -0 perl -0777 -ne '
+  my ($file, $text) = ($ARGV, $_);
+  $text =~ s{^([ \t]*)//[^\n]*}{$1}mg;
+  $text =~ s{[ \t]//[^\n"]*$}{}mg;
+  my $report = sub {
+    my $line = 1 + (substr($text, 0, $_[0]) =~ tr/\n//);
+    (my $call = $_[1]) =~ s/\s+/ /g;
+    print "$file:$line: $call\n";
+  };
+  while ($text =~ m{(?:\bURL(?:\.init)?(?=\(\s*fileURLWithPath:)|(?<!as NSString\))\.appendingPathComponent)(\((?:[^()]|(?1))*\))}g) {
+    my ($at, $call, $arguments) = ($-[0], $&, substr($1, 1, -1));
+    1 while $arguments =~ s/\([^()]*\)//g;
+    $report->($at, $call) unless $arguments =~ /\bisDirectory:/;
+  }
+  next if $file =~ m{/ModelStore\.swift$};
+  while ($text =~ m{\.(?:standardizedFileURL|standardized|standardize\(\)|standardizingPath|resolvingSymlinksInPath|resolveSymlinksInPath)\b}g) {
+    $report->($-[0], $&);
+  }
+')
+hidden_io_status=$?
+if [ "$hidden_io_status" -ne 0 ]; then
+  bad "Could not search HomeRec/HomeRec/Stems/ for hidden disk access (is perl installed?)"
+elif [ -z "$hidden_io" ]; then
+  ok "No URL is built or tidied by asking the disk in HomeRec/HomeRec/Stems/"
+else
+  bad "Hidden disk access in stems code (pass isDirectory:, or use StemPath):"
+  printf '%s\n' "$hidden_io" | sed 's/^/      /'
+fi
+
 # 9. Quit and updates never wait on stems. The runner observes quit and the
 # update gate; nothing on those paths may ask it anything, or a stuck
 # separation could hold up ⌘Q or an update. The runner's tests prove the
@@ -530,23 +572,29 @@ pin_gate HomeRec/HomeRec/HomeRecApp.swift isSafeToQuit isSafeToQuit
 pin_gate HomeRec/HomeRec/MenuBarController.swift isSafeToInstall isSafeToInstall
 
 # 10. The Release-binary check (scripts/check-release-binary.sh) proves the
-# Debug-only developer switch is compiled out by searching the built app for
-# its defaults key. Renaming the key in Swift alone would leave it searching
-# for a string no build contains, and passing forever.
+# Debug-only developer arguments are compiled out by searching the built app for
+# their defaults keys. Renaming a key in Swift alone, or adding one, would leave
+# it searching for a string no build contains, and passing forever.
 release_check=scripts/check-release-binary.sh
-dev_key_decls=$(grep -E 'static[[:space:]]+(let|var)[[:space:]]+devEnabledDefaultsKey([^A-Za-z0-9_]|$)' "$stems_feature" 2>/dev/null \
+dev_key_decls=$(grep -E 'static[[:space:]]+(let|var)[[:space:]]+dev[A-Za-z0-9_]*DefaultsKey([^A-Za-z0-9_]|$)' "$stems_feature" 2>/dev/null \
   | grep -vE '^[[:space:]]*//')
-dev_key_re='^[[:space:]]*static let devEnabledDefaultsKey[[:space:]]*=[[:space:]]*"([^"\\]+)"[[:space:]]*$'
-if [ "$(printf '%s' "$dev_key_decls" | grep -c .)" -eq 1 ] && [[ "$dev_key_decls" =~ $dev_key_re ]]; then
+dev_key_re='^[[:space:]]*static let dev[A-Za-z0-9_]*DefaultsKey[[:space:]]*=[[:space:]]*"([^"\\]+)"[[:space:]]*$'
+if ! grep -qE 'static let devEnabledDefaultsKey[^A-Za-z0-9_]' <<< "$dev_key_decls"; then
+  bad "Could not read one \`static let devEnabledDefaultsKey = \"…\"\` line from $stems_feature, so $release_check cannot be checked against it"
+fi
+while IFS= read -r decl; do
+  [ -n "$decl" ] || continue
+  if ! [[ "$decl" =~ $dev_key_re ]]; then
+    bad "A developer key in $stems_feature is not one \`static let dev…DefaultsKey = \"…\"\` line, so $release_check cannot be checked against it: ${decl#"${decl%%[![:space:]]*}"}"
+    continue
+  fi
   dev_key=${BASH_REMATCH[1]}
   if grep -qxE "[[:space:]]*$dev_key[[:space:]]*" "$release_check" 2>/dev/null; then
     ok "$release_check searches for the developer key \"$dev_key\""
   else
     bad "$release_check does not list the developer key \"$dev_key\" from $stems_feature"
   fi
-else
-  bad "Could not read one \`static let devEnabledDefaultsKey = \"…\"\` line from $stems_feature, so $release_check cannot be checked against it"
-fi
+done <<< "$dev_key_decls"
 echo
 
 # --- release evidence (BL-179) -----------------------------------------------

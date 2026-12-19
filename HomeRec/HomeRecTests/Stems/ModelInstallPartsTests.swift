@@ -47,11 +47,20 @@ struct ModelInstallPartsTests {
     }
 
     /// Deleting a user's download is only right on proof that its files are the
-    /// problem, and not loading is no proof.
-    @Test func onlyAModelProvedWrongIsCondemnedAndOneThatWillNotLoadIsSetAside() {
+    /// problem. Not loading is no proof, and NaN is one only from a model that
+    /// has never been warmed.
+    @Test func onlyAModelProvedWrongIsCondemnedAndOneThatWillNotLoadIsSetAside() throws {
+        let temp = TemporaryModelStore()
+        defer { temp.cleanup() }
         let failures = Self.failures.map(\.0)
-        #expect(failures.filter(\.condemnsTheModel) == [.unusable(.contract), .unusable(.nonFinite)])
-        #expect(failures.filter(\.setsTheModelAside) == [.unusable(.compile), .unusable(.load)])
+
+        let fresh = try temp.install(F.receipt(for: F.entry()))
+        #expect(failures.filter { $0.condemns(fresh) } == [.unusable(.contract), .unusable(.nonFinite)])
+        #expect(failures.filter { $0.setsAside(fresh) } == [.unusable(.compile), .unusable(.load)])
+
+        let proven = try temp.store.updateReceipt(of: fresh) { $0.warmedOnOSBuild = "25A100" }
+        #expect(failures.filter { $0.condemns(proven) } == [.unusable(.contract)])
+        #expect(failures.filter { $0.setsAside(proven) } == [.unusable(.compile), .unusable(.load), .unusable(.nonFinite)])
     }
 
     // MARK: - Receipt

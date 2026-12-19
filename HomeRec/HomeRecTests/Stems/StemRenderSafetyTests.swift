@@ -96,7 +96,7 @@ struct StemRenderSafetyTests {
             #expect(StemRenderFixtures.leavesOnlyAnEmptyTemporaryFolder(in: directory))
         }
         // Measured on the mix's own volume.
-        #expect(volumes.withLock { $0.first?.path } == request.mixURL.path)
+        #expect(volumes.withLock { $0.first?.path } == StemPath.canonical(request.mixURL))
     }
 
     @Test func anUnknownFreeSpaceFailsClosed() async throws {

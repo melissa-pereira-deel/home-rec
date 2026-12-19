@@ -19,30 +19,52 @@ import AVFoundation
 
 /// The queue's file-system seam, live underneath. Its calls arrive on GCD
 /// threads, so its state is behind a lock. `hold()` makes identity reads
-/// wait, as a hung network volume would, until `release()`. A call on the
+/// (and the sweep of listed folders) wait, as a hung network volume would, until `release()`; `holdHeaders()`
+/// does the same to header reads alone, as a file iCloud has evicted would,
+/// whose `stat` answers at once and whose contents don't. A call on the
 /// main thread never waits; it is counted, so a test can fail on it instead
 /// of hanging the test host.
 nonisolated final class FileSystemProbe: @unchecked Sendable {
     private let condition = NSCondition()
     private var held = false
+    private var headersHeld = false
     private var identityReads = 0
+    private var headerReads = 0
+    private var unfinalized: Set<String> = []
     private var mainThreadCalls = 0
     private var time: TimeInterval = 0
     private var sweepCalls: [(directories: [URL], excluding: Set<URL>)] = []
+    private var listedSweepCalls: [[URL]] = []
     /// Run the real sweeper after recording the call.
     let usesLiveSweep: Bool
+    /// Read the take's real header. Off by default: most tests' takes are
+    /// files with a word in them.
+    let usesLiveHeaders: Bool
+    /// The timeout of a read that is being held. Every other read gets
+    /// `unhurried`: with one short limit for all, a loaded machine decides
+    /// which reads "the volume didn't answer".
     let identityTimeout: TimeInterval
+    static let unhurried: TimeInterval = 60
+    /// Whether a read held outside this probe (the mix's, the free space's) is
+    /// the one that should expire.
+    private let isHeldElsewhere: @Sendable () -> Bool
 
-    init(usesLiveSweep: Bool = false, identityTimeout: TimeInterval = StemsPolicy.identityTimeout) {
+    init(usesLiveSweep: Bool = false, usesLiveHeaders: Bool = false,
+         identityTimeout: TimeInterval = StemsPolicy.identityTimeout,
+         isHeldElsewhere: @escaping @Sendable () -> Bool = { false }) {
+        self.isHeldElsewhere = isHeldElsewhere
         self.usesLiveSweep = usesLiveSweep
+        self.usesLiveHeaders = usesLiveHeaders
         self.identityTimeout = identityTimeout
     }
 
     func hold() { condition.withLock { held = true } }
+    func holdHeaders() { condition.withLock { headersHeld = true } }
 
     func release() {
         condition.withLock {
             held = false
+            headersHeld = false
             condition.broadcast()
         }
     }
@@ -52,6 +74,13 @@ nonisolated final class FileSystemProbe: @unchecked Sendable {
     func advance(by seconds: TimeInterval) { condition.withLock { time += seconds } }
 
     var identityReadCount: Int { condition.withLock { identityReads } }
+    var headerReadCount: Int { condition.withLock { headerReads } }
+    /// Takes whose header says they were never finalized.
+    var unfinalizedPaths: Set<String> {
+        get { condition.withLock { unfinalized } }
+        set { condition.withLock { unfinalized = newValue } }
+    }
+    var listedSweeps: [[URL]] { condition.withLock { listedSweepCalls } }
     var mainThreadCallCount: Int { condition.withLock { mainThreadCalls } }
     var sweeps: [(directories: [URL], excluding: Set<URL>)] { condition.withLock { sweepCalls } }
 
@@ -70,6 +99,14 @@ nonisolated final class FileSystemProbe: @unchecked Sendable {
                 }
                 return FileIdentity(atPath: path)
             },
+            isUnfinalized: { [self] path, format in
+                let isListed = condition.withLock {
+                    headerReads += 1
+                    if !noteCall() { while headersHeld { condition.wait() } }
+                    return unfinalized.contains(path)
+                }
+                return usesLiveHeaders ? StemQueueFileSystem.live.isUnfinalized(path, format) : isListed
+            },
             isRealDirectory: { [self] path in
                 condition.withLock { _ = noteCall() }
                 return StemQueueFileSystem.live.isRealDirectory(path)
@@ -85,7 +122,18 @@ nonisolated final class FileSystemProbe: @unchecked Sendable {
                 }
                 if usesLiveSweep { StemQueueFileSystem.live.sweep(directories, excluding) }
             },
-            identityTimeout: identityTimeout,
+            sweepListed: { [self] folders, excluding in
+                condition.withLock {
+                    let isOnMain = noteCall()
+                    listedSweepCalls.append(folders)
+                    if !isOnMain { while held { condition.wait() } }
+                }
+                if usesLiveSweep { StemQueueFileSystem.live.sweepListed(folders, excluding) }
+            },
+            readTimeout: { [self] in
+                let isHeld = condition.withLock { held || headersHeld } || isHeldElsewhere()
+                return isHeld ? identityTimeout : Self.unhurried
+            },
             uptime: { [self] in condition.withLock { time } }
         )
     }
@@ -102,8 +150,6 @@ final class StemJobQueueHarness {
     var modelReady = true
     var sessionURL: URL?
     var recoveredPaths: Set<String> = []
-    var unfinalizedPaths: Set<String> = []
-    private(set) var unfinalizedChecks = 0
     /// Later than any file a test creates, so a provisional job persisted by
     /// a test may adopt its take's identity at the next launch.
     var now = Date().addingTimeInterval(3600)
@@ -138,11 +184,6 @@ final class StemJobQueueHarness {
             sessionURL: { [weak self] in self?.sessionURL },
             recoveredPaths: { [weak self] in self?.recoveredPaths ?? [] },
             saveDirectory: { [weak self, saveDirectory] in self?.saveDirectory ?? saveDirectory },
-            isUnfinalized: { [weak self] url, _ in
-                guard let self else { return true }
-                unfinalizedChecks += 1
-                return unfinalizedPaths.contains(url.standardizedFileURL.path)
-            },
             fileSystem: probe.seam(),
             now: { [weak self] in self?.now ?? Date(timeIntervalSinceReferenceDate: 0) }
         )

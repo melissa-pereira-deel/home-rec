@@ -73,6 +73,7 @@ nonisolated final class MixReadGate: @unchecked Sendable {
     private var reads = 0
 
     func hold() { condition.withLock { held = true } }
+    var isHeld: Bool { condition.withLock { held } }
 
     func release() {
         condition.withLock {
@@ -109,7 +110,7 @@ final class StemRunnerRig {
     /// The runner's own file-system seam: the commit's identity re-read and
     /// the timeout of every read of the take. The queue keeps `files.probe`.
     let runnerProbe: FileSystemProbe
-    let mixReads = MixReadGate()
+    let mixReads: MixReadGate
     private(set) var runner: StemJobRunner!
 
     private(set) var activityBegins = 0
@@ -130,11 +131,13 @@ final class StemRunnerRig {
         commit: (@MainActor (PreparedStems) throws -> URL)? = nil,
         probe: FileSystemProbe = FileSystemProbe(),
         runnerProbe: FileSystemProbe? = nil,
+        mixReads: MixReadGate = MixReadGate(),
         availableBytes: @escaping @Sendable (URL) -> Int64? = StemRenderFixtures.plentyOfSpace,
         resumeDelay: (@MainActor (StemJobRunner.ResumeMoment) -> TimeInterval)? = nil
     ) async throws {
         files = try StemJobQueueHarness(probe: probe)
         self.runnerProbe = runnerProbe ?? probe
+        self.mixReads = mixReads
         var script = engineScript ?? FakeSeparationEngine.Script()
         if engineScript == nil { script.blockFrames = Self.blockFrames }
         engine = FakeSeparationEngine(script: script)
@@ -151,7 +154,6 @@ final class StemRunnerRig {
 
         let engine = engine
         let mix = mix
-        let mixReads = mixReads
         var dependencies = StemJobRunner.Dependencies(
             engine: { engine },
             performer: performer,

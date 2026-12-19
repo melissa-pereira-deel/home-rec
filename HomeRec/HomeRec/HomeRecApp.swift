@@ -93,6 +93,9 @@ struct HomeRecApp: App {
                             }
                         )
                     }
+                    // Here, with the menu bar item: until this has run there is
+                    // no way to start a take, so there is none to miss.
+                    appDelegate.connectStems(to: viewModel)
                 }
                 // `.background` rather than a ZStack sibling, and the distinction
                 // is load-bearing twice over. A background is sized *by* its

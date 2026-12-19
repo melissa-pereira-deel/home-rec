@@ -40,7 +40,18 @@ nonisolated enum StemsFeature {
     /// built from immediates in code and never appear contiguously in the
     /// binary; the search would then pass even if Release read the key.
     static let devEnabledDefaultsKey = "HomeRecStemsDevEnabled"
+
+    /// Launch arguments naming a converted model on this Mac, and its SHA-256,
+    /// to install and use for the session (see `StemsDevSession`). Debug-only
+    /// and long enough to search for, for the same reasons.
+    static let devArchivePathDefaultsKey = "HomeRecStemsDevArchivePath"
+    static let devArchiveSHA256DefaultsKey = "HomeRecStemsDevArchiveSHA256"
     #endif
+
+    /// The user's choice, off until they turn Stems on. Read only when the
+    /// feature is on in this process. Nothing writes it yet; whatever does must
+    /// call `StemsComponents.stemsPreferenceDidChange()` after.
+    static let enabledPreferenceKey = "stemsEnabled"
 
     /// Whether the feature is on in this process.
     ///

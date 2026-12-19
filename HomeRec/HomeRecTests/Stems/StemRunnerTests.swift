@@ -623,7 +623,10 @@ struct StemRunnerTests {
 
     @Test("A mix read the volume doesn't answer in time gives the attempt back and waits for a wake; the job is never skipped")
     func mixReadTimeoutWaitsForAWake() async throws {
-        let rig = try await StemRunnerRig(runnerProbe: FileSystemProbe(identityTimeout: 0.2))
+        let mixReads = MixReadGate()
+        let rig = try await StemRunnerRig(
+            runnerProbe: FileSystemProbe(identityTimeout: 0.2, isHeldElsewhere: { mixReads.isHeld }), mixReads: mixReads
+        )
         defer { Task { await rig.tearDown() } }
         rig.mixReads.hold()
         let take = try await rig.files.finalizeNewTake(into: rig.queue)

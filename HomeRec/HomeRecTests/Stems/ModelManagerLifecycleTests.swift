@@ -363,30 +363,79 @@ struct ModelManagerLifecycleTests {
         #expect(rig.spy.loadCount == 2)
     }
 
-    /// A prediction that returns NaN after an update is proof; one that merely
-    /// fails is not.
-    @Test(arguments: [true, false])
-    func aWarmUpAfterAnOSUpdateDeletesTheModelOnlyOnProof(isNotFinite: Bool) async throws {
+    /// Answers like a model whose every prediction is spoiled by one NaN.
+    private nonisolated static let returnsNaN: CoreMLSeparationEngine.PredictionCall = { _, options in
+        for case let array as MLMultiArray in options.outputBackings.values {
+            array.withUnsafeMutableBufferPointer(ofType: Float.self) { values, _ in values[0] = .nan }
+        }
+        return try MLDictionaryFeatureProvider(dictionary: options.outputBackings)
+    }
+
+    @Test func aWarmUpThatMerelyFailsAfterAnOSUpdateKeepsTheModelInUse() async throws {
         let rig = try ModelInstallRig()
         defer { rig.cleanup() }
         await rig.install()
         rig.spy.set {
             $0.osBuild = "26B200"
-            $0.predictionCall = { _, options in
-                guard isNotFinite else { throw SeparationError.busy }
-                for case let array as MLMultiArray in options.outputBackings.values {
-                    array.withUnsafeMutableBufferPointer(ofType: Float.self) { values, _ in values[0] = .nan }
-                }
-                return try MLDictionaryFeatureProvider(dictionary: options.outputBackings)
-            }
+            $0.predictionCall = { _, _ in throw SeparationError.busy }
         }
 
         await rig.relaunch()
 
         #expect(rig.manager.lastInstallFailure == .other)
-        #expect(rig.manager.state == (isNotFinite ? .failed(.other) : .installed(version: "1.0.0")))
-        #expect(rig.manager.isModelInstalled == !isNotFinite)
-        #expect((rig.receipt() == nil) == isNotFinite)
+        #expect(rig.manager.state == .installed(version: "1.0.0"))
+        #expect(rig.manager.isModelInstalled)
+        #expect(rig.receipt() != nil)
+    }
+
+    /// The files were verified when they came in and have worked since, so NaN
+    /// after an update points at the OS. Nothing is thrown away, and the next
+    /// launch asks again with one prediction, rather than inside a job.
+    @Test func NaNAfterAnOSUpdateSetsTheModelAsideUntilTheNextLaunchAndKeepsTheFiles() async throws {
+        let rig = try ModelInstallRig()
+        defer { rig.cleanup() }
+        await rig.install()
+        rig.spy.set {
+            $0.osBuild = "26B200"
+            $0.predictionCall = Self.returnsNaN
+        }
+
+        await rig.relaunch()
+
+        #expect(rig.manager.state == .failed(.other))
+        #expect(rig.manager.lastInstallFailure == .other)
+        #expect(!rig.manager.isModelInstalled)
+        #expect(rig.names("\(rig.entry.id)/1.0.0") == ["model.mlpackage", "model.mlmodelc", "receipt.json"],
+                "a verified download was thrown away")
+        #expect(rig.receipt()?.warmedOnOSBuild == "25A100", "the next launch would hand it to a job unwarmed")
+        // Coming back to the app doesn't bring it back in this launch.
+        await rig.manager.refresh()
+        #expect(rig.manager.state == .failed(.other))
+
+        // Still broken at the next launch, then fixed by the one after.
+        await rig.relaunch()
+        #expect(rig.manager.state == .failed(.other))
+        #expect(rig.receipt() != nil)
+        rig.spy.set { $0.predictionCall = nil }
+        await rig.relaunch()
+        #expect(rig.manager.state == .installed(version: "1.0.0"))
+        #expect(rig.receipt()?.warmedOnOSBuild == "26B200")
+    }
+
+    /// The app quit between the commit and the first warm-up. This model has
+    /// never shown that it works, so NaN condemns it like any fresh install.
+    @Test func NaNFromAModelThatWasNeverWarmedDeletesIt() async throws {
+        let rig = try ModelInstallRig()
+        defer { rig.cleanup() }
+        await rig.install()
+        let installed = try #require(rig.manager.readyModel?.installed)
+        _ = try rig.store.updateReceipt(of: installed) { $0.warmedOnOSBuild = nil }
+        rig.spy.set { $0.predictionCall = Self.returnsNaN }
+
+        await rig.relaunch()
+
+        #expect(rig.manager.state == .failed(.other))
+        #expect(rig.receipt() == nil)
     }
 
     // MARK: - Loading for the engine
@@ -580,6 +629,163 @@ struct ModelManagerLifecycleTests {
         rig.manager.startDownload(rig.entry)
         await rig.settled()
         #expect(rig.manager.state == .installed(version: "1.0.0"))
+    }
+
+    // MARK: - A store that can't be read
+
+    private func setReadable(_ isReadable: Bool, _ url: URL) throws {
+        try FileManager.default.setAttributes([.posixPermissions: isReadable ? 0o755 : 0], ofItemAtPath: url.path)
+    }
+
+    @Test func aStoreThatCannotBeReadOnRefreshChangesNothing() async throws {
+        let rig = try ModelInstallRig()
+        defer { rig.cleanup() }
+        await rig.install()
+        let log = StateLog(rig.manager)
+        try setReadable(false, rig.store.root)
+        defer { try? setReadable(true, rig.store.root) }
+
+        await rig.manager.refresh()
+
+        #expect(log.states == [.installed(version: "1.0.0")])
+        #expect(rig.manager.isModelReady)
+    }
+
+    /// Nothing is known, which is neither "no model" nor "a model": jobs wait
+    /// on a failure, and the next look settles it either way.
+    @Test(arguments: [true, false])
+    func aStoreThatCannotBeReadAtLaunchIsAskedAgain(isStillThere: Bool) async throws {
+        let rig = try ModelInstallRig()
+        defer { rig.cleanup() }
+        await rig.install()
+        try setReadable(false, rig.store.root)
+        defer { try? setReadable(true, rig.store.root) }
+        let next = rig.makeManager()
+        let log = StateLog(next)
+
+        await rig.launch(next)
+        #expect(next.state == .failed(.other))
+        #expect(next.lastInstallFailure == nil, "no install failed")
+        await next.refresh()
+        #expect(next.state == .failed(.other))
+
+        try setReadable(true, rig.store.root)
+        if !isStillThere { try FileManager.default.removeItem(at: rig.store.root) }
+        await next.refresh()
+        #expect(next.state == (isStillThere ? .installed(version: "1.0.0") : .notInstalled))
+        #expect(log.phases == ["failed", isStillThere ? "installed" : "notInstalled"])
+    }
+
+    @Test func anInstallThatFailsAfterAnUnreadableLaunchStaysOnShow() async throws {
+        let rig = try ModelInstallRig()
+        defer { rig.cleanup() }
+        await rig.install()
+        try setReadable(false, rig.store.root)
+        let next = rig.makeManager()
+        await rig.launch(next)
+        #expect(next.state == .failed(.other))
+        try setReadable(true, rig.store.root)
+        try FileManager.default.removeItem(at: rig.store.root)
+
+        rig.spy.set { $0.beforeCompile = { throw SeparationError.modelUnavailable } }
+        next.startDownload(rig.entry)
+        await waitUntil("the install to fail", timeout: ModelInstallRig.coreMLTimeout) { next.lastInstallFailure != nil }
+        await next.refresh()
+        #expect(next.state == .failed(.other), "the failure the user just saw was taken away")
+    }
+
+    /// The load failed, and whether the folder is there can't be told: not
+    /// "missing", which would clear the queue.
+    @Test func aLoadThatFailsOnAnUnreadableStoreIsNotAMissingModel() async throws {
+        let rig = try ModelInstallRig()
+        defer { rig.cleanup() }
+        await rig.install()
+        let ready = try #require(rig.manager.readyModel)
+        rig.spy.set { $0.beforeLoad = { _ in throw SeparationError.modelUnavailable } }
+        try setReadable(false, rig.store.root)
+        defer { try? setReadable(true, rig.store.root) }
+
+        await #expect(throws: SeparationError.modelUnavailable) { _ = try await rig.manager.loader(for: ready)() }
+
+        #expect(rig.manager.state != .notInstalled)
+    }
+
+    // MARK: - Stems off
+
+    @Test func aColdModelWaitsForStemsToBeOnAndIsNotReadyMeanwhile() async throws {
+        let rig = try ModelInstallRig()
+        defer { rig.cleanup() }
+        await rig.install()
+        rig.spy.set { $0.osBuild = "26B200" }
+        let next = rig.makeManager(wantsModel: false)
+        let log = StateLog(next)
+        await rig.launch(next)
+        await settle()
+        #expect(next.state == .installed(version: "1.0.0"))
+        #expect(next.isModelInstalled && !next.isModelReady)
+        #expect(next.readyModel == nil)
+        await next.refresh()
+        #expect(!next.isModelReady, "a look at the store handed it out cold")
+        #expect(rig.spy.loadCount == 1, "only the install's own")
+
+        next.setWantsModel(true)
+        #expect(next.state == .preparing, "ready for an instant")
+        await rig.settled(next)
+        #expect(next.isModelReady)
+        #expect(rig.spy.loadCount == 2)
+        #expect(rig.receipt()?.warmedOnOSBuild == "26B200")
+        #expect(log.phases == ["installed", "preparing", "installed"])
+
+        // Warm now, so turning it off and on again costs nothing.
+        next.setWantsModel(false)
+        next.setWantsModel(true)
+        #expect(next.isModelReady)
+        #expect(rig.spy.loadCount == 2)
+    }
+
+    /// Put back in the Finder by a user who updated macOS meanwhile.
+    @Test(arguments: [true, false])
+    func aModelPutBackColdIsWarmedBeforeItIsReady(isOn: Bool) async throws {
+        let rig = try ModelInstallRig()
+        defer { rig.cleanup() }
+        await rig.install()
+        let aside = rig.harness.temp.base.appending(path: "aside", directoryHint: .isDirectory)
+        try FileManager.default.moveItem(at: rig.store.root, to: aside)
+        rig.spy.set { $0.osBuild = "26B200" }
+        let next = rig.makeManager(wantsModel: isOn)
+        await rig.launch(next)
+        #expect(next.state == .notInstalled)
+
+        try FileManager.default.moveItem(at: aside, to: rig.store.root)
+        await next.refresh()
+        #expect(next.state == (isOn ? .preparing : .installed(version: "1.0.0")))
+        #expect(!next.isModelReady)
+        next.setWantsModel(true)
+        await rig.settled(next)
+        #expect(next.isModelReady)
+        #expect(rig.spy.loadCount == 2)
+    }
+
+    @Test func stemsTurnedOffBeforeTheWarmUpBeginsPutsItOff() async throws {
+        let rig = try ModelInstallRig()
+        defer { rig.cleanup() }
+        await rig.install()
+        rig.spy.set { $0.osBuild = "26B200" }
+        rig.policy = StemsRunPolicy()
+        let next = rig.makeManager()
+        await rig.launch(next)
+        await waitUntil("the launch delay") { rig.clock.sleeperCount == 1 }
+
+        next.setWantsModel(false)
+        rig.clock.advance(by: 10)
+        await waitUntil("the warm-up to be put off") { next.state == .installed(version: "1.0.0") }
+        #expect(!next.isModelReady)
+        #expect(rig.spy.loadCount == 1)
+
+        next.setWantsModel(true)
+        await rig.settled(next)
+        #expect(next.isModelReady)
+        #expect(rig.spy.loadCount == 2)
     }
 
     // MARK: - Quitting

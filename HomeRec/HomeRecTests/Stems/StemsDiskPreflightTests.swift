@@ -23,6 +23,7 @@ private nonisolated final class FreeSpace: @unchecked Sendable {
 
     func set(_ bytes: Int64?) { condition.withLock { self.bytes = bytes } }
     func hold() { condition.withLock { held = true } }
+    var isHeld: Bool { condition.withLock { held } }
     func release() {
         condition.withLock {
             held = false
@@ -218,7 +219,8 @@ struct StemsDiskPreflightTests {
     func timeoutWaitsForAWake() async throws {
         let space = FreeSpace(.max)
         let rig = try await StemRunnerRig(
-            runnerProbe: FileSystemProbe(identityTimeout: 0.2), availableBytes: space.read
+            // Two seconds, because the mix is read under the same limit, unheld.
+            runnerProbe: FileSystemProbe(identityTimeout: 2, isHeldElsewhere: { space.isHeld }), availableBytes: space.read
         )
         defer { Task { await rig.tearDown() } }
         space.hold()

@@ -275,6 +275,17 @@ replace scripts/check-release-binary.sh "  HomeRecStemsDevEnabled" "  HomeRecSte
 run_check "$checkdocs"
 expect "renaming it in both places passes" 0 "searches for the developer key \"HomeRecStemsDeveloperMode\""
 
+fresh_copy dev-key-added
+replace HomeRec/HomeRec/Stems/StemsFeature.swift '    static let devArchivePathDefaultsKey = ' '    static let devSomethingNewDefaultsKey = "HomeRecStemsDevSomethingNew"
+    static let devArchivePathDefaultsKey = '
+run_check "$checkdocs"
+expect "a new developer key the binary check doesn't search for fails" 1 "does not list the developer key \"HomeRecStemsDevSomethingNew\""
+
+fresh_copy dev-key-computed
+replace HomeRec/HomeRec/Stems/StemsFeature.swift '"HomeRecStemsDevArchivePath"' '"HomeRecStems" + "DevArchivePath"'
+run_check "$checkdocs"
+expect "a developer key that can't be read fails" 1 "A developer key in"
+
 fresh_copy gate-body
 perl -0pi -e 's/state\.allowsUpdateInstall && !isFinishingFailedTake/state.allowsUpdateInstall \&\& !isFinishingFailedTake \&\& !stemRunnerBusy/' "$case_dir/HomeRec/HomeRec/RecorderViewModel.swift"
 run_check "$checkdocs"
@@ -341,6 +352,45 @@ fresh_copy awaited-wait
 printf 'enum Step { case wait(Int) }\nfunc f(_ g: Gate) async { await g.wait()\n  let s: Step = .wait(2) }\n' > "$case_dir/HomeRec/HomeRec/Stems/Seeded.swift"
 run_check "$checkdocs"
 expect "an awaited wait and enum cases pass" 0 "No semaphores, sleeps or blocking waits"
+
+# --- hidden disk access --------------------------------------------------------
+# hidden_io NAME CODE: seeds a stems file with CODE and runs the check.
+hidden_io() {
+  fresh_copy "$1"
+  printf 'import Foundation\n%s\n' "$2" > "$case_dir/HomeRec/HomeRec/Stems/Seeded.swift"
+  run_check "$checkdocs"
+}
+hidden_ok="No URL is built or tidied by asking the disk"
+
+hidden_io bare-file-url 'let u = URL(fileURLWithPath: "/a")'
+expect "URL(fileURLWithPath:) without isDirectory: fails" 1 'Seeded.swift:2: URL(fileURLWithPath: "/a")'
+
+hidden_io nested-file-url 'let u = URL(fileURLWithPath: p(q, isDirectory: true))'
+expect "a nested call's isDirectory: does not count" 1 "Seeded.swift:2: URL(fileURLWithPath: p(q, isDirectory: true))"
+
+hidden_io bare-component 'let u = root
+    .appendingPathComponent(name(1))'
+expect "appendingPathComponent(_:) without isDirectory: fails" 1 "Seeded.swift:3: .appendingPathComponent(name(1))"
+
+hidden_io standardized 'let p = url.standardizedFileURL.path'
+expect "standardizedFileURL fails" 1 "Seeded.swift:2: .standardizedFileURL"
+
+hidden_io symlinks 'let p = url.resolvingSymlinksInPath().path'
+expect "resolvingSymlinksInPath fails" 1 "Seeded.swift:2: .resolvingSymlinksInPath"
+
+hidden_io told '// A URL(fileURLWithPath: "/a") in a comment, and .standardizedFileURL.
+let a = URL(
+    fileURLWithPath: path(of: b),
+    isDirectory: false
+)
+let c = a.appendingPathComponent("x", isDirectory: true) // not a.standardizedFileURL
+let d = (a.path as NSString).appendingPathComponent("x")'
+expect "told what it is, commented out, or only joining text, it passes" 0 "$hidden_ok"
+
+fresh_copy hidden-io-unsearchable
+mkdir -p "$case_dir/bin" && printf '#!/bin/sh\nexit 127\n' > "$case_dir/bin/perl" && chmod +x "$case_dir/bin/perl"
+PATH="$case_dir/bin:$PATH" run_check "$checkdocs"
+expect "a search that can't run fails" 1 "Could not search HomeRec/HomeRec/Stems/ for hidden disk access" "$hidden_ok"
 
 # --- --release and the live Privacy page -------------------------------------
 release=("$checkdocs" --release 0.0.0 "$work/none.dmg")
