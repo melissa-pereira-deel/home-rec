@@ -322,7 +322,7 @@ enum OverflowMenu {
         return entries
     }
 
-    /// Opens System Settings at the Screen Recording pane. Set by
+    /// Initiates a Screen Recording request. Set by
     /// `MenuBarController`, which has the view model that owns the navigation.
     static var onRequestPermission: @MainActor () -> Void = {}
 

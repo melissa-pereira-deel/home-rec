@@ -11,37 +11,40 @@ struct PermissionActions: View {
         VStack(spacing: 12) {
             if size != .large && model.hasSoughtPermission {
                 Text(model.permissionGuidance)
-                    .font(.callout)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             GlassPillButton(
-                model.permissionStatus == .checkFailed ? "Check again" : "Open System Settings",
+                model.permissionActionTitle,
                 emphasis: .primaryNeutral,
                 size: size,
                 isLoading: model.isCheckingPermission
             ) {
-                if model.permissionStatus == .checkFailed {
-                    model.checkAgain()
-                } else {
+                if model.hasSoughtPermission && model.permissionStatus != .checkFailed {
                     model.openSystemSettings()
+                } else {
+                    model.allowAccess()
                 }
             }
             .keyboardShortcut("r", modifiers: .command)
             .disabled(model.isCheckingPermission || model.isReopening)
 
-            HStack(spacing: 16) {
-                if model.permissionStatus != .checkFailed {
-                    Button("Check again") { model.checkAgain() }
-                        .disabled(model.isCheckingPermission || model.isReopening)
-                }
-                Button("Can’t find the app?") { showingHelp = true }
-                    .popover(isPresented: $showingHelp) {
-                        help
+            if model.hasSoughtPermission {
+                HStack(spacing: 16) {
+                    if model.permissionStatus == .checkFailed {
+                        Button("Open System Settings") { model.openSystemSettings() }
+                    } else {
+                        Button("Check again") { model.allowAccess() }
                     }
+                    Button("Need help?") { showingHelp = true }
+                        .popover(isPresented: $showingHelp) { help }
+                }
+                .buttonStyle(.link)
+                .disabled(model.isCheckingPermission || model.isReopening)
             }
-            .buttonStyle(.link)
         }
     }
 
@@ -50,12 +53,6 @@ struct PermissionActions: View {
             Text("Can’t find \(PermissionKind.appName)?")
                 .font(.headline)
             Text("Reopen \(PermissionKind.screenCapture.settingsSectionName). If this copy is missing, click + below the upper list and select the app shown in Finder.")
-            if model.permissionStatus == .checkFailed {
-                Button("Open System Settings") {
-                    showingHelp = false
-                    model.openSettingsAfterFailedCheck()
-                }
-            }
             Button("Show this app in Finder") {
                 showingHelp = false
                 model.revealAppInFinder()
@@ -63,7 +60,7 @@ struct PermissionActions: View {
             Divider()
             Text("Already switched on?")
                 .font(.headline)
-            Text("Choose Check again. If access still hasn’t changed, reopen this copy to refresh its permissions.")
+            Text("Check that the switch is for \(PermissionKind.appName). Choose Check again. If access still hasn’t changed, reopen this copy.")
             Button("Quit and reopen") {
                 showingHelp = false
                 Task { await model.reopenForPermission() }

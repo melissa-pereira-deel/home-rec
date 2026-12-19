@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Screen Recording** — Choose Allow access and follow the macOS prompt. Home Rec checks again when you return from Settings, without asking every second in the background. Debug and Preview identify themselves in the window and menu bar.
+
 - **Recorder layout** — A compact amber notice appears above the recording instructions when Home Rec runs outside Applications. The last filename is smaller and quieter, with file details closer on hover.
 
 - **One, deeper red** — The record and stop buttons, the waveform and the recording indicator are now the same, slightly darker red. Before, the "Recording" label and the menu-bar icon were a brighter red than the button beside them. The white label on the button is easier to read against the deeper colour.
