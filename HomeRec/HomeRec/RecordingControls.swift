@@ -24,6 +24,10 @@ struct RecordingControls: View {
 
     private var destination: some View {
         Menu {
+            if let folder = model.unavailableFolderName {
+                Text("“\(folder)” is unavailable")
+                Divider()
+            }
             Button("Choose Folder…") { model.chooseSaveLocation() }
             Button("Open Folder") { model.openSaveLocation() }
             if model.hasCustomSaveLocation {
@@ -52,6 +56,15 @@ struct RecordingControls: View {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .accessibilityLabel("Save to \(model.saveLocationName)")
-        .accessibilityHint("Choose or open the folder for new recordings")
+        .help(model.saveLocationHelp)
+        .accessibilityHint(model.unavailableFolderName == nil
+            ? "Choose or open the folder for new recordings" : model.saveLocationHelp)
+        .onAppear { model.refreshSaveLocationDisplay() }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didUnmountNotification)) { _ in
+            model.refreshSaveLocationDisplay()
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didMountNotification)) { _ in
+            model.refreshSaveLocationDisplay()
+        }
     }
 }

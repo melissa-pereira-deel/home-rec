@@ -190,6 +190,10 @@ nonisolated final class AudioRecorder: AudioFileWriting, @unchecked Sendable {
         if let failure { throw failure }
     }
 
+    var createdFile: RecordingDrag? {
+        processingQueue.sync { encoder?.createdFile }
+    }
+
     /// Whether the recorder still owns an open or closing file.
     var recording: Bool {
         processingQueue.sync { encoder != nil || isClosing }

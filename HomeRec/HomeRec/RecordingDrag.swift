@@ -18,7 +18,19 @@ nonisolated struct RecordingDrag: Codable, Equatable, Sendable {
             guard let path else { return false }
             return lstat(path, &info) == 0
         }
-        guard found, info.st_mode & S_IFMT == S_IFREG else { return nil }
+        guard found else { return nil }
+        self.init(url: url, info: info)
+    }
+
+    /// Bind a WAV take to the open file even if its path has already changed.
+    init?(url: URL, descriptor: Int32) {
+        var info = stat()
+        guard url.isFileURL, fstat(descriptor, &info) == 0 else { return nil }
+        self.init(url: url, info: info)
+    }
+
+    private init?(url: URL, info: stat) {
+        guard info.st_mode & S_IFMT == S_IFREG else { return nil }
         self.url = url
         device = info.st_dev
         inode = info.st_ino
@@ -26,8 +38,18 @@ nonisolated struct RecordingDrag: Codable, Equatable, Sendable {
         birthNanoseconds = info.st_birthtimespec.tv_nsec
     }
 
+    var isAtOriginalPath: Bool { RecordingDrag(url: url) == self }
+
+    /// Only clean up our own unfinished file. Never recursively remove a directory.
+    func discardUnfinishedFile() {
+        url.withUnsafeFileSystemRepresentation { path in
+            guard let path, isAtOriginalPath else { return }
+            _ = unlink(path)
+        }
+    }
+
     /// Never called from SwiftUI body or hover handling.
     func canStartDrag() -> Bool {
-        RecordingDrag(url: url) == self && FileManager.default.isReadableFile(atPath: url.path)
+        isAtOriginalPath && FileManager.default.isReadableFile(atPath: url.path)
     }
 }

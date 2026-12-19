@@ -48,6 +48,35 @@ struct AudioFileEncoderTests {
         Int16(bitPattern: UInt16(b[o]) | (UInt16(b[o + 1]) << 8))
     }
 
+    @Test("Encoders reject an occupied output path without changing its contents", arguments: AudioFormat.available)
+    func occupiedPath(format: AudioFormat) throws {
+        let url = tempURL(format.fileExtension)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let other = Data("another recording".utf8)
+        try other.write(to: url)
+        let encoder = try format.makeEncoder()
+        #expect(throws: (any Error).self) {
+            try encoder.createFile(at: url, sampleRate: 48000, channels: 2)
+        }
+        #expect(try Data(contentsOf: url) == other)
+    }
+
+    @Test("All encoders pin the new file before recording", arguments: AudioFormat.available)
+    func identifiesOutput(format: AudioFormat) throws {
+        let url = tempURL(format.fileExtension)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let encoder = try format.makeEncoder()
+        try encoder.createFile(at: url, sampleRate: 48_000, channels: 2)
+        let file = try #require(encoder.createdFile)
+        #expect(file.url == url)
+        #expect(file.isAtOriginalPath)
+        for _ in 0..<12 {
+            try encoder.writeBuffer(makeFloatBuffer(channels: 2, frames: 1024) { _, _ in 0.25 })
+        }
+        try encoder.finalize()
+        #expect(file.isAtOriginalPath)
+    }
+
     // MARK: - WAV conformance through the protocol
 
     @Test("Protocol path: a known ramp encodes to the expected Int16 LE bytes")

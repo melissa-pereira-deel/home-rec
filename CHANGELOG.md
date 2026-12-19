@@ -22,7 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Home Rec now recognizes both `/Applications` and `~/Applications`, so Preview no longer shows an installation warning in its default folder.
-- **A WAV recording that cannot be saved no longer closes Home Rec** — If a disk filled up or disappeared at the wrong moment, a WAV recording could make Home Rec quit without a word, as it started, while it ran or as you pressed Stop. Home Rec now stops the take, tells you it could not save the audio, and keeps what was already written.
+- WAV header write failures no longer crash Home Rec. If a take cannot start or finish, Home Rec shows an error.
+- Renaming a WAV during recording no longer leaves its final header in a different file. If recording fails to start, cleanup checks that the unfinished file still belongs to that take.
+- **Save to** shows Desktop while your chosen folder is unavailable. Home Rec remembers your choice and uses it again when it returns.
 
 ## [1.2.0] - 2026-11-16
 

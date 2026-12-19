@@ -59,6 +59,7 @@ nonisolated final class FLACEncoder: AudioFileEncoder {
     /// take yields a real (if briefly silence-padded) file instead of an error.
     static let minimumEncodableFrames: AVAudioFrameCount = 4_608
 
+    private(set) var createdFile: RecordingDrag?
     private var file: AVAudioFile?
     private var url: URL?
     private var framesWritten: AVAudioFrameCount = 0
@@ -67,8 +68,9 @@ nonisolated final class FLACEncoder: AudioFileEncoder {
         framesWritten = 0
         self.url = url
 
-        // Match every other encoder: don't inherit a stale file.
-        try? FileManager.default.removeItem(at: url)
+        createdFile = nil
+        // A collision after choosing the name is a failed start, not an overwrite.
+        guard !FileManager.default.fileExists(atPath: url.path) else { throw FLACEncoderError.setupFailed }
 
         // No bit-depth key: `AVLinearPCMBitDepthKey` is silently ignored for FLAC
         // (16/24/32/omitted all produce byte-identical 24-bit output), so passing
@@ -87,6 +89,7 @@ nonisolated final class FLACEncoder: AudioFileEncoder {
             throw FLACEncoderError.setupFailed
         }
         self.file = file
+        createdFile = RecordingDrag(url: url)
     }
 
     func writeBuffer(_ buffer: AVAudioPCMBuffer) throws {

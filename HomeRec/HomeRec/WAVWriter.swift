@@ -8,6 +8,7 @@
 import Foundation
 import AVFoundation
 import os
+import Darwin
 
 /// Errors that can occur during WAV file writing
 enum WAVWriterError: Error, LocalizedError, Equatable {
@@ -64,7 +65,7 @@ nonisolated class WAVWriter: AudioFileEncoder {
     // MARK: - Properties
 
     private var fileHandle: FileHandle?
-    private var fileURL: URL?
+    private(set) var createdFile: RecordingDrag?
     private var sampleRate: Double = 44100.0
     private var channels: Int = 2
     /// Bytes of PCM written so far.
@@ -107,23 +108,24 @@ nonisolated class WAVWriter: AudioFileEncoder {
     /// caller can widen the window the format itself imposes.
     let effectiveMaxDataBytes: UInt32
 
-    /// Opens the handle `createFile` writes the take through.
     private let openForWriting: (URL) throws -> FileHandle
-    /// Opens the handle `finalize` re-opens to stamp the authoritative header.
-    private let openForUpdating: (URL) throws -> FileHandle
 
-    /// The two openers are injectable for one reason: a unit test cannot fill a
-    /// disk, but it can hand the writer a handle whose writes fail, and that is
-    /// the only way to prove a failed header write is reported rather than fatal.
-    /// The defaults are exactly the calls this writer has always made.
     init(
         maxDataBytes: UInt32 = WAVWriter.maximumDataBytes,
-        openForWriting: @escaping (URL) throws -> FileHandle = { try FileHandle(forWritingTo: $0) },
-        openForUpdating: @escaping (URL) throws -> FileHandle = { try FileHandle(forUpdating: $0) }
+        openForWriting: @escaping (URL) throws -> FileHandle = WAVWriter.createOutput
     ) {
         self.effectiveMaxDataBytes = min(maxDataBytes, WAVWriter.maximumDataBytes)
         self.openForWriting = openForWriting
-        self.openForUpdating = openForUpdating
+    }
+
+    /// Reserve and open in one step. Never truncate another take on a name collision.
+    static func createOutput(_ url: URL) throws -> FileHandle {
+        let fd = url.withUnsafeFileSystemRepresentation { path -> Int32 in
+            guard let path else { return -1 }
+            return open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o666)
+        }
+        guard fd >= 0 else { throw WAVWriterError.fileCreationFailed }
+        return FileHandle(fileDescriptor: fd, closeOnDealloc: true)
     }
 
     /// Rewrite the header in place after this many buffers (~0.7s at 48kHz) so the
@@ -134,6 +136,7 @@ nonisolated class WAVWriter: AudioFileEncoder {
     /// The rewrite runs every ~0.7 s, so a lasting failure would otherwise log
     /// on every attempt.
     private var loggedHeaderUpdateFailure = false
+    private var needsAppendSeek = false
 
     // MARK: - Public Methods
 
@@ -144,25 +147,22 @@ nonisolated class WAVWriter: AudioFileEncoder {
     ///   - channels: Number of channels (1 for mono, 2 for stereo)
     /// - Throws: WAVWriterError if file creation fails
     func createFile(at url: URL, sampleRate: Double, channels: Int) throws {
-        self.fileURL = url
+        createdFile = nil
         self.sampleRate = sampleRate
         self.channels = channels
         self.bytesWritten = 0
         self.buffersSinceHeaderUpdate = 0
         self.loggedHeaderUpdateFailure = false
+        needsAppendSeek = false
 
-        // Create the file
-        let fileManager = FileManager.default
-        guard fileManager.createFile(atPath: url.path, contents: nil, attributes: nil) else {
-            throw WAVWriterError.fileCreationFailed
-        }
-
-        // Open file handle
+        let handle: FileHandle
         do {
-            fileHandle = try openForWriting(url)
+            handle = try openForWriting(url)
         } catch {
             throw WAVWriterError.fileCreationFailed
         }
+        fileHandle = handle
+        createdFile = RecordingDrag(url: url, descriptor: handle.fileDescriptor)
 
         // Write initial WAV header (will be updated in finalize())
         do {
@@ -171,6 +171,7 @@ nonisolated class WAVWriter: AudioFileEncoder {
             // Not open: a buffer must not be appended to a file with no header.
             try? fileHandle?.close()
             fileHandle = nil
+            createdFile?.discardUnfinishedFile()
             throw error
         }
     }
@@ -240,6 +241,10 @@ nonisolated class WAVWriter: AudioFileEncoder {
         }
 
         do {
+            if needsAppendSeek {
+                try fileHandle.seekToEnd()
+                needsAppendSeek = false
+            }
             try fileHandle.write(contentsOf: data)
         } catch {
             throw WAVWriterError.fileWriteFailed
@@ -277,7 +282,8 @@ nonisolated class WAVWriter: AudioFileEncoder {
             // The seek to 0 may have succeeded before the write failed. Left
             // there, the next buffer would overwrite the header and then the
             // start of the take, and every write after it would "succeed".
-            _ = try? fileHandle.seekToEnd()
+            // Require a successful seek before accepting another buffer.
+            needsAppendSeek = true
             if !loggedHeaderUpdateFailure {
                 loggedHeaderUpdateFailure = true
                 Log.recorder.error(
@@ -287,28 +293,17 @@ nonisolated class WAVWriter: AudioFileEncoder {
         }
     }
 
-    /// Finalize WAV file and update header with correct sizes
-    /// - Throws: WAVWriterError if finalization fails
+    /// The original descriptor follows a rename. Reopening the URL here could
+    /// write the header into a different recording that now has the same name.
     func finalize() throws {
-        guard let fileHandle = fileHandle, let fileURL = fileURL else {
-            throw WAVWriterError.fileNotOpen
-        }
-
-        // Close the file
-        try? fileHandle.close()
+        guard let handle = fileHandle else { throw WAVWriterError.fileNotOpen }
         self.fileHandle = nil
-
-        // Re-open for reading and writing to update header
         do {
-            let handle = try openForUpdating(fileURL)
-            defer { try? handle.close() }
-
-            // Seek to beginning and update header with actual data size
             try handle.seek(toOffset: 0)
-
-            let headerData = createWAVHeader(dataSize: currentDataSize)
-            try handle.write(contentsOf: headerData)
+            try handle.write(contentsOf: createWAVHeader(dataSize: currentDataSize))
+            try handle.close()
         } catch {
+            try? handle.close()
             throw WAVWriterError.fileWriteFailed
         }
     }

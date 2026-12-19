@@ -101,13 +101,16 @@ nonisolated final class MockAudioFileWriting: AudioFileWriting, @unchecked Senda
     /// If set, `startRecording(to:format:)` throws this — models the encoder
     /// failing to open its file (BL-171a).
     var startError: Error?
+    private(set) var createdFile: RecordingDrag?
     /// Runs at the file-creation boundary, before a possible encoder failure.
     var onStart: ((URL) throws -> Void)?
 
     func startRecording(to fileURL: URL, format: AudioFormat) throws {
         startCount += 1
         lastStartFormat = format
+        createdFile = nil
         try onStart?(fileURL)
+        createdFile = RecordingDrag(url: fileURL)
         if let startError { throw startError }
         recording = true
     }
@@ -307,6 +310,9 @@ final class MockSaveLocationProviding: SaveLocationProviding {
     func reset() {
         resetCount += 1
         configuredDirectory = nil
+        resolvedDirectory = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser
+        isConfiguredLocationUnavailable = false
     }
 }
 

@@ -37,6 +37,7 @@ struct WriteFailureTests {
     /// the shape of a disk filling up or a destination disappearing mid-take.
     /// Counts accepted writes so a test can assert the partial take's real size.
     private final class FailingWriteEncoder: AudioFileEncoder {
+        let createdFile: RecordingDrag? = nil
         struct Boom: Error, Equatable {}
         private let throwAfter: Int
         private let failure: any Error

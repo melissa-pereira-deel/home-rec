@@ -51,7 +51,8 @@ struct WAVHeaderWriteFailureTests {
     /// A handle on `url` that can only read, so any write through it fails with
     /// EBADF — the stand-in for a full or vanished volume.
     private static func readOnlyHandle(_ url: URL) throws -> FileHandle {
-        try FileHandle(forReadingFrom: url)
+        try WAVWriter.createOutput(url).close()
+        return try FileHandle(forReadingFrom: url)
     }
 
     /// Makes `descriptor` read-only for the duration of `body`, then restores
@@ -85,6 +86,7 @@ struct WAVHeaderWriteFailureTests {
         #expect(throws: WAVWriterError.fileWriteFailed) {
             try writer.createFile(at: url, sampleRate: 48000, channels: 2)
         }
+        #expect(!FileManager.default.fileExists(atPath: url.path))
         // A writer whose header never landed is not open: a stray buffer is
         // refused rather than appended to a file with no header.
         #expect(throws: WAVWriterError.fileNotOpen) {
@@ -98,14 +100,25 @@ struct WAVHeaderWriteFailureTests {
     func finalHeaderFailureThrows() throws {
         let url = tempURL()
         defer { try? FileManager.default.removeItem(at: url) }
-        let writer = WAVWriter(openForUpdating: Self.readOnlyHandle)
+        var takeHandle: FileHandle?
+        let writer = WAVWriter(openForWriting: { url in
+            let handle = try WAVWriter.createOutput(url)
+            takeHandle = handle
+            return handle
+        })
 
         try writer.createFile(at: url, sampleRate: 48000, channels: 2)
         try writer.writeBuffer(makeBuffer())
 
+        // Stop owns and closes this descriptor, so do not restore it afterwards.
+        let descriptor = try #require(takeHandle).fileDescriptor
+        let readOnly = try FileHandle(forReadingFrom: url)
+        defer { try? readOnly.close() }
+        try #require(dup2(readOnly.fileDescriptor, descriptor) == descriptor)
         #expect(throws: WAVWriterError.fileWriteFailed) {
             try writer.finalize()
         }
+        #expect(throws: WAVWriterError.fileNotOpen) { try writer.finalize() }
         // The audio itself is still on disk for Recover to repair.
         let size = try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int
         #expect(size == 44 + 4096)
@@ -119,7 +132,7 @@ struct WAVHeaderWriteFailureTests {
         defer { try? FileManager.default.removeItem(at: url) }
         var takeHandle: FileHandle?
         let writer = WAVWriter(openForWriting: { url in
-            let handle = try FileHandle(forWritingTo: url)
+            let handle = try WAVWriter.createOutput(url)
             takeHandle = handle
             return handle
         })
@@ -152,7 +165,7 @@ struct WAVHeaderWriteFailureTests {
         defer { try? FileManager.default.removeItem(at: url) }
         var takeHandle: FileHandle?
         let writer = WAVWriter(openForWriting: { url in
-            let handle = try FileHandle(forWritingTo: url)
+            let handle = try WAVWriter.createOutput(url)
             takeHandle = handle
             return handle
         })
