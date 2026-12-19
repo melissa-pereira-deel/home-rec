@@ -23,8 +23,9 @@ the main window and menu bar popover.
 Use the [main window banner](../HomeRec/HomeRec/RecorderView.swift) for a
 dismissible installation advisory while the recorder is ready. The window
 supplies the message from `InstallLocation.explanation` and a dismiss action.
-Keep these as the only inputs. The standard message is “Home Rec isn't in
-your Applications folder.” Preserve the specific instructions on a read-only
+Keep these as the only inputs. Suppress “Home Rec isn't in your Applications
+folder.” for both `/Applications` and `~/Applications`, including their
+subfolders. Preserve the specific instructions on a read-only
 volume and let the text wrap. Permission guidance and blocking installation
 errors keep their own recovery controls. Keep the advisory out of the popover
 and live recording view.

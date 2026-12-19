@@ -236,11 +236,12 @@ below. A Debug build cannot answer it.
       with another file at the same path and reopen. Drag must be unavailable.
       Move the replacement away and click Show in Finder. The row disappears
       and stays gone after relaunch.
-- [ ] **Installation notice** — launch a release build from a writable folder
-      outside /Applications with permission granted. Check the compact amber
-      banner above the headline, a 40 pt gap and a centered message. Dismiss
-      it and verify Record stays put. Check that the read-only message wraps
-      and the disk-image block still provides recovery.
+- [ ] **Installation notice** — launch a release build with recording permission
+      from both `/Applications` and `~/Applications`. Neither should show a
+      location notice. Launch from a writable folder such as Downloads and
+      check the compact amber banner above the headline, a 40 pt gap and a
+      centered message. Dismiss it and verify Record stays put. Check that
+      the read-only message wraps and the disk-image block still provides recovery.
 - [ ] **Recording control layout** — compare both sizes with the
       [action and icon guide](action-buttons.md). Check a long folder name,
       exactly one folder and chevron, a centered filename above a text-only

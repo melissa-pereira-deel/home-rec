@@ -34,13 +34,34 @@ struct InstallLocationTests {
         #expect(InstallLocation.classify(url) == .applications)
     }
 
-    /// `~/Applications` is a deliberate, legitimate choice. It must land in the
-    /// soft tier — treating it like translocation is exactly the conflation that
-    /// teaches users to ignore the warning that matters.
-    @Test("Bundle in ~/Applications classifies as elsewhere, not applications")
-    func userApplications() {
-        let url = URL(fileURLWithPath: "/Users/someone/Applications/Home Rec.app")
+    @Test("The user's Applications folder and its subfolders need no notice", arguments: [
+        "Applications/Home Rec Preview.app",
+        "Applications/Audio/Home Rec.app"
+    ])
+    func userApplications(relativePath: String) {
+        let url = URL.homeDirectory.appending(path: relativePath)
+        let provider = BundleInstallLocation(bundleURL: url, isDebugBuild: false) { _ in false }
+        #expect(provider.location == .applications)
+        #expect(provider.location.explanation == nil)
+    }
+
+    @Test("Lookalike folders still show the installation notice", arguments: [
+        "Applications Backup/Home Rec.app",
+        "Downloads/Applications/Home Rec.app",
+        "Applications/../Downloads/Home Rec.app"
+    ])
+    func lookalikeFolders(relativePath: String) {
+        let url = URL.homeDirectory.appending(path: relativePath)
         #expect(InstallLocation.classify(url) == .elsewhere(url))
+    }
+
+    @Test("Only the current user's Applications folder is recognized alongside the system folder")
+    func currentUserOnly() {
+        let home = URL(filePath: "/Volumes/Accounts/Alex")
+        let own = home.appending(path: "Applications/Home Rec.app")
+        let other = URL(filePath: "/Volumes/Accounts/Sam/Applications/Home Rec.app")
+        #expect(InstallLocation.classify(own, homeDirectory: home) == .applications)
+        #expect(InstallLocation.classify(other, homeDirectory: home) == .elsewhere(other))
     }
 
     @Test("A Gatekeeper AppTranslocation path classifies as translocated")
@@ -61,6 +82,7 @@ struct InstallLocationTests {
     @Test("Read-only volumes block updates even under Applications or build paths", arguments: [
         "/Volumes/Home Rec/Home Rec.app",
         "/Applications/Home Rec.app",
+        URL.homeDirectory.appending(path: "Applications/Home Rec.app").path,
         "/tmp/custom-mount/Home Rec.app",
         "/Volumes/External/Build/Products/Debug/HomeRec.app"
     ])
@@ -454,7 +476,7 @@ struct InstallLocationTests {
     @Test("A bundle elsewhere notes but never blocks, and the note can be dismissed for good")
     func elsewhereNotesButNeverBlocks() async {
         let controller = MockRecordingControlling()
-        let url = URL(fileURLWithPath: "/Users/someone/Applications/Home Rec.app")
+        let url = URL(fileURLWithPath: "/Users/someone/Downloads/Home Rec.app")
         let viewModel = makeViewModel(.elsewhere(url), controller: controller)
 
         #expect(viewModel.installNotice != nil)
