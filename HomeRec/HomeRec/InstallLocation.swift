@@ -19,14 +19,13 @@ import os
 
 /// Where the running bundle lives, in the only terms that change behaviour.
 nonisolated enum InstallLocation: Equatable, Sendable {
-    /// Inside the system `/Applications` tree — the intended, TCC-stable home.
+    /// Inside `/Applications` or the current user’s `~/Applications` tree.
     case applications
     /// Gatekeeper path-randomised the bundle. Permission cannot persist. Hard block.
     case translocated
     /// A disk image or other read-only volume. Recording works; updating cannot.
     case readOnlyVolume
-    /// A real, stable path that simply isn't `/Applications` (`~/Applications`, a
-    /// custom folder). Legitimate, and TCC handles it fine — never a block.
+    /// A stable path outside both Applications folders. Only a dismissible note.
     case elsewhere(URL)
     /// A build running out of Xcode's build products. Never warn: nagging on every
     /// run is how a warning gets disabled out of irritation within a week.
@@ -51,11 +50,6 @@ nonisolated enum InstallLocation: Equatable, Sendable {
     /// what CI and scripted builds produce.
     private static let developerMarkers = ["/DerivedData/", "/Build/Products/"]
 
-    /// The system applications folder. `~/Applications` deliberately does **not**
-    /// match — it is a legitimate choice that gets the soft treatment, not the
-    /// blocked one.
-    private static let applicationsPrefix = "/Applications/"
-
     /// Classify a bundle URL.
     ///
     /// Pure: the provider supplies volume and build traits; no filesystem access
@@ -65,7 +59,8 @@ nonisolated enum InstallLocation: Equatable, Sendable {
     nonisolated static func classify(
         _ bundleURL: URL,
         volumeIsReadOnly: Bool? = nil,
-        isDebugBuild: Bool = false
+        isDebugBuild: Bool = false,
+        homeDirectory: URL = .homeDirectory
     ) -> InstallLocation {
         let path = bundleURL.path
 
@@ -78,7 +73,11 @@ nonisolated enum InstallLocation: Equatable, Sendable {
         if isDebugBuild || developerMarkers.contains(where: { path.contains($0) }) {
             return .developerBuild
         }
-        if path.hasPrefix(applicationsPrefix) {
+        // Normalize dot segments and require a directory boundary so a sibling
+        // such as "Applications Backup" still gets the notice.
+        let installPath = bundleURL.standardized.path
+        let applications = "/Applications/"
+        if installPath.hasPrefix(applications) || installPath.hasPrefix(homeDirectory.path + applications) {
             return .applications
         }
         return .elsewhere(bundleURL)
