@@ -22,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Home Rec now recognizes both `/Applications` and `~/Applications`, so Preview no longer shows an installation warning in its default folder.
+- WAV header write failures no longer crash Home Rec. If a take cannot start or finish, Home Rec shows an error.
+- Renaming a WAV during recording no longer leaves its final header in a different file. If recording fails to start, cleanup checks that the unfinished file still belongs to that take.
+- **Save to** shows Desktop while your chosen folder is unavailable. Home Rec remembers your choice and uses it again when it returns.
 
 ## [1.2.0] - 2026-11-16
 

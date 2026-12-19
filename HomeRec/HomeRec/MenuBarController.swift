@@ -228,6 +228,7 @@ class MenuBarController: NSObject {
         if popover.isShown {
             popover.performClose(sender)
         } else if let button = statusItem.button {
+            if viewModel.showsSettingsShelf { viewModel.refreshSaveLocationDisplay() }
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
             // Make the popover window key so it can receive input
             popover.contentViewController?.view.window?.makeKey()

@@ -248,6 +248,17 @@ struct RecorderViewModelTests {
         #expect(second.showOnboarding)
     }
 
+    @Test("An output creation failure offers a folder choice instead of audio playback advice",
+          arguments: [WAVWriterError.fileCreationFailed, .fileWriteFailed])
+    func outputFailureAtStart(error: WAVWriterError) async {
+        let controller = MockRecordingControlling()
+        controller.startError = error
+        let model = makeViewModel(controller: controller)
+        await model.startRecording()
+        #expect(model.state == .error(.outputCreationFailed))
+        #expect(model.recoverySuggestion == .chooseFolder)
+    }
+
     @Test("An unavailable save folder records to Desktop with a non-blocking notice")
     func unavailableSaveLocationShowsNoticeWhileRecording() async {
         let gone = FileManager.default.temporaryDirectory

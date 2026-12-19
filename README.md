@@ -33,7 +33,7 @@ Home Rec is a lightweight macOS app that captures system audio output and saves 
 - **Menu bar popover** — Persistent menu bar icon with compact controls. Record, stop, reveal in Finder without switching windows.
 - **One dark, glass interface** — The window is a single sheet of glass over your desktop, with no title bar, and the brand, format and settings collected in a header. **Home Rec does not follow your Mac's light or dark setting: it is always dark.** That is deliberate and there is no light version planned. Your menu bar, the menu-bar icon, and the menus that drop out of it are untouched and still follow your system.
 - **Background recording** — Close the main window, keep recording from the menu bar. App stays alive until you Quit.
-- **Choose where recordings go** — Configurable save location (defaults to Desktop). Falls back gracefully if the chosen folder disappears.
+- **Choose where recordings go** — Choose a folder or use Desktop. If your folder becomes unavailable, **Save to** shows Desktop until the folder returns.
 - **Drag recordings into your DAW** — Drag the filename above **Show in Finder** from the main window or menu bar popover into another app to copy your latest recording.
 - **Stream-failure recovery** — If macOS revokes capture mid-recording (permission flipped off, display sleep, another app grabs the device), Home Rec detects it, transitions to an error state, and **finalizes the partial WAV** so audio captured before the failure is preserved.
 - **Crash/quit-safe WAV** — The header is rewritten every ~0.7s so a force-quit or kernel panic still leaves a playable file.

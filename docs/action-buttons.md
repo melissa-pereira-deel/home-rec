@@ -52,7 +52,7 @@ if viewModel.showsRecordingControls {
 | Prop or model input | Contract |
 |---|---|
 | `compact: Bool` | Required on both views. Pass the same value through to the file action. Use true only for the menu bar popover. |
-| `saveLocationName`, `hasCustomSaveLocation` | Supply the folder name and whether to offer Reset to Desktop. Keep “Save to” fixed. Truncate only the folder name in the middle on one line. |
+| `saveLocationName`, `hasCustomSaveLocation`, `unavailableFolderName` | Show the effective folder. During fallback, identify the unavailable folder inside the menu and in the help text. Keep Reset to Desktop available while a custom choice is saved. Keep “Save to” fixed. Truncate only the folder name in the middle on one line. |
 | `url: URL` | Pass `lastRecordingURL` when present. It supplies the filename for accessibility and details. |
 | `drag: RecordingDrag?` | Pass `model.recordingDrag` unchanged. A nil value leaves reveal available. Never synthesize eligibility from a remembered path. |
 | `reveal: () -> Void` | Call `model.revealInFinder()` once for the same file. A drag must never invoke it. |
@@ -127,9 +127,11 @@ actions instead of leaving disabled placeholders. Neither has a loading variant.
 [LastRecordingStore](../HomeRec/HomeRec/LastRecordingStore.swift) saves the
 encoder's file identity only for a successfully finished, verified take.
 Check it against the saved path and the readable file on launch and again
-at drag start. Keep file checks out of view rendering. If an earlier build
-saved only a path, a take failed, or verification fails, keep Show in Finder
-available for an existing file. Never infer drag eligibility from its name.
+at drag start. Recheck a known identity before revealing the file. Clear
+the row on launch or reveal if the original file has been replaced. Keep
+file checks out of view rendering. A path from an older build or a failed
+take can still offer Show in Finder for an existing file. Never infer drag
+eligibility from its name.
 
 Keep the filename target and tooltip anchor fixed. Animate only the capsule
 using the Glass hover token (120 ms). With Reduce Motion enabled, skip the

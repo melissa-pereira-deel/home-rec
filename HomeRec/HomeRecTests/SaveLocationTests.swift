@@ -9,6 +9,7 @@
 
 import Testing
 import Foundation
+import AppKit
 @testable import HomeRec
 
 @MainActor
@@ -28,6 +29,38 @@ struct SaveLocationTests {
     private var desktop: URL {
         FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser
+    }
+
+    @Test("The displayed destination follows the writable folder and remembers the preference")
+    func displayFollowsAvailability() async throws {
+        let suite = "destination-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let folder = makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let manager = SaveLocationManager(defaults: defaults)
+        manager.setSaveDirectory(folder)
+        let center = NotificationCenter()
+        let model = RecorderViewModel(controller: MockRecordingControlling(),
+                                      permissions: MockPermissionProviding(),
+                                      clock: ManualClock(), saveLocation: manager,
+                                      audioSource: MockAudioSourceProviding(),
+                                      installLocation: MockInstallLocationProviding(),
+                                      defaults: defaults, notificationCenter: center)
+        #expect(model.saveLocationName == folder.lastPathComponent)
+        try FileManager.default.removeItem(at: folder)
+        center.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+        await waitUntil("fallback on activation") { model.saveLocationPath == self.desktop.path }
+        #expect(model.saveLocationName == desktop.lastPathComponent)
+        #expect(model.unavailableFolderName == folder.lastPathComponent)
+        #expect(model.hasCustomSaveLocation)
+        #expect(manager.configuredDirectory?.path == folder.path)
+        #expect(model.saveLocationHelp.contains(folder.lastPathComponent))
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        model.refreshSaveLocationDisplay()
+        #expect(model.saveLocationPath == folder.path)
+        #expect(model.unavailableFolderName == nil)
+        #expect(model.saveLocationHelp == folder.path)
     }
 
     // MARK: - Persistence

@@ -120,13 +120,13 @@ struct LastRecordingTests {
         f.relaunchedStore().save(url, drag: drag)
         let other = try f.makeFile("other.wav")
         f.defaults.set(other.path, forKey: "lastRecordingPath")
-        #expect(f.relaunchedStore().load()?.drag == nil)
+        #expect(f.relaunchedStore().load() == nil)
 
-        f.defaults.set(url.path, forKey: "lastRecordingPath")
+        f.relaunchedStore().save(url, drag: drag)
         let original = f.directory.appendingPathComponent("original.wav")
         try FileManager.default.moveItem(at: url, to: original)
         try FileManager.default.createSymbolicLink(at: url, withDestinationURL: original)
-        #expect(f.makeViewModel(MockRecordingControlling()).recordingDrag == nil)
+        #expect(f.makeViewModel(MockRecordingControlling()).lastRecordingURL == nil)
     }
 
     // MARK: - The view model
@@ -154,7 +154,9 @@ struct LastRecordingTests {
         try FileManager.default.moveItem(at: controller.fileURL, to: f.directory.appendingPathComponent("moved.wav"))
         _ = try f.makeFile("take.wav")
         #expect(RecordedFileView.pasteboardItem(for: drag) == nil)
-        #expect(f.makeViewModel(MockRecordingControlling()).recordingDrag == nil)
+        #expect(f.makeViewModel(MockRecordingControlling()).lastRecordingURL == nil)
+        relaunched.revealInFinder()
+        #expect(relaunched.lastRecordingURL == nil)
     }
 
     @Test("A take that is still open is not remembered over the last closed one")

@@ -40,10 +40,20 @@ class RecorderViewModel: ObservableObject {
     @Published private var completedRecording: RecordingDrag?
     @Published var permissionStatus: PermissionStatus = .notDetermined
     @Published var waveformSamples: [Float] = Array(repeating: 0, count: 200)
-    /// Display name of the current save location (folder name, or "Desktop").
-    @Published private(set) var saveLocationName: String = "Desktop"
-    /// Whether a non-default save location is configured (controls the Reset affordance).
-    @Published private(set) var hasCustomSaveLocation = false
+    /// Publish the effective folder and preference together. A disconnected
+    /// drive changes where we save without clearing the chosen folder.
+    private struct Destination: Equatable {
+        let configured: URL?
+        let resolved: URL
+    }
+    @Published private var destination: Destination
+    var saveLocationName: String { destination.resolved.lastPathComponent }
+    var saveLocationPath: String { destination.resolved.path }
+    var hasCustomSaveLocation: Bool { destination.configured != nil }
+    var unavailableFolderName: String? {
+        guard let folder = destination.configured, folder.path != saveLocationPath else { return nil }
+        return folder.lastPathComponent
+    }
 
     /// The output format for new recordings (BL-015). Captured at record start —
     /// it can't change mid-recording (the shelf is hidden then). Persisted across
@@ -163,8 +173,10 @@ class RecorderViewModel: ObservableObject {
         return text
     }
 
-    /// Full path of the current save location, for tooltips / accessibility.
-    var saveLocationPath: String { saveLocation.resolvedDirectory.path }
+    var saveLocationHelp: String {
+        guard let unavailableFolderName else { return saveLocationPath }
+        return "“\(unavailableFolderName)” is unavailable. Saving to \(saveLocationPath) until it returns."
+    }
 
     // MARK: - Private Properties
 
@@ -314,6 +326,8 @@ class RecorderViewModel: ObservableObject {
         self.installNoticePresenter = installNoticePresenter
         let resolvedSaveLocation = saveLocation ?? SaveLocationManager(defaults: defaults)
         self.saveLocation = resolvedSaveLocation
+        self.destination = Destination(configured: resolvedSaveLocation.configuredDirectory,
+                                       resolved: resolvedSaveLocation.resolvedDirectory)
         // Resolved once and handed to the controller, so the menu's writes and the
         // controller's reads are the same object (see `audioSource` above).
         let resolvedAudioSource = audioSource ?? AudioSourceManager(defaults: defaults)
@@ -337,7 +351,6 @@ class RecorderViewModel: ObservableObject {
         self.controller.onWriteError = { [weak self] reason in
             self?.handleWriteFailure(reason)
         }
-        refreshSaveLocationDisplay()
         // Re-probe permission whenever the app regains focus, so granting Screen
         // Recording in System Settings takes effect without a relaunch (BL-040).
         //
@@ -352,6 +365,9 @@ class RecorderViewModel: ObservableObject {
         ) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
+                if self.hasCustomSaveLocation && self.showsSettingsShelf {
+                    self.refreshSaveLocationDisplay()
+                }
                 // Only re-probe once the user has actually gone looking for the
                 // permission. Launch, and any idle activation before then, stays
                 // silent — the app wanting to know its own state is never a reason
@@ -597,6 +613,9 @@ class RecorderViewModel: ObservableObject {
             invalidatePermissionProbe()
             permissionStatus = .denied
             transition(to: .idle)
+        } catch WAVWriterError.fileCreationFailed, WAVWriterError.fileWriteFailed,
+                FLACEncoderError.setupFailed, M4AEncoderError.setupFailed {
+            transition(to: .error(.outputCreationFailed))
         } catch RecordingControllerError.insufficientDiskSpace {
             Log.recorder.error("Refusing to record: insufficient disk space")
             transition(to: .error(.diskFull))
@@ -665,7 +684,11 @@ class RecorderViewModel: ObservableObject {
             outcome = .error(Self.recordingCloseError(error))
         }
         pendingFailure = nil
-        if outcome == .idle, let file, file.canStartDrag() {
+        if let file, !file.isAtOriginalPath {
+            // The take may have been renamed during recording. Do not offer
+            // the unrelated file now at its old location, even for Reveal.
+            lastRecordingURL = nil
+        } else if outcome == .idle, let file, file.canStartDrag() {
             completedRecording = file
         }
         // Persist before announcing the safe transition to Sparkle.
@@ -693,7 +716,8 @@ class RecorderViewModel: ObservableObject {
         // The row can now outlive the launch that made it, so the file has had
         // days to be moved. Finder cannot select a file that is not there; take
         // the row away rather than keep offering a Reveal that cannot work.
-        guard FileManager.default.fileExists(atPath: url.path) else {
+        guard FileManager.default.fileExists(atPath: url.path),
+              completedRecording?.isAtOriginalPath != false else {
             Log.recorder.info("Reveal: the last recording is no longer where it was saved")
             completedRecording = nil
             lastRecordingURL = nil
@@ -1031,7 +1055,7 @@ class RecorderViewModel: ObservableObject {
         recoverySuggestion = nil
         transition(to: .error(failure), presentingError: false)
 
-        let url = lastRecordingURL
+        let file = controller.recordingFile
         failureTeardown = Task { [weak self] in
             guard let self else { return }
             let outcome: RecorderError
@@ -1042,7 +1066,8 @@ class RecorderViewModel: ObservableObject {
                 Log.recorder.error("Could not finalize the failed take: \(error.localizedDescription, privacy: .public)")
                 outcome = Self.recordingCloseError(error)
             }
-            lastRecordingStore?.save(url)
+            if let file, !file.isAtOriginalPath { lastRecordingURL = nil }
+            lastRecordingStore?.save(lastRecordingURL)
             // A user retry may already be waiting in .starting. Its state
             // belongs to the next take, so only update the error still shown.
             if case .error = state {
@@ -1130,9 +1155,11 @@ class RecorderViewModel: ObservableObject {
     }
 
     /// Refresh the published save-location display from the provider.
-    private func refreshSaveLocationDisplay() {
-        saveLocationName = saveLocation.configuredDirectory?.lastPathComponent ?? "Desktop"
-        hasCustomSaveLocation = saveLocation.configuredDirectory != nil
+    /// Resolve on lifecycle events, never while drawing a waveform or menu.
+    func refreshSaveLocationDisplay() {
+        let next = Destination(configured: saveLocation.configuredDirectory,
+                               resolved: saveLocation.resolvedDirectory)
+        if next != destination { destination = next }
     }
 
     /// Read the persisted format, falling back to `.wav` when the stored value is
