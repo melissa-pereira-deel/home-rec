@@ -7,6 +7,7 @@
 
 import Foundation
 import AVFoundation
+import os
 
 /// Errors that can occur during WAV file writing
 enum WAVWriterError: Error, LocalizedError, Equatable {
@@ -106,14 +107,33 @@ nonisolated class WAVWriter: AudioFileEncoder {
     /// caller can widen the window the format itself imposes.
     let effectiveMaxDataBytes: UInt32
 
-    init(maxDataBytes: UInt32 = WAVWriter.maximumDataBytes) {
+    /// Opens the handle `createFile` writes the take through.
+    private let openForWriting: (URL) throws -> FileHandle
+    /// Opens the handle `finalize` re-opens to stamp the authoritative header.
+    private let openForUpdating: (URL) throws -> FileHandle
+
+    /// The two openers are injectable for one reason: a unit test cannot fill a
+    /// disk, but it can hand the writer a handle whose writes fail, and that is
+    /// the only way to prove a failed header write is reported rather than fatal.
+    /// The defaults are exactly the calls this writer has always made.
+    init(
+        maxDataBytes: UInt32 = WAVWriter.maximumDataBytes,
+        openForWriting: @escaping (URL) throws -> FileHandle = { try FileHandle(forWritingTo: $0) },
+        openForUpdating: @escaping (URL) throws -> FileHandle = { try FileHandle(forUpdating: $0) }
+    ) {
         self.effectiveMaxDataBytes = min(maxDataBytes, WAVWriter.maximumDataBytes)
+        self.openForWriting = openForWriting
+        self.openForUpdating = openForUpdating
     }
 
     /// Rewrite the header in place after this many buffers (~0.7s at 48kHz) so the
     /// on-disk file stays playable even if `finalize()` never runs (crash/force-quit).
     static let headerUpdateInterval = 32
     private var buffersSinceHeaderUpdate = 0
+    /// Whether this take has already logged a failed in-place header rewrite.
+    /// The rewrite runs every ~0.7 s, so a lasting failure would otherwise log
+    /// on every attempt.
+    private var loggedHeaderUpdateFailure = false
 
     // MARK: - Public Methods
 
@@ -129,6 +149,7 @@ nonisolated class WAVWriter: AudioFileEncoder {
         self.channels = channels
         self.bytesWritten = 0
         self.buffersSinceHeaderUpdate = 0
+        self.loggedHeaderUpdateFailure = false
 
         // Create the file
         let fileManager = FileManager.default
@@ -138,13 +159,20 @@ nonisolated class WAVWriter: AudioFileEncoder {
 
         // Open file handle
         do {
-            fileHandle = try FileHandle(forWritingTo: url)
+            fileHandle = try openForWriting(url)
         } catch {
             throw WAVWriterError.fileCreationFailed
         }
 
         // Write initial WAV header (will be updated in finalize())
-        try writeWAVHeader(dataSize: 0)
+        do {
+            try writeWAVHeader(dataSize: 0)
+        } catch {
+            // Not open: a buffer must not be appended to a file with no header.
+            try? fileHandle?.close()
+            fileHandle = nil
+            throw error
+        }
     }
 
     /// Write audio buffer to file
@@ -230,14 +258,32 @@ nonisolated class WAVWriter: AudioFileEncoder {
     /// Overwrite the 44-byte header with the current data size, then seek back to
     /// the end so appending continues. Best-effort: `finalize()` writes the
     /// authoritative header.
-    private func updateHeaderInPlace() {
+    ///
+    /// A failure here never ends the take by itself. The rewrite only keeps a
+    /// crash-interrupted file playable; the audio is the data writes, and the
+    /// next one of those decides whether the take can go on. Internal rather
+    /// than private so a test can make this step alone fail.
+    func updateHeaderInPlace() {
         guard let fileHandle = fileHandle else { return }
         do {
             try fileHandle.seek(toOffset: 0)
-            fileHandle.write(createWAVHeader(dataSize: currentDataSize))
+            // Throwing, like every write here: the nonthrowing `write(_:)`
+            // raises an Objective-C exception on a failed write, which Swift
+            // cannot catch, so this `catch` was never reached and the app died
+            // mid-take instead.
+            try fileHandle.write(contentsOf: createWAVHeader(dataSize: currentDataSize))
             try fileHandle.seekToEnd()
         } catch {
-            // Ignore; the next periodic update or finalize() will correct the header.
+            // The seek to 0 may have succeeded before the write failed. Left
+            // there, the next buffer would overwrite the header and then the
+            // start of the take, and every write after it would "succeed".
+            _ = try? fileHandle.seekToEnd()
+            if !loggedHeaderUpdateFailure {
+                loggedHeaderUpdateFailure = true
+                Log.recorder.error(
+                    "WAV header update failed mid-recording: \(error.localizedDescription, privacy: .public)"
+                )
+            }
         }
     }
 
@@ -254,14 +300,14 @@ nonisolated class WAVWriter: AudioFileEncoder {
 
         // Re-open for reading and writing to update header
         do {
-            let handle = try FileHandle(forUpdating: fileURL)
+            let handle = try openForUpdating(fileURL)
             defer { try? handle.close() }
 
             // Seek to beginning and update header with actual data size
             try handle.seek(toOffset: 0)
 
             let headerData = createWAVHeader(dataSize: currentDataSize)
-            handle.write(headerData)
+            try handle.write(contentsOf: headerData)
         } catch {
             throw WAVWriterError.fileWriteFailed
         }
@@ -278,7 +324,11 @@ nonisolated class WAVWriter: AudioFileEncoder {
         }
 
         let headerData = createWAVHeader(dataSize: dataSize)
-        fileHandle.write(headerData)
+        do {
+            try fileHandle.write(contentsOf: headerData)
+        } catch {
+            throw WAVWriterError.fileWriteFailed
+        }
     }
 
     /// `bytesWritten` narrowed for the header fields.
