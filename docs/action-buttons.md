@@ -9,7 +9,7 @@ to Music, then drag the Desktop take into an editor. Keep the destination, filen
 | Intent | Component | Icon rule | What the caller controls |
 |---|---|---|---|
 | Start or stop a take | `GlassPillButton` with `.primary` | Use one leading `record.circle` or `stop.circle.fill` to identify the transport state. Keep the verb. | Title, symbol, size, full width, loading, action |
-| Correct a problem, offer an alternative, or dismiss | `GlassPillButton` with `.primaryNeutral`, `.secondary`, or `.tertiary` respectively | Default to text. Omit icons for Open System Settings, installation recovery, and Dismiss. | Same pill props, with emphasis chosen by rank |
+| Correct a problem, offer an alternative, or dismiss | `GlassPillButton` with `.primaryNeutral`, `.secondary`, or `.tertiary` respectively | Default to text. Omit icons for Allow access, Open System Settings, installation recovery, and Dismiss. | Same pill props, with emphasis chosen by rank |
 | Choose a destination for future takes | `RecordingControls` destination menu | Fixed leading `folder` and trailing `chevron.down`. Each conveys a different fact. Hide the duplicate system indicator. | Surface and current folder from the model |
 | Copy the last recording | `RecordedFileView` filename capsule | Text only. The system file icon appears during a drag. Omit handles and folder symbols. | Surface, file URL, optional drag identity |
 | Select the last file in Finder | `RecordedFileView` text button | Text only. No symbol, chevron, ellipsis, background or border. | Same surface and URL, reveal action |

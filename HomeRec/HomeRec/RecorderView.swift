@@ -47,6 +47,9 @@ struct RecorderView: View {
             // otherwise state the brand twice on one face.
             HStack(spacing: 10) {
                 GlassBrandLockup(size: .compact)
+                if let channel = PermissionKind.buildChannel {
+                    GlassMetaLabel(channel)
+                }
 
                 Spacer()
 

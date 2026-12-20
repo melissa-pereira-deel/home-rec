@@ -20,6 +20,9 @@ struct MenuBarPopoverView: View {
                     .aspectRatio(contentMode: .fit)
                     .frame(width: 32, height: 32)
 
+                if let channel = PermissionKind.buildChannel {
+                    GlassMetaLabel(channel)
+                }
                 Spacer()
 
                 OverflowMenuButton()
@@ -114,6 +117,7 @@ struct MenuBarPopoverView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 PermissionActions(size: .medium)
+                    .frame(maxWidth: .infinity)
             } else {
                 GlassPillButton(
                     viewModel.isRecording ? "Stop recording" : "Start recording",
@@ -139,6 +143,8 @@ struct MenuBarPopoverView: View {
         // and a second material would read as mud. What an opaque fill actually
         // does is *cover* that vibrancy, so the popover came out visibly darker
         // than the window it belongs to — the app looking like two apps.
+        .onAppear { viewModel.returnedFromSettings() }
+        .onDisappear { viewModel.permissionPopoverClosed() }
         .background(GlassWindowGround())
         .homeRecTheme()
     }

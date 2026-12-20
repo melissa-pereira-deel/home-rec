@@ -159,10 +159,19 @@ toolchain — see above.
 - [ ] With production installed, run `scripts/build-preview.sh`. Open Preview
       and verify the exact name on onboarding, in the main window and in the
       menu bar. Launch alone should never prompt.
-- [ ] Open the privacy pane first, then choose Open System Settings in Preview.
-      Verify the upper list, the manual + instructions and Show this app in
-      Finder. Grant Preview only. Check again should detect access without
-      opening Settings or changing production’s grant.
+- [ ] On a clean test profile, choose **Allow access**. Leave the native
+      prompt up for at least five seconds. Home Rec must not launch Settings
+      independently or keep asking. Dismiss it and switch apps twice. Check
+      there are no new requests. Use the explicit **Open System Settings**
+      fallback and verify the upper list, **Need help?**, manual + route and
+      **Show this app in Finder**. Grant only the named build.
+- [ ] Repeat via the native alert’s Settings button. Return to the window or
+      reopen the menu bar popover. Check for Start recording. A single visit
+      permits one check and at most two retries after completed denials.
+      Check again should work independently, with no automatic Settings launch.
+- [ ] Test with access already denied and a slow system response. Confirm
+      a delayed response cannot undo a newer grant. Verify Debug and Preview
+      identify themselves in the window and menu bar. Leave other grants intact.
 - [ ] With access off, use Quit and reopen. Only Preview should restart.
       With access granted, make and stop a recording. Quit Preview, build a
       changed revision with the same identity and record again. Confirm the

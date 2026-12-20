@@ -50,7 +50,7 @@ class MenuBarController: NSObject {
             viewModel?.setCaptureSource(source)
         }
         OverflowMenu.onRequestPermission = { [weak viewModel] in
-            viewModel?.openSystemSettings()
+            viewModel?.allowAccess()
         }
         // One factory for both surfaces — the popover's "•••" and the status
         // item's right-click render the identical menu, delegate included.

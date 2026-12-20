@@ -69,8 +69,10 @@ struct OnboardingView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 // Where to actually find it. Without this the line above sends
                 // people to the audio-only list, which doesn't contain Home Rec.
-                Label(PermissionKind.screenCapture.navigationHint, systemImage: "list.bullet")
-                    .fixedSize(horizontal: false, vertical: true)
+                if viewModel.permissionStatus != .granted {
+                    Label(PermissionKind.screenCapture.navigationHint, systemImage: "list.bullet")
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .font(.custom("Inter-Regular", size: 12, relativeTo: .caption))
             .foregroundColor(.secondary)

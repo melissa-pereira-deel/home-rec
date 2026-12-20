@@ -239,10 +239,14 @@ struct ReskinSnapshots {
             RecorderView().environmentObject(silent)
         }
 
-        // Permission not granted — the button carries "Open System Settings"
+        // Permission not granted — the button carries "Allow access"
         // and must not wear the record accent.
         let denied = makeViewModel(permission: .denied)
         write("window-05-permission-denied", size: Self.windowSize, contrast: contrast) {
+            RecorderView().environmentObject(denied)
+        }
+        await denied.requestPermission()
+        write("window-permission-recovery", size: Self.windowSize, contrast: contrast) {
             RecorderView().environmentObject(denied)
         }
 
@@ -311,6 +315,10 @@ struct ReskinSnapshots {
 
         let denied = makeViewModel(permission: .denied)
         write("popover-05-permission-denied", size: Self.popoverSize, contrast: contrast) {
+            MenuBarPopoverView().environmentObject(denied)
+        }
+        await denied.requestPermission()
+        write("popover-permission-recovery", size: Self.popoverSize, contrast: contrast) {
             MenuBarPopoverView().environmentObject(denied)
         }
     }

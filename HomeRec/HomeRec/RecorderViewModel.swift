@@ -75,22 +75,28 @@ class RecorderViewModel: ObservableObject {
     @Published private(set) var permissionCheckTimedOut = false
     @Published private(set) var isReopening = false
 
+    var permissionActionTitle: String {
+        if permissionStatus == .checkFailed { return "Check again" }
+        return hasSoughtPermission ? "Open System Settings" : "Allow access"
+    }
+
     var permissionGuidance: String {
         if isCheckingPermission { return "Checking Screen Recording access…" }
-        if permissionCheckTimedOut { return "macOS hasn’t responded yet. The app may take a moment to appear." }
-        if permissionStatus == .checkFailed { return "Couldn’t check access. Try again or quit and reopen." }
-        if hasSoughtPermission { return "Still waiting for Screen Recording access." }
+        if permissionCheckTimedOut { return "macOS hasn’t responded yet. Finish any open permission request." }
+        if permissionStatus == .checkFailed { return "Couldn’t check access. Try again or open Settings." }
+        if hasSoughtPermission { return "If no prompt appears, open System Settings." }
         return "Allow Screen Recording to capture audio only."
     }
 
     var canReopenForPermission: Bool {
-        !isReopening && !isQuitting && allowsProcessTermination &&
+        !isCheckingPermission && !isReopening && !isQuitting && allowsProcessTermination &&
             !installLocation.blocksRecording && permissionStatus != .granted
     }
 
     /// Launch the exact bundle, even when a different copy is registered with Launch Services.
     func reopenForPermission() async {
         guard canReopenForPermission else { return }
+        grantWatcher.cancel()
         isReopening = true
         defer { isReopening = false }
         let configuration = NSWorkspace.OpenConfiguration()
@@ -194,28 +200,13 @@ class RecorderViewModel: ObservableObject {
     private var recordingStartTime: Date?
     private var longRecordingWarned = false
     private var activationObserver: NSObjectProtocol?
-    /// Whether the user has done something that asks for permission.
-    ///
-    /// The activation re-probe exists for exactly one scenario — the user granted
-    /// in System Settings and came back (BL-040) — so it fires only once they have
-    /// been sent there. Counting activations instead ("skip the first, it must be
-    /// launch") makes correctness depend on whether SwiftUI built this object
-    /// before or after the launch activation, which is not contracted: on a
-    /// background launch (`open -g`, a login item) or late scene evaluation the
-    /// swallowed activation is a real return, and the grant goes unnoticed.
-    ///
-    /// Gating on resignation instead was considered and rejected: it re-probes any
-    /// ungranted return, so launch → switch to another app → switch back prompts
-    /// with no click behind it, which is the whole bug class (BL-085). What intent
-    /// gives up is noticing a *spontaneous* grant — a near-empty set, since an app
-    /// that has never probed is not listed in System Settings to be granted.
+    private var resignationObserver: NSObjectProtocol?
+    /// Drives the recovery UI. A past click alone never authorizes another probe.
     @Published private(set) var hasSoughtPermission = false
     /// In-flight permission probe, so overlapping callers share one result
     /// rather than racing to write `permissionStatus`. See `checkPermission()`.
     private var permissionProbe: Task<Void, Never>?
-    /// Watches for a grant made in System Settings while the app runs (BL-088).
-    /// Created on first use; started only from a user's own click.
-    private var grantWatcher: PermissionGrantWatcher?
+    private let grantWatcher: PermissionGrantWatcher
     /// Bumped whenever an authoritative observation writes `permissionStatus`.
     /// A probe that was issued before the bump answers an older question and is
     /// discarded rather than applied on top of it.
@@ -318,7 +309,9 @@ class RecorderViewModel: ObservableObject {
         lastRecordingStore: LastRecordingStore? = nil
     ) {
         self.notificationCenter = notificationCenter
-        self.pollClock = pollClock ?? SystemPollClock()
+        let permissionClock = pollClock ?? SystemPollClock()
+        self.pollClock = permissionClock
+        self.grantWatcher = PermissionGrantWatcher(clock: permissionClock)
         self.registrationTimeout = registrationTimeout
         let resolvedInstallLocation = installLocation ?? BundleInstallLocation()
         self.installLocationProvider = resolvedInstallLocation
@@ -353,11 +346,7 @@ class RecorderViewModel: ObservableObject {
         }
         // Re-probe permission whenever the app regains focus, so granting Screen
         // Recording in System Settings takes effect without a relaunch (BL-040).
-        //
-        // Skipped once permission is granted — which is every activation for every
-        // already-set-up user. That probe is an XPC round-trip that can also raise
-        // the system prompt, and re-asking a question already answered "yes" buys
-        // nothing. A revocation mid-session surfaces when recording next starts.
+        // The watcher consumes a single return from an intentional visit.
         activationObserver = notificationCenter.addObserver(
             forName: NSApplication.didBecomeActiveNotification,
             object: nil,
@@ -372,15 +361,13 @@ class RecorderViewModel: ObservableObject {
                 // permission. Launch, and any idle activation before then, stays
                 // silent — the app wanting to know its own state is never a reason
                 // to raise a system dialog (BL-085).
-                guard self.hasSoughtPermission else { return }
-                guard self.permissionStatus != .granted else { return }
-                // A translocated bundle must never be walked into the permission
-                // flow (BL-082a): the authoritative probe raises the system prompt,
-                // and any grant it wins evaporates on next launch. The block
-                // surfaces are the only correct response.
-                guard !self.installLocation.blocksRecording else { return }
-                await self.checkPermission()
+                self.returnedFromSettings()
             }
+        }
+        resignationObserver = notificationCenter.addObserver(
+            forName: NSApplication.willResignActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.grantWatcher.stopRetries() }
         }
         // Launch uses the *silent* read (BL-085). The authoritative probe can raise
         // the system prompt, and firing it here throws a permission dialog at
@@ -410,13 +397,16 @@ class RecorderViewModel: ObservableObject {
         }
     }
 
-    /// `isolated deinit` (SE-0371; needs Swift 6.2+, see `Clock.swift`): both
+    /// `isolated deinit` (SE-0371; needs Swift 6.2+, see `Clock.swift`): these
     /// tokens are non-Sendable `NSObjectProtocol` values, and reading them from
     /// a nonisolated `deinit` is an error in the Swift 6 language mode. They
     /// were registered on the main actor, so that is where they are removed.
     isolated deinit {
         if let activationObserver {
             notificationCenter.removeObserver(activationObserver)
+        }
+        if let resignationObserver {
+            notificationCenter.removeObserver(resignationObserver)
         }
         if let launchNoticeObserver {
             notificationCenter.removeObserver(launchNoticeObserver)
@@ -442,6 +432,9 @@ class RecorderViewModel: ObservableObject {
                 self.applyObservedGrant()
             } else {
                 self.permissionStatus = status
+                if !self.isCheckingPermission && self.grantWatcher.hasDeferredReturn {
+                    self.returnedFromSettings()
+                }
             }
         }
         permissionProbe = probe
@@ -458,23 +451,18 @@ class RecorderViewModel: ObservableObject {
         invalidatePermissionProbe()
         permissionStatus = .granted
         permissionCheckTimedOut = false
-        grantWatcher?.stopPolling()
-        grantWatcher = nil
+        grantWatcher.cancel()
     }
 
-    /// Request permission
+    /// One registration, initiated by Allow access or a recording shortcut.
+    /// ScreenCaptureKit owns the system prompt. Never launch Settings alongside it.
     func requestPermission() async {
+        guard canCheckScreenAccess else { return }
         hasSoughtPermission = true
-        guard permissionStatus != .granted else { return }
-        await checkPermission()
-        if permissionStatus == .checkFailed {
-            presentError(permissionGuidance, recovery: nil)
-        } else if permissionStatus != .granted {
-            presentError(
-                PermissionKind.screenCapture.navigationHint,
-                recovery: .openSettings
-            )
-        }
+        grantWatcher.expectSettings()
+        // Only an explicit retry may supersede a stalled system call.
+        if permissionCheckTimedOut { invalidatePermissionProbe() }
+        await runPermissionCheck()
     }
 
     /// Start recording
@@ -645,6 +633,7 @@ class RecorderViewModel: ObservableObject {
     /// owns the deadline, so this can wait for the writer's real callback.
     func finishForTermination() async {
         isQuitting = true
+        grantWatcher.cancel()
         while !allowsProcessTermination {
             switch state {
             case .recording, .recovering:
@@ -729,10 +718,7 @@ class RecorderViewModel: ObservableObject {
 
     /// Ask for microphone access, prompting if macOS still will (BL-130).
     ///
-    /// Separate from `requestPermission()` on purpose. Screen Recording's prompt
-    /// is one-shot and unrepeatable, which is why BL-081 built a whole guidance
-    /// surface around it; the microphone prompt is re-presentable, so the honest
-    /// flow here is simply to ask.
+    /// Microphone grants have their own live status and native request flow.
     /// - Returns: whether access is granted.
     func requestMicrophoneAccess() async -> Bool {
         // Routed through `PermissionProviding` rather than calling
@@ -773,58 +759,60 @@ class RecorderViewModel: ObservableObject {
         }
     }
 
-    func openSystemSettings() {
-        checkScreenAccess(openSettings: true)
+    private var canCheckScreenAccess: Bool {
+        permissionStatus != .granted && !installLocation.blocksRecording &&
+            !isCheckingPermission && !isReopening && !isQuitting && state.allowsCaptureSourceChange
     }
 
-    /// A failed ScreenCaptureKit query cannot tell us whether a row exists.
-    /// Keep the manual (+) route available if the failure persists.
-    func openSettingsAfterFailedCheck() {
-        guard permissionStatus == .checkFailed, !installLocation.blocksRecording,
-              !isCheckingPermission, !isReopening, state.allowsCaptureSourceChange else { return }
-        permissions.openSystemPreferences()
-    }
-
-    func checkAgain() {
-        checkScreenAccess(openSettings: false)
-    }
-
-    private func checkScreenAccess(openSettings: Bool) {
+    func allowAccess() {
         guard !installLocation.blocksRecording else {
             showInstallLocationNotice()
             return
         }
-        guard !isCheckingPermission, !isReopening, !isQuitting, state.allowsCaptureSourceChange else { return }
-        hasSoughtPermission = true
-        // A fresh explicit retry must be able to escape an unresponsive XPC call.
-        if permissionCheckTimedOut { invalidatePermissionProbe() }
-        isCheckingPermission = true
-        permissionCheckTimedOut = false
-        Task { @MainActor in
-            let completed = await awaitRegistration()
-            isCheckingPermission = false
-            guard permissionStatus != .granted else { return }
-            permissionCheckTimedOut = !completed
-            // Start the independent observer only after registration or its
-            // deadline. A stalled first call must never prevent a later grant.
-            startGrantWatcher()
-            if openSettings && (!completed || permissionStatus != .checkFailed) {
-                permissions.openSystemPreferences()
-            }
+        guard canCheckScreenAccess else { return }
+        Task { await requestPermission() }
+    }
+
+    /// Only a separate, deliberate click opens the pane. This also works for a
+    /// failed or timed-out registration, with the manual + route in Help.
+    func openSystemSettings() {
+        guard !installLocation.blocksRecording else {
+            showInstallLocationNotice()
+            return
+        }
+        guard hasSoughtPermission, canCheckScreenAccess else { return }
+        grantWatcher.settingsOpened()
+        permissions.openSystemPreferences()
+    }
+
+    func permissionPopoverClosed() {
+        if !NSApp.isActive { grantWatcher.stopRetries() }
+    }
+
+    func returnedFromSettings() {
+        guard !isCheckingPermission, permissionProbe == nil else {
+            // A return while the first request is in flight must not race it.
+            // Consume that return after the pending result is published.
+            grantWatcher.deferReturnIfNeeded()
+            return
+        }
+        grantWatcher.returned { [weak self] in
+            guard let self, self.canCheckScreenAccess, self.permissionProbe == nil else { return false }
+            await self.runPermissionCheck()
+            return !self.permissionCheckTimedOut && self.permissionStatus == .denied
         }
     }
 
-    /// Start (or resume) watching for the grant. Idempotent.
-    private func startGrantWatcher() {
-        if grantWatcher == nil {
-            let watcher = PermissionGrantWatcher(permissions: permissions, clock: pollClock)
-            watcher.onGranted = { [weak self] in
-                // Mirror into the app's own state so every surface updates.
-                self?.applyObservedGrant()
-            }
-            grantWatcher = watcher
+    private func runPermissionCheck() async {
+        isCheckingPermission = true
+        permissionCheckTimedOut = false
+        defer {
+            isCheckingPermission = false
+            if grantWatcher.hasDeferredReturn, permissionProbe == nil { returnedFromSettings() }
         }
-        grantWatcher?.startPolling()
+        let completed = await awaitRegistration()
+        // A slow query may have completed between the timeout and this resume.
+        permissionCheckTimedOut = !completed && permissionProbe != nil
     }
 
     /// Wait for one authoritative probe, but not forever.
@@ -840,7 +828,7 @@ class RecorderViewModel: ObservableObject {
     /// registration is the whole point of running it, and it completes in the
     /// background either way. We simply stop waiting.
     private func awaitRegistration() async -> Bool {
-        let probe = Task { await checkPermission() }
+        let probe = Task { [weak self] in await self?.checkPermission() }
         return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
             // Whichever finishes first wins; the loser's resume is dropped.
             //
@@ -850,13 +838,14 @@ class RecorderViewModel: ObservableObject {
             // the opposite of a bounded wait. Everything here is main-actor
             // isolated, so the once-only flag needs no locking.
             let resumer = OnceResumer(continuation)
-            Task { @MainActor in
-                await probe.value
-                resumer.resume(completed: true)
-            }
-            Task { @MainActor [pollClock, registrationTimeout] in
-                try? await pollClock.sleep(for: registrationTimeout)
+            let timeout = Task { @MainActor [pollClock, registrationTimeout] in
+                do { try await pollClock.sleep(for: registrationTimeout) } catch { return }
                 resumer.resume(completed: false)
+            }
+            Task { @MainActor in
+                _ = await probe.value
+                timeout.cancel()
+                resumer.resume(completed: true)
             }
         }
     }
@@ -941,10 +930,6 @@ class RecorderViewModel: ObservableObject {
     func revealAppInFinder() {
         NSWorkspace.shared.activateFileViewerSelecting([installLocationProvider.bundleURL])
     }
-
-    /// Whether the guide panel is currently on screen.
-    /// Whether the grant watcher's poll is currently running (BL-088 test seam).
-    var grantWatcherIsPolling: Bool { grantWatcher?.isPolling ?? false }
 
     /// Use the same fallback as the writer if a custom volume has disappeared.
     func openSaveLocation() {
@@ -1139,7 +1124,12 @@ class RecorderViewModel: ObservableObject {
         showError = false
         switch suggestion {
         case .openSettings:
-            openSystemSettings()
+            // A stream failure alone doesn't prove access was revoked.
+            // This action is itself the user's explicit request for Settings.
+            guard !installLocation.blocksRecording, !isQuitting, !isReopening,
+                  !isCheckingPermission, state.allowsCaptureSourceChange else { return }
+            grantWatcher.settingsOpened()
+            permissions.openSystemPreferences()
         case .openMicrophoneSettings:
             // Straight to the Microphone pane. The screen-capture flow's
             // registering probe and grant watcher do not apply here: mic access
@@ -1216,7 +1206,7 @@ class RecorderViewModel: ObservableObject {
             if installLocation.blocksRecording { return "Move to Applications" }
             guard permissionStatus == .granted else {
                 if permissionStatus == .checkFailed { return "Access check failed" }
-                return hasSoughtPermission ? "Waiting for access" : "Almost ready"
+                return hasSoughtPermission ? "Screen Recording access" : "Almost ready"
             }
             // Naming the source here also pre-announces the failure that
             // `AudioSourceManager.validate()` would otherwise only raise *after*

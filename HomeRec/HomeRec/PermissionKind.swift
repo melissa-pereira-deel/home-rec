@@ -66,6 +66,15 @@ enum PermissionKind: Sendable {
         ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String
         ?? "Home Rec"
 
+    /// Keep the shipped lockup unchanged and distinguish developer windows.
+    static var buildChannel: String? {
+        switch appName {
+        case "Home Rec Debug": "Debug"
+        case "Home Rec Preview": "Preview"
+        default: nil
+        }
+    }
+
     var navigationHint: String { navigationHint(for: Self.appName) }
 
     func navigationHint(for appName: String) -> String {
