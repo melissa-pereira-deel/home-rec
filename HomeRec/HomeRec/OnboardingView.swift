@@ -34,7 +34,7 @@ struct OnboardingView: View {
             // could attach to the wrong noun. It also fixes an inaccuracy:
             // the old phrasing hung "or a microphone" off "what your Mac is
             // playing", and a microphone is not something your Mac plays.
-            Text("Record everything your Mac plays, a single app, or a microphone. Recordings go straight to your Desktop.")
+            Text("Record everything your Mac plays, a single app, or a microphone. By default, Home Rec saves to your Desktop. Use “Save to” to choose a different folder.")
                 .font(.custom("Inter-Regular", size: 13, relativeTo: .body))
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)

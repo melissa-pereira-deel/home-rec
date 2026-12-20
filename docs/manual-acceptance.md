@@ -233,9 +233,13 @@ below. A Debug build cannot answer it.
       reopen. In the window and popover, **Show in Finder** selects that
       file. Hover for the open hand and drag from each surface into a different
       folder. Verify both copies match the original. Quit, replace the original
-      with another file at the same path and reopen. Drag must be unavailable.
-      Move the replacement away and click Show in Finder. The row disappears
-      and stays gone after relaunch.
+      with another file at the same path and reopen. The row should be gone.
+      Repeat the replacement while the app is open. Clicking Show in Finder
+      must clear the row without selecting the replacement.
+- [ ] **Rename a WAV during capture** — in a disposable folder, rename the
+      active WAV and put a copy of a different file at the original path.
+      Stop recording. The renamed take should play to the end, the copy must
+      remain byte-for-byte unchanged, and neither view should offer the copy.
 - [ ] **Installation notice** — launch a release build with recording permission
       from both `/Applications` and `~/Applications`. Neither should show a
       location notice. Launch from a writable folder such as Downloads and
@@ -255,6 +259,11 @@ below. A Debug build cannot answer it.
       each view. Both views and Settings reflect the choice. Show in Finder
       still selects the previous file. Record again, confirm the new folder
       holds the new take, then reset to Desktop.
+- [ ] **Unavailable folder** — choose an empty temporary folder, rename it in
+      Finder and return to Home Rec. Both views and Settings should show Desktop.
+      The Save to menu should identify the missing folder. Open Folder should
+      open Desktop. Restore the folder name and return to Home Rec. Verify that
+      the next recording goes to the original folder without choosing it again.
 - [ ] **Drag the filename, click Show in Finder** — record and stop. In both
       views, check that the centered filename sits above the Finder action
       without a caption. Check the filename is slightly smaller and darker
@@ -320,6 +329,42 @@ fake drain; it cannot exercise AppKit's termination reply or a real encoder's
 finalize. The 5-second bound also cannot rescue a finalize that blocks the main
 thread (TD-014) — if ⌘Q ever appears to hang, that is the cause, and it is a
 known deferral rather than a regression in this work.
+
+## A full or vanished volume — one per format (BL-191)
+
+**A unit test cannot fill a disk.** The suite proves that a refused write is
+reported once (BL-173) and that a failed WAV header write throws instead of
+killing the app (BL-191), using file handles that refuse writes. Only a real
+volume shows what happens when the space runs out or the disk goes away
+mid-take, and FLAC and M4A write through Apple's encoders, which those tests
+cannot reach.
+
+Use a disposable disk image, never a real disk:
+
+```bash
+hdiutil create -size 256m -fs APFS -volname HRFull /tmp/hrfull.dmg
+hdiutil attach /tmp/hrfull.dmg          # mounts at /Volumes/HRFull
+```
+
+Confirm the image mounted at `/Volumes/HRFull` with over 100 MiB free so
+the recording passes the free-space check. Set that as the save folder and
+start recording. About 10 s in, run the following on the disposable volume.
+The write is capped at 256 MiB. Delete the test file between takes.
+
+```bash
+cd /Volumes/HRFull && dd if=/dev/zero of=fill bs=1m count=256
+```
+
+- [ ] **WAV** — filled mid-take: **one** visible error, no crash, the take
+      stops, and the partial file plays, after Recover Recordings if it is
+      offered
+- [ ] **FLAC** — the same
+- [ ] **M4A** — the same
+- [ ] **Unmount mid-take**, any format: `hdiutil detach -force /Volumes/HRFull`
+      while recording. One visible error, no crash, and the next take records
+      normally to Desktop while the volume is offline
+- [ ] **No Home Rec crash report** in Console → Crash Reports after the four
+      runs above. A crash here is the failure this block exists to catch
 
 ## Signed product — the notarized DMG only
 

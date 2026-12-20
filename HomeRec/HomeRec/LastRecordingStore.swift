@@ -37,11 +37,14 @@ final class LastRecordingStore {
         // Older builds and failed takes only saved a path. Never grant drag
         // eligibility to whatever happens to occupy that path on this launch.
         guard let data = defaults.data(forKey: dragKey),
-              let saved = try? JSONDecoder().decode(RecordingDrag.self, from: data),
-              saved.url == url, saved.canStartDrag() else {
+              let saved = try? JSONDecoder().decode(RecordingDrag.self, from: data) else {
             return (url, nil)
         }
-        return (url, saved)
+        guard saved.url == url, saved.isAtOriginalPath else {
+            save(nil)
+            return nil
+        }
+        return (url, FileManager.default.isReadableFile(atPath: path) ? saved : nil)
     }
 
     func save(_ url: URL?, drag: RecordingDrag? = nil) {

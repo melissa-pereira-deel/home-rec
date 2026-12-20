@@ -96,6 +96,48 @@ struct RecordingSessionTests {
         await f.recorder.stopRecording()
         #expect(f.recorder.state == .idle)
         #expect(f.recorder.recordingDrag == nil)
+        #expect(f.recorder.lastRecordingURL == nil)
+    }
+
+    @Test("A failed start preserves replacements during setup or cleanup", arguments: [false, true])
+    func preserveOtherTakeOnRollback(duringCleanup: Bool) async throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        let gate = Gate()
+        defer { gate.release() }
+        f.writer.onStart = { try writeInterruptedWAV(at: $0) }
+        if duringCleanup {
+            f.capture.onCleanup = { await gate.wait() }
+        } else {
+            f.capture.onSetup = { await gate.wait() }
+        }
+        f.capture.setupError = InjectedFailure()
+        let start = Task { await f.recorder.startRecording() }
+        await waitUntil("failed start suspension") { gate.isWaiting }
+        let url = try #require(f.controller.recordingURL)
+        try FileManager.default.moveItem(at: url, to: f.directory.appendingPathComponent("original.wav"))
+        try Data("replacement".utf8).write(to: url)
+        gate.release()
+        await start.value
+        #expect(f.controller.recordingURL == nil)
+        let remaining = try? Data(contentsOf: url)
+        #expect(remaining == Data("replacement".utf8))
+    }
+
+    @Test("An encoder that fails before claiming a file cannot delete it")
+    func unclaimedFileSurvivesFailedStart() async throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        let other = Data("other take".utf8)
+        var destination: URL?
+        f.writer.onStart = { url in
+            destination = url
+            try other.write(to: url)
+            throw InjectedFailure()
+        }
+        await f.recorder.startRecording()
+        let url = try #require(destination)
+        #expect(try Data(contentsOf: url) == other)
     }
 
     @Test("Ownership precedes file creation and covers both starting awaits", arguments: [false, true])

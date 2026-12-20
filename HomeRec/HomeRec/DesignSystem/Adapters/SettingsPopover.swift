@@ -35,6 +35,7 @@ struct SettingsPopover: View {
             accessibilityLabel: "Settings",
             accessibilityHint: "Recording format and save location"
         ) {
+            if !isPresented { viewModel.refreshSaveLocationDisplay() }
             isPresented.toggle()
         }
         .popover(isPresented: $isPresented, arrowEdge: .bottom) {
@@ -103,7 +104,7 @@ struct SettingsPopover: View {
                 }
             }
         }
-        .help(viewModel.saveLocationPath)
+        .help(viewModel.saveLocationHelp)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Save location")
         .accessibilityValue(viewModel.saveLocationName)
