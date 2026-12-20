@@ -7,26 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
+## [1.3.0] - 2026-12-20
 
-- Screen Recording guidance names the running app and offers Check again, Finder help and Quit and reopen when access is missing.
-- Developers can run `scripts/build-preview.sh` to install a signed Home Rec Preview alongside Home Rec and Home Rec Debug.
-- **Save and share from either view** — Choose or open the save folder under **Save to**. Hover over the filename for details or drag it into Finder, a DAW or another app. The filename lifts slightly and shows an open hand when you can drag it. Click **Show in Finder** below the filename to select the recording. You can drag the last finished take after reopening Home Rec when the original file is still in place.
+### From recording to your next project
 
-### Changed
+- Choose **Save to** in the main window or menu bar to set or open the destination folder. If the folder becomes unavailable, Home Rec shows Desktop and remembers your choice for when it returns.
+- Drag the **filename** into Finder or your audio editor to copy the latest take. Hover for duration and size, or choose **Show in Finder** to select the original. You can still drag a verified recording after reopening Home Rec.
+- Thanks to DavidLanglamet for contributing drag and drop in #56.
 
-- **Screen Recording** — Choose Allow access and follow the macOS prompt. Home Rec checks again when you return from Settings, without asking every second in the background. Debug and Preview identify themselves in the window and menu bar.
+### A simpler first recording
 
-- **Recorder layout** — A compact amber notice appears above the recording instructions when Home Rec runs outside Applications. The last filename is smaller and quieter, with file details closer on hover.
+- Choose **Allow access** and follow the macOS prompt. Home Rec checks again when you return from Settings instead of asking every second in the background. If you need help, the instructions name the exact copy to enable.
+- The record controls use a deeper red. A quieter filename and a compact installation notice keep the focus on recording. Both Applications folders are recognized.
 
-- **One, deeper red** — The record and stop buttons, the waveform and the recording indicator are now the same, slightly darker red. Before, the "Recording" label and the menu-bar icon were a brighter red than the button beside them. The white label on the button is easier to read against the deeper colour.
+### Recording fixes
 
-### Fixed
-
-- Home Rec now recognizes both `/Applications` and `~/Applications`, so Preview no longer shows an installation warning in its default folder.
-- WAV header write failures no longer crash Home Rec. If a take cannot start or finish, Home Rec shows an error.
-- Renaming a WAV during recording no longer leaves its final header in a different file. If recording fails to start, cleanup checks that the unfinished file still belongs to that take.
-- **Save to** shows Desktop while your chosen folder is unavailable. Home Rec remembers your choice and uses it again when it returns.
+- Renaming a WAV while recording keeps the final header with the original file. If recording fails to start, Home Rec checks that the unfinished file belongs to that take before removing it.
+- WAV header write failures no longer crash the app. If Home Rec cannot create a file, it offers to choose another folder.
 
 ## [1.2.0] - 2026-11-16
 
@@ -488,9 +485,3 @@ SystemAudioRecorder/
 - AI Assistant: Claude (Anthropic)
 
 ---
-
-## Upcoming
-- Custom save location picker
-- Multiple audio format support (MP3, M4A, FLAC)
-- Error recovery for stream failures
-- Conditional debug logging
