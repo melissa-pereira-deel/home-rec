@@ -610,6 +610,39 @@ SHA-256 of the preserved DMG used for acceptance. Use lowercase hexadecimal.
 - Tested DMG SHA-256: `PRESERVED_DMG_DIGEST`
 ```
 
+## v1.3.0 — signed install, update and recording, 2026-12-20
+
+- Tested source commit: `5efa73254373a0ca54be82de79dc35d38c10edae`
+- Tested DMG SHA-256: `e73fa3eb13b1aedecffe4aa344415ac1fed00fbc9353b0a019360e8bd5d7f8de`
+
+On Apple silicon with macOS 26.6.2, using the same preserved 2,939,572-byte
+DMG for the direct install and Sparkle rehearsal.
+
+- The signed unit suite passed 468/468, including the microphone entitlement.
+  All three UI launch tests passed. Thread Sanitizer ran 468/468 with no
+  reports or host crashes.
+- Apple accepted both notarizations. Both stapled tickets, the canonical
+  checksum, image integrity and Applications link passed. The installed
+  universal app passed strict deep signature validation and Gatekeeper
+  (Notarized Developer ID). Hardened runtime and audio input were enabled.
+- Verified build 10300, minimum macOS 15.0, the pinned enclosure and length.
+  CryptoKit verified the DMG signature with the installed 1.2.0 public key.
+- In an isolated Applications subfolder, a signed 1.2.0 build pointed to a
+  loopback feed downloaded the entire image and updated in place. After quit
+  and reopening, 1.3.0 used the production HTTPS feed. All 71 files and links
+  matched the direct installation. The original 1.2.0 installation stayed intact.
+- With an existing grant, the upgraded app was ready to record. Selected a
+  temporary folder, recorded and stopped. The stereo 48 kHz, 16-bit WAV
+  contained the generated 523 Hz tone in both channels for a 5.68 s take.
+  The direct install restored the folder, filename, drag affordance and
+  Show in Finder action. Reset to Desktop kept the previous take available.
+
+**Coverage limits.** Finder automation timed out, so selection and a physical
+cross-app drop were not confirmed. No fresh privacy reset, Intel hardware,
+external inputs, physical disk removal, forced crashes, full format matrix,
+VoiceOver, invalid staging signature or mid-recording update race in this pass.
+The staging check used an Applications subfolder and an existing grant.
+
 ## v1.2.0 — signed-product pass and first update rehearsal, 2026-11-16
 
 - Tested source commit: `7a91565e48cc7436789a413d21e80802e82a614a`
