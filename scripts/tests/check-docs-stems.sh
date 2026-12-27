@@ -47,6 +47,12 @@ fresh_copy() {
 
 # Literal, in-place replacement; sed -i differs between GNU and BSD.
 replace() {
+  # Text that is no longer there would leave the copy unchanged, and a case
+  # that expects a failure would then blame the guard, or pass for no reason.
+  if ! grep -qF -- "$(printf '%s\n' "$2" | head -1)" "$case_dir/$1"; then
+    echo "  FAIL  $1 no longer contains: $2"
+    failed=$((failed + 1))
+  fi
   OLD="$2" NEW="$3" perl -0pi -e 's/\Q$ENV{OLD}\E/$ENV{NEW}/g' "$case_dir/$1"
 }
 
@@ -81,13 +87,16 @@ expect() {
 
 model_line="Separation model: test-model 1.0 (harness line)"
 
+# README's sentence about what goes over the network, and what the flip adds.
+readme_anchor="Sparkle checks for signed updates"
+readme_disclosed="The model is downloaded only if you turn on Stems and press Download. Sparkle checks for signed updates"
+
 # Everything a shipping flip changes, in one place, as the flip commit would.
 flip_on() {
   replace HomeRec/HomeRec/Stems/StemsFeature.swift \
     "static let isShipping = false" "static let isShipping = true"
   replace scripts/check-docs.sh 'stems_model_line=""' "stems_model_line=\"$model_line\""
-  replace README.md "Home Rec makes one kind of network request:" \
-    "Home Rec makes two kinds of network request, the second only if you turn on Stems and press Download:"
+  replace README.md "$readme_anchor" "$readme_disclosed"
   printf '\n%s\n' "$model_line" >> "$case_dir/NOTICE"
   printf '{\\rtf1\\ansi\n%s\\par\n}\n' "$model_line" > "$case_dir/HomeRec/HomeRec/Credits.rtf"
   replace CHANGELOG.md "## [Unreleased]" "## [Unreleased]
@@ -142,16 +151,25 @@ expect "a complete flip passes" 0 "NOTICE carries the model line" "✗"
 
 fresh_copy flag-on-old-readme
 flip_on
-replace README.md "Home Rec makes two kinds of network request, the second only if you turn on Stems and press Download:" \
-  "Home Rec makes one kind of network request:"
+replace README.md "$readme_disclosed" "$readme_anchor"
 run_check "$checkdocs"
-expect "flag on with the old README fails" 1 "Stems ships, but README still says \"one kind of network request\""
+expect "flag on with the old README fails" 1 "Stems ships, but README does not say \"only if you turn on Stems\""
+
+fresh_copy flag-on-old-claim
+flip_on
+printf '\nHome Rec makes one kind of network request.\n' >> "$case_dir/README.md"
+run_check "$checkdocs"
+expect "flag on with the old network claim fails" 1 "Stems ships, but README still says \"one kind of network request\""
 
 fresh_copy flag-off-new-readme
-replace README.md "Home Rec makes one kind of network request:" \
-  "Home Rec makes two kinds of network request, the second only if you turn on Stems and press Download:"
+replace README.md "$readme_anchor" "$readme_disclosed"
 run_check "$checkdocs"
-expect "flag off with the new README fails" 1 "Stems is dark, but README no longer says"
+expect "flag off with the new README fails" 1 "Stems is dark, but README mentions it"
+
+fresh_copy flag-off-system-word
+printf '\nRecords system audio.\n' >> "$case_dir/README.md"
+run_check "$checkdocs"
+expect "\"system\" in README is not a Stems mention" 0 "Stems is dark and README does not mention it"
 
 fresh_copy flag-on-no-notice-line
 flip_on
@@ -174,11 +192,11 @@ expect "flag on with an empty model line fails" 1 "stems_model_line in this scri
 
 # --- CHANGELOG while dark ----------------------------------------------------
 fresh_copy changelog-dark
-replace CHANGELOG.md "### Fixed" "### Added
+replace CHANGELOG.md "## [Unreleased]" "## [Unreleased]
 
-- **Stems** — splits recordings.
+### Added
 
-### Fixed"
+- **Stems** — splits recordings."
 run_check "$checkdocs"
 expect "Stems in [Unreleased] while dark fails" 1 "CHANGELOG [Unreleased] mentions Stems while it is dark"
 

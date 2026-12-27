@@ -24,7 +24,7 @@ struct StemJobModelTests {
 
     private func take(kind: AudioSourceKind = .systemAll, duration: TimeInterval = 12) -> FinalizedTake {
         // A path that does not exist: the enqueue rules must not need a file.
-        FinalizedTake(url: URL(fileURLWithPath: "/nonexistent/recording_a.wav"), format: .wav, sourceKind: kind, duration: duration)
+        FinalizedTake(url: URL(fileURLWithPath: "/nonexistent/recording_a.wav"), file: nil, format: .wav, sourceKind: kind, duration: duration)
     }
 
     private func job(path: String = "/tmp/recording_a.wav", phase: StemJob.Phase = .queued) -> StemJob {

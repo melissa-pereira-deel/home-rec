@@ -164,6 +164,7 @@ struct StemRenderJobTests {
     /// real encoder.
     private final class QueueProbeEncoder: AudioFileEncoder {
         private let inner: any AudioFileEncoder
+        var createdFile: RecordingDrag? { inner.createdFile }
         private let labels: OSAllocatedUnfairLock<[String]>
 
         init(inner: any AudioFileEncoder, labels: OSAllocatedUnfairLock<[String]>) {

@@ -168,6 +168,24 @@ struct UpdateGateTests {
         #expect(checker.checks == 2)
     }
 
+    @Test("Preview never connects to the production update feed")
+    func previewPreventsConstruction() {
+        let checker = TestUpdateChecker()
+        let updater = UpdaterController(
+            installLocation: .applications, isSafeToInstall: { true },
+            environment: [:], bundleID: "com.mdebritto.HomeRec.preview",
+            makeUpdater: { _ in
+                Issue.record("Constructed a production updater for Preview")
+                return checker
+            }
+        )
+        updater.checkForUpdates()
+        #expect(updater.unavailable == .preview)
+        #expect(!updater.isUsable)
+        #expect(checker.starts == 0)
+        #expect(checker.checks == 0)
+    }
+
     @Test("A test-host preflight also prevents construction")
     func testHostPreventsConstruction() {
         var constructions = 0

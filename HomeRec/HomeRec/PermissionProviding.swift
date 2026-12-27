@@ -37,11 +37,8 @@ protocol PermissionProviding {
 
     /// Authoritative, live permission state.
     ///
-    /// Tracks changes made while the process is running, which is why the guide's
-    /// poll loop and the activation re-probe both depend on it. The cost is that
-    /// this call **can raise the system prompt** and registers the app into the
-    /// System Settings list — so it must only run behind a deliberate user action
-    /// or while the guide is on screen. See BL-085.
+    /// This can raise the system prompt. Only call after a deliberate request
+    /// or on the user's return from the associated Settings visit (BL-085).
     func checkPermission(_ kind: PermissionKind) async -> PermissionStatus
 
     func requestPermission(_ kind: PermissionKind) async -> Bool

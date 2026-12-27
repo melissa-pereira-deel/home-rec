@@ -20,7 +20,7 @@ struct OnboardingView: View {
                 .aspectRatio(contentMode: .fit)
                 .frame(width: 72, height: 72)
 
-            Text("Welcome to Home Rec")
+            Text("Welcome to \(PermissionKind.appName)")
                 .font(.custom("Archivo", size: 22, relativeTo: .title))
                 .fontWeight(.semibold)
 
@@ -34,7 +34,7 @@ struct OnboardingView: View {
             // could attach to the wrong noun. It also fixes an inaccuracy:
             // the old phrasing hung "or a microphone" off "what your Mac is
             // playing", and a microphone is not something your Mac plays.
-            Text("Record everything your Mac plays, a single app, or a microphone. Recordings go straight to your Desktop.")
+            Text("Record everything your Mac plays, a single app, or a microphone. By default, Home Rec saves to your Desktop. Use “Save to” to choose a different folder.")
                 .font(.custom("Inter-Regular", size: 13, relativeTo: .body))
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
@@ -69,8 +69,10 @@ struct OnboardingView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 // Where to actually find it. Without this the line above sends
                 // people to the audio-only list, which doesn't contain Home Rec.
-                Label(PermissionKind.screenCapture.navigationHint, systemImage: "list.bullet")
-                    .fixedSize(horizontal: false, vertical: true)
+                if viewModel.permissionStatus != .granted {
+                    Label(PermissionKind.screenCapture.navigationHint, systemImage: "list.bullet")
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .font(.custom("Inter-Regular", size: 12, relativeTo: .caption))
             .foregroundColor(.secondary)
@@ -81,16 +83,12 @@ struct OnboardingView: View {
                 Label("You're ready to record", systemImage: "checkmark.circle.fill")
                     .font(.custom("Archivo", size: 14, relativeTo: .headline))
                     .foregroundColor(.green)
+            } else if viewModel.installLocationBlocksRecording {
+                Button("Reveal in Finder") { viewModel.revealAppInFinder() }
             } else {
                 // Neutral, not accent: granting permission is the step before
                 // recording, not recording itself.
-                GlassPillButton(
-                    "Open System Settings",
-                    emphasis: .primaryNeutral,
-                    size: .medium
-                ) {
-                    viewModel.openSystemSettings()
-                }
+                PermissionActions(size: .medium)
             }
 
             Spacer(minLength: 0)

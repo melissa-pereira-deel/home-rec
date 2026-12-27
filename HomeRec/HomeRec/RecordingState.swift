@@ -64,6 +64,7 @@ enum RecorderError: Error, Equatable, Sendable {
     /// The take reached the largest size a WAV file can hold (BL-170). Unlike
     /// every other case here, **nothing went wrong** — the file is complete.
     case sizeLimitReached
+    case outputCreationFailed
     case diskFull
     case saveLocationUnavailable
 
@@ -84,6 +85,8 @@ enum RecorderError: Error, Equatable, Sendable {
             return error.errorDescription ?? "capture source unavailable"
         case .microphoneDenied:
             return "microphone access denied"
+        case .outputCreationFailed:
+            return "could not create the recording file"
         case .diskFull:
             return "insufficient free disk space"
         case .saveLocationUnavailable:
@@ -121,6 +124,8 @@ enum RecorderError: Error, Equatable, Sendable {
             // two formats genuinely do not have one — so naming them is a real
             // remedy rather than an apology.
             return "This recording reached the largest size a WAV file can be (about 6 hours). It has been saved complete. For longer recordings, choose M4A or FLAC in settings."
+        case .outputCreationFailed:
+            return "Home Rec couldn’t create the recording. Check the disk space or choose another save folder."
         case .diskFull:
             return "There isn't enough free space to start recording. Free up some disk space and try again."
         case .saveLocationUnavailable:
@@ -142,7 +147,7 @@ enum RecorderError: Error, Equatable, Sendable {
             return .openMicrophoneSettings
         case .streamFailed:
             return .openSettings
-        case .saveLocationUnavailable:
+        case .outputCreationFailed, .saveLocationUnavailable:
             return .chooseFolder
         case .stopFailed, .incompleteTake, .diskFull, .sizeLimitReached:
             return nil

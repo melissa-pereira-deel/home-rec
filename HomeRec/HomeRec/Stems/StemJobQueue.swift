@@ -333,27 +333,31 @@ final class StemJobQueue: ObservableObject {
         enforceCapacity()
         persist()
         StemsLogEvent.enqueue.log(["job": StemsLogEvent.id(job.id), "dur_s": Self.wholeSeconds(take.duration)])
-        resolveIdentity(of: job)
+        resolveIdentity(of: job, createdAs: take.file)
     }
 
-    private func resolveIdentity(of job: StemJob) {
+    /// - Parameter created: the file the recorder made for the take. A file at
+    ///   the same path that isn't it is somebody else's, and is never opened.
+    private func resolveIdentity(of job: StemJob, createdAs created: RecordingDrag?) {
         let fileSystem = dependencies.fileSystem
         let path = job.takePath
         let jobID = job.id
         identityReadsInFlight += 1
         Task { [weak self] in
             let read = await StemsBackgroundIO.readIdentity(atPath: path, using: fileSystem)
-            self?.applyIdentity(read, toJob: jobID)
+            self?.applyIdentity(read, toJob: jobID, createdAs: created)
         }
     }
 
-    private func applyIdentity(_ read: StemIdentityRead, toJob jobID: UUID) {
+    private func applyIdentity(_ read: StemIdentityRead, toJob jobID: UUID, createdAs created: RecordingDrag?) {
         defer {
             identityReadsInFlight -= 1
             resumeSettleWaitersIfIdle()
         }
         guard let index = jobs.firstIndex(where: { $0.id == jobID }), jobs[index].identity == nil else { return }
         switch read {
+        case .found(let identity) where created?.isSameFile(as: identity) == false:
+            drop(jobs[index], verdict: .moved)
         case .found(let identity):
             jobs[index].identity = identity
             persist()

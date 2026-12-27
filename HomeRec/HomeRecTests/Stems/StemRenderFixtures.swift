@@ -180,6 +180,7 @@ nonisolated final class ScriptedStemEncoder: AudioFileEncoder {
     }
 
     private let inner: any AudioFileEncoder
+    var createdFile: RecordingDrag? { inner.createdFile }
     private let script: Script
     private var url: URL?
     private var writes = 0

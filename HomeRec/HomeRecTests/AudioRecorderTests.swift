@@ -88,6 +88,7 @@ struct AudioRecorderTests {
     /// An encoder whose `finalize()` always fails, so the stop path's error
     /// handling can be driven without a real codec failure.
     private final class FailingFinalizeEncoder: AudioFileEncoder {
+        let createdFile: RecordingDrag? = nil
         struct Boom: Error, Equatable {}
         private(set) var finalizeCount = 0
         func createFile(at url: URL, sampleRate: Double, channels: Int) throws {

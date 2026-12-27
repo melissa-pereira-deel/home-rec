@@ -77,8 +77,8 @@ BUILD_DIR="$RC_DIR/build"
   set -e
   git worktree add --detach "$BUILD_DIR" "$SOURCE_COMMIT"
   cd "$BUILD_DIR"
-  status=$(git status --porcelain --ignored)
-  test -z "$status" || exit 1
+  dirty=$(git status --porcelain --ignored)
+  test -z "$dirty" || exit 1
   TEAM_ID=S3J47F2UXA AC_PROFILE=HomeRecNotary ./scripts/build-dmg.sh
   cp dist/HomeRec.dmg dist/HomeRec.dmg.sha256 "dist/appcast-item-$VERSION.xml" "$RC_DIR/"
 )

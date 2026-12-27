@@ -400,4 +400,32 @@ struct WAVWriterTests {
             try writer.writeBuffer(intBuffer)
         }
     }
+
+    @Test("Stopping a renamed WAV preserves the other take and finalizes the original")
+    func renamedTake() throws {
+        let fm = FileManager.default
+        let url = tempURL()
+        let moved = tempURL()
+        defer {
+            try? fm.removeItem(at: url)
+            try? fm.removeItem(at: moved)
+        }
+        let recording = WAVWriter()
+        try recording.createFile(at: url, sampleRate: 48000, channels: 2)
+        try recording.writeBuffer(makeFloatBuffer(channels: 2, frames: 4800) { _,_ in 0.25 })
+        try fm.moveItem(at: url, to: moved)
+        let second = WAVWriter()
+        try second.createFile(at: url, sampleRate: 48000, channels: 2)
+        try second.writeBuffer(makeFloatBuffer(channels: 2, frames: 9600) { _,_ in 0.1 })
+        try second.finalize()
+        let before = try Data(contentsOf: url)
+        try recording.finalize()
+        let after = try Data(contentsOf: url)
+        let original = try Data(contentsOf: moved)
+        #expect(after == before)
+        let otherBytes = readUInt32LE([UInt8](after), 40)
+        let originalBytes = readUInt32LE([UInt8](original), 40)
+        #expect(otherBytes == UInt32(before.count - 44))
+        #expect(originalBytes == UInt32(original.count - 44))
+    }
 }

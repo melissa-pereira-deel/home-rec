@@ -53,6 +53,7 @@ final class UpdaterController {
         installLocation: InstallLocation,
         isSafeToInstall: @escaping @MainActor () -> Bool,
         environment: [String: String] = ProcessInfo.processInfo.environment,
+        bundleID: String? = Bundle.main.bundleIdentifier,
         makeUpdater: @MainActor (any SPUUpdaterDelegate) -> any UpdateChecking = {
             SparkleUpdateChecker(delegate: $0)
         }
@@ -69,6 +70,13 @@ final class UpdaterController {
         guard Self.shouldRunUpdater(in: environment) else {
             self.controller = nil
             self.unavailable = .notRunInTestHost
+            return
+        }
+
+        // A production update would replace the signed Preview with another identity.
+        guard bundleID != "com.mdebritto.HomeRec.preview" else {
+            self.controller = nil
+            self.unavailable = .preview
             return
         }
 
@@ -279,6 +287,7 @@ enum UpdaterUnavailable: Equatable, Sendable {
     case blockedInstallLocation
     /// Running as a unit-test host. Not an error — the correct outcome.
     case notRunInTestHost
+    case preview
     /// `startUpdater()` threw. Always a misconfigured build (bad feed URL, bad
     /// or missing `SUPublicEDKey`); never something the user caused or can fix.
     case startFailed

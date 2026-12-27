@@ -98,7 +98,7 @@ struct RecorderViewModelTests {
         #expect(viewModel.lastRecordingURL == controller.fileURL)
     }
 
-    @Test("startRecording with denied permission does not record and surfaces an error")
+    @Test("startRecording when denied offers inline recovery without a competing alert")
     func startWithoutPermissionDoesNotRecord() async {
         let controller = MockRecordingControlling()
         let viewModel = makeViewModel(controller: controller, permission: .denied)
@@ -107,7 +107,8 @@ struct RecorderViewModelTests {
 
         #expect(viewModel.state == .idle)
         #expect(controller.startCount == 0)
-        #expect(viewModel.showError)
+        #expect(!viewModel.showError)
+        #expect(viewModel.permissionActionTitle == "Open System Settings")
     }
 
     @Test("stopRecording returns to idle and resets the waveform")
@@ -165,8 +166,6 @@ struct RecorderViewModelTests {
         #expect(viewModel.showError)
 
         viewModel.performRecovery()
-        // Opening Settings is now async: it waits for the registering probe first
-        // so the pane doesn't render a list Home Rec isn't in yet (BL-087).
         await waitUntil("recovery to open System Settings") { permission.openSettingsCount == 1 }
 
         #expect(permission.openSettingsCount == 1)
@@ -246,6 +245,17 @@ struct RecorderViewModelTests {
         // …but it can be re-opened on demand.
         second.showOnboardingAgain()
         #expect(second.showOnboarding)
+    }
+
+    @Test("An output creation failure offers a folder choice instead of audio playback advice",
+          arguments: [WAVWriterError.fileCreationFailed, .fileWriteFailed])
+    func outputFailureAtStart(error: WAVWriterError) async {
+        let controller = MockRecordingControlling()
+        controller.startError = error
+        let model = makeViewModel(controller: controller)
+        await model.startRecording()
+        #expect(model.state == .error(.outputCreationFailed))
+        #expect(model.recoverySuggestion == .chooseFolder)
     }
 
     @Test("An unavailable save folder records to Desktop with a non-blocking notice")

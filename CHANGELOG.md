@@ -7,13 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Changed
+## [1.3.0] - 2026-12-20
 
-- **One, deeper red** — The record and stop buttons, the waveform and the recording indicator are now the same, slightly darker red. Before, the "Recording" label and the menu-bar icon were a brighter red than the button beside them. The white label on the button is easier to read against the deeper colour.
+### From recording to your next project
 
-### Fixed
+- Choose **Save to** in the main window or menu bar to set or open the destination folder. If the folder becomes unavailable, Home Rec shows Desktop and remembers your choice for when it returns.
+- Drag the **filename** into Finder or your audio editor to copy the latest take. Hover for duration and size, or choose **Show in Finder** to select the original. You can still drag a verified recording after reopening Home Rec.
+- Thanks to DavidLanglamet for contributing drag and drop in #56.
 
-- **A WAV recording that cannot be saved no longer closes Home Rec** — If a disk filled up or disappeared at the wrong moment, a WAV recording could make Home Rec quit without a word, as it started, while it ran or as you pressed Stop. Home Rec now stops the take, tells you it could not save the audio, and keeps what was already written.
+### A simpler first recording
+
+- Choose **Allow access** and follow the macOS prompt. Home Rec checks again when you return from Settings instead of asking every second in the background. If you need help, the instructions name the exact copy to enable.
+- The record controls use a deeper red. A quieter filename and a compact installation notice keep the focus on recording. Both Applications folders are recognized.
+
+### Recording fixes
+
+- Renaming a WAV while recording keeps the final header with the original file. If recording fails to start, Home Rec checks that the unfinished file belongs to that take before removing it.
+- WAV header write failures no longer crash the app. If Home Rec cannot create a file, it offers to choose another folder.
 
 ## [1.2.0] - 2026-11-16
 
@@ -475,9 +485,3 @@ SystemAudioRecorder/
 - AI Assistant: Claude (Anthropic)
 
 ---
-
-## Upcoming
-- Custom save location picker
-- Multiple audio format support (MP3, M4A, FLAC)
-- Error recovery for stream failures
-- Conditional debug logging

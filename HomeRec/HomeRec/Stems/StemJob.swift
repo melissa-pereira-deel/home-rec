@@ -155,6 +155,10 @@ nonisolated enum StemJobStatus: Equatable, Sendable {
 /// later, off the main actor.
 nonisolated struct FinalizedTake: Sendable, Equatable {
     let url: URL
+    /// The file the encoder created for this take, so the queue can tell it
+    /// from another one that has taken its name since. Nil if it was never
+    /// identified; the queue then trusts the path.
+    let file: RecordingDrag?
     let format: AudioFormat
     let sourceKind: AudioSourceKind
     let duration: TimeInterval
