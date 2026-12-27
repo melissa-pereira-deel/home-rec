@@ -32,6 +32,18 @@ nonisolated enum DiskSpace {
     static func availableBytes(at url: URL) -> Int64? {
         let directory = url.deletingLastPathComponent()
         let values = try? directory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
-        return values?.volumeAvailableCapacityForImportantUsage
+        return usableBytes(importantUsage: values?.volumeAvailableCapacityForImportantUsage) {
+            let values = try? directory.resourceValues(forKeys: [.volumeAvailableCapacityKey])
+            return values?.volumeAvailableCapacity.map(Int64.init)
+        }
+    }
+
+    /// macOS reports the important-usage figure as zero on some volumes, exFAT
+    /// and FAT32 among them, however empty they are, which refused every
+    /// recording there. A zero is only believed when the plain free space
+    /// agrees; if there is none to ask, the answer is unknown, not full.
+    static func usableBytes(importantUsage: Int64?, plain: () -> Int64?) -> Int64? {
+        guard importantUsage == 0 else { return importantUsage }
+        return plain()
     }
 }
