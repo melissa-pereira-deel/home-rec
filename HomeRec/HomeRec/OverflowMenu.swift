@@ -151,19 +151,32 @@ enum OverflowMenu {
     static func captureSourceEntries(_ context: OverflowContext) -> [OverflowEntry] {
         guard context.allowsCaptureSourceChange else { return [] }
 
-        return [
-            .sectionHeader("Capture Source"),
-            .action(OverflowAction(
+        return [.sectionHeader("Capture Source")]
+            + AudioSourceKind.allCases.map { sourceRow(for: $0, context) }
+            + [.separator]
+    }
+
+    /// The root row for one kind of source (BL-153).
+    ///
+    /// ⚠️ Exhaustive switch with **no `default`** on purpose, like
+    /// `AudioSource.kind`: a new kind must fail to compile until it has a row.
+    /// The rows used to be a written-out list, so a new kind would have been
+    /// recordable and never offered.
+    private static func sourceRow(for kind: AudioSourceKind, _ context: OverflowContext) -> OverflowEntry {
+        switch kind {
+        case .systemAll:
+            return .action(OverflowAction(
                 id: "sourceSystemAll",
                 title: "All System Audio",
                 isChecked: context.selectedSource == .systemAll,
                 isSourceRow: true,
                 perform: { onSelectSource(.systemAll) }
-            )),
-            .submenu(perAppSubmenu(context)),
-            .submenu(microphoneSubmenu(context)),
-            .separator
-        ]
+            ))
+        case .app:
+            return .submenu(perAppSubmenu(context))
+        case .microphone:
+            return .submenu(microphoneSubmenu(context))
+        }
     }
 
     /// The microphone root row (BL-130).
