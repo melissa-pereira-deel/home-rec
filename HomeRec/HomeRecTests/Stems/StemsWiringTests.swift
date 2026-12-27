@@ -156,6 +156,74 @@ struct StemsWiringTests {
         #expect(rig.files.sweeps.isEmpty && rig.files.listedSweeps.isEmpty)
         #expect(rig.files.identityReadCount == 0)
     }
+
+    // MARK: - Another running copy
+
+    private func stemsDirectory(of rig: StemsAppRig) -> URL { rig.queueFile.deletingLastPathComponent() }
+
+    /// "Quit and reopen" starts this copy before the last one has gone. That
+    /// one writes the queue as it quits, and this one must read what it wrote.
+    @Test("With Stems on, a copy that starts beside another reads nothing until that one is gone, and records meanwhile")
+    func waitsForTheOtherCopy() async throws {
+        let rig = try StemsAppRig()
+        defer { Task { await rig.tearDown() } }
+        rig.defaults.set(true, forKey: StemsFeature.enabledPreferenceKey)
+        let other = try await OtherCopy(holdingLockIn: stemsDirectory(of: rig))
+        rig.compose()
+        rig.delegate.connectStems(to: rig.recorder)
+        await waitUntil("the launch to get to the other copy") { rig.components.capability != nil }
+
+        let take = try await rig.recordTake()
+        await settle()
+        #expect(!rig.queue.isLoaded && !rig.models.isStateKnown)
+        #expect(rig.components.machinePolicy == nil)
+
+        let job = StemJob(id: UUID(), takePath: take.path, identity: FileIdentity(atPath: take.path), formatRawValue: "wav",
+                          enqueuedAt: Date(), attempts: 0, phase: .queued, gain: nil)
+        try JSONEncoder().encode(StemQueueFile(jobs: [job])).write(to: rig.queueFile)
+        other.crash()
+        // There is no model here to run it with, which only a queue that has
+        // read the job has anything to say about.
+        await waitUntil("the other copy's last write") { rig.queue.lastOutcome?.reason == "model" }
+        #expect(rig.queue.isLoaded && rig.models.isStateKnown)
+    }
+
+    @Test("With Stems off, nothing waits for another copy, and no lock or folder is made")
+    func offLocksNothing() async throws {
+        let rig = try StemsAppRig()
+        defer { Task { await rig.tearDown() } }
+        await rig.launch()
+        await settle()
+        #expect(rig.names(in: rig.appDataFolder) == nil)
+
+        await rig.startNextLaunch()
+        let other = try await OtherCopy(holdingLockIn: stemsDirectory(of: rig))
+        await rig.launch()
+        #expect(rig.queue.isLoaded)
+        withExtendedLifetime(other) {}
+    }
+
+    @Test("A copy that quits while it waits for another starts nothing")
+    func quitsWhileWaiting() async throws {
+        let rig = try StemsAppRig()
+        defer { Task { await rig.tearDown() } }
+        rig.defaults.set(true, forKey: StemsFeature.enabledPreferenceKey)
+        let other = try await OtherCopy(holdingLockIn: stemsDirectory(of: rig))
+        rig.compose()
+        rig.delegate.connectStems(to: rig.recorder)
+        await waitUntil("the launch to get to the other copy") { rig.components.capability != nil }
+        rig.quit()
+        #expect(rig.runner.isTerminating)
+        // Only the wait for the lock keeps them now.
+        weak var components: StemsComponents?
+        components = rig.components
+        rig.forgetLaunch()
+        #expect(components != nil)
+        other.crash()
+        await waitUntil("the wait to end") { components == nil }
+        #expect(rig.monitor.subscriptionCount == 0)
+        #expect(rig.names(in: stemsDirectory(of: rig)) == [StemsProcessLock.fileName])
+    }
 }
 
 // MARK: - With a model
@@ -383,6 +451,29 @@ struct StemsModelWiringTests {
         rig.defaults.set(false, forKey: StemsFeature.enabledPreferenceKey)
         rig.components.stemsPreferenceDidChange()
         #expect(!rig.queue.isEnabled && rig.queue.jobs.isEmpty)
+    }
+
+    /// Both copies were started with Stems off, so neither has the lock yet.
+    @Test("Stems turned on beside another copy that has it on: takes are queued, and none is split until that one is gone")
+    func turnedOnBesideAnotherCopy() async throws {
+        let rig = try rigWithAnOffer(isOn: false)
+        defer { Task { await rig.tearDown() } }
+        await rig.launch()
+        try await download(in: rig)
+        #expect(rig.names(in: rig.appDataFolder)?.contains("Stems") == false)
+        let other = try await OtherCopy(holdingLockIn: rig.queueFile.deletingLastPathComponent())
+
+        rig.defaults.set(true, forKey: StemsFeature.enabledPreferenceKey)
+        rig.components.stemsPreferenceDidChange()
+        #expect(rig.queue.isEnabled)
+        let take = try await rig.recordTake()
+        await rig.passDelaysAfterTake()
+        await settle()
+        #expect(rig.queue.jobs.map(\.takePath) == [take.path])
+        #expect(rig.runner.attemptsStarted == 0, "both copies may be splitting")
+
+        other.crash()
+        await waitUntil("the job to start") { rig.runner.attemptsStarted == 1 }
     }
 
     /// The recorder asks whether anyone wants its takes as each one starts.

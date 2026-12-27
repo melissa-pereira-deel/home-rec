@@ -23,7 +23,10 @@
 //                installer to the recorder's gate and hooks the recorder, in
 //                that turn, then asks what this Mac is on a utility thread.
 //      start     when that has answered, and only on a Mac that can split
-//                stems (on any other the hook is taken back). Starts the
+//                stems (on any other the hook is taken back). With Stems on,
+//                also not before every other running copy of this app has
+//                ended (`StemsProcessLock`), so that what the last one wrote
+//                while quitting is what this one reads. Starts the
 //                machine-state policy, the model manager, the runner and the
 //                queue's load; each does its reading on threads of its own.
 //
@@ -107,6 +110,9 @@ final class StemsComponents {
     /// second copy of the user's choice to go stale.
     private let isStemsWanted: @MainActor () -> Bool
     private var isConnected = false
+    private let processLock: StemsProcessLock
+    /// `processLock` was asked for. Once: it is then kept until the process ends.
+    private var hasAskedForFolder = false
     private var modelStates: AnyCancellable?
     private var activationObserver: (any NSObjectProtocol)?
     #if DEBUG
@@ -117,6 +123,8 @@ final class StemsComponents {
     /// exist yet, when they are built.
     private final class Links {
         weak var runner: StemJobRunner?
+        /// No other running copy of the app works this stems folder.
+        var hasFolderToItself = false
         var recordingURL: @MainActor () -> URL? = { nil }
     }
 
@@ -151,12 +159,17 @@ final class StemsComponents {
         )
         self.models = models
 
+        let stemsDirectory = StemJobStore.directory(inAppDataFolder: applicationSupportDirectory)
+        processLock = StemsProcessLock(directory: stemsDirectory) {
+            Log.stems.notice("Another running copy of the app is using Stems; waiting for it to quit")
+        }
         queue = StemJobQueue(
-            directory: StemJobStore.directory(inAppDataFolder: applicationSupportDirectory),
+            directory: stemsDirectory,
             isEnabled: isStemsWanted(),
             dependencies: StemJobQueue.Dependencies(
                 isModelInstalled: { [weak models] in models?.isModelInstalled ?? false },
-                isModelReady: { [weak models] in models?.isModelReady ?? false },
+                // Whoever turns either of the two true tells the runner.
+                isModelReady: { [links, weak models] in links.hasFolderToItself && models?.isModelReady ?? false },
                 sessionURL: { [links] in links.recordingURL() },
                 recoveredPaths: { Self.recoveredPaths(in: defaults) },
                 saveDirectory: { Self.saveDirectory(in: defaults) },
@@ -216,6 +229,7 @@ final class StemsComponents {
                 recorder?.onTakeFinalized = nil
                 return
             }
+            if isStemsWanted() { await claimFolder() }
             guard recorder != nil, !runner.isTerminating else { return }
             start(on: tier)
         }
@@ -258,6 +272,30 @@ final class StemsComponents {
         }
     }
 
+    // MARK: One copy at a time
+
+    /// Returns once no other running copy of the app has the stems folder.
+    ///
+    /// Only for Stems that is on: this creates the folder and its lock file,
+    /// and with Stems off there is no job two copies could both run.
+    private func claimFolder() async {
+        hasAskedForFolder = true
+        _ = await processLock.acquire()
+        links.hasFolderToItself = true
+    }
+
+    /// The same for Stems turned on after this copy started. The preference
+    /// and the model apply at once and takes are queued, but no job runs until
+    /// the folder is this copy's own.
+    private func claimFolderIfNeeded() {
+        guard isStemsWanted(), capability?.tier != nil, !hasAskedForFolder else { return }
+        hasAskedForFolder = true
+        Task(priority: .utility) { [weak self] in
+            await self?.claimFolder()
+            self?.runner.jobsDidBecomeRunnable()
+        }
+    }
+
     // MARK: Following the preference
 
     /// Applies the Stems preference. For whatever writes it, right after
@@ -269,6 +307,7 @@ final class StemsComponents {
         let isWanted = isStemsWanted()
         models.setWantsModel(isWanted)
         if queue.isEnabled != isWanted { queue.setEnabled(isWanted) }
+        claimFolderIfNeeded()
         applyModelState()
     }
 
@@ -299,6 +338,7 @@ final class StemsComponents {
             queue.modelBecameUnavailable()
         case .installed:
             if isStemsWanted(), !queue.isEnabled { queue.setEnabled(true) }
+            claimFolderIfNeeded()
             runner.jobsDidBecomeRunnable()
         case .downloading, .preparing, .failed:
             break
@@ -377,7 +417,7 @@ enum StemsComposition {
     ///   - applicationSupportDirectory: this build's own data folder under
     ///     Application Support (`defaultApplicationSupportDirectory()`); stems
     ///     storage lives in its `Models` and `Stems` subfolders. Nothing is
-    ///     created there until a model is installed or a take is queued.
+    ///     created there until Stems is on or a model is installed.
     ///   - fileManager: never called. Tests pass one that records calls, which
     ///     keeps this function from growing a file access on the main thread.
     ///   - environment: evaluated only when enabled.
