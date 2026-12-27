@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Recording fixes
 
 - Home Rec records to exFAT and FAT32 drives. It no longer reports an empty drive as full, and a finished recording keeps its filename, drag and **Show in Finder** there and after you reconnect the drive.
+- Home Rec remembers your last recording after you unplug its drive and plug it back in, even if you reopened the app in between.
 
 ## [1.3.0] - 2026-12-20
 
