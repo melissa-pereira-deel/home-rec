@@ -36,6 +36,9 @@ open /tmp/homerec-debug/Build/Products/Debug/HomeRec.app --args \
 The Debug app is "Home Rec Debug", with a Screen Recording grant of its own.
 macOS may also ask for access to the folder the model or your recordings are in.
 
+Only one running copy splits takes. A second one records as usual, but does
+nothing with Stems until the first has quit, and logs that it is waiting.
+
 Keep the arguments on the command line. Written with `defaults write`, they
 would apply to every later launch, test runs included.
 

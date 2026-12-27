@@ -22,9 +22,11 @@ struct StemJobModelTests {
 
     private var identity: FileIdentity { FileIdentity(atPath: Self.identityPath)! }
 
-    private func take(kind: AudioSourceKind = .systemAll, duration: TimeInterval = 12) -> FinalizedTake {
+    private func take(kind: AudioSourceKind = .systemAll, duration: TimeInterval = 12, isIdentified: Bool = true) -> FinalizedTake {
         // A path that does not exist: the enqueue rules must not need a file.
-        FinalizedTake(url: URL(fileURLWithPath: "/nonexistent/recording_a.wav"), file: nil, format: .wav, sourceKind: kind, duration: duration)
+        FinalizedTake(url: URL(fileURLWithPath: "/nonexistent/recording_a.wav"), 
+                      file: isIdentified ? RecordingDrag(url: URL(fileURLWithPath: Self.identityPath)) : nil,
+                      format: .wav, sourceKind: kind, duration: duration)
     }
 
     private func job(path: String = "/tmp/recording_a.wav", phase: StemJob.Phase = .queued) -> StemJob {
@@ -65,6 +67,16 @@ struct StemJobModelTests {
             isModelInstalled: row.modelInstalled
         )
         #expect(verdict == row.expected)
+    }
+
+    @Test("A take whose file was never identified is refused, after every cheaper reason")
+    func unidentifiedTakeIsNotEligible() {
+        func verdict(kind: AudioSourceKind = .systemAll, isEnabled: Bool = true) -> StemsEligibility.EnqueueVerdict {
+            StemsEligibility.atEnqueue(take(kind: kind, isIdentified: false), isEnabled: isEnabled, isModelInstalled: true)
+        }
+        #expect(verdict() == .unidentified)
+        #expect(verdict(kind: .microphone) == .microphone)
+        #expect(verdict(isEnabled: false) == .stemsOff)
     }
 
     // MARK: - Attempt-start eligibility
@@ -210,17 +222,32 @@ struct StemJobModelTests {
         }
     }
 
-    // MARK: - Per-build storage
+    // MARK: - Per-app storage
 
-    @Test("Debug and Release builds keep their stems state in different folders")
-    func appDataFolderPerBuild() {
-        let base = URL(fileURLWithPath: "/Users/someone/Library/Application Support", isDirectory: true)
-        let release = StemsComposition.appDataFolder(inApplicationSupport: base, isDebugBuild: false)
-        let debug = StemsComposition.appDataFolder(inApplicationSupport: base, isDebugBuild: true)
-        #expect(release.path == "/Users/someone/Library/Application Support/Home Rec")
-        #expect(debug.path == "/Users/someone/Library/Application Support/Home Rec Debug")
-        #expect(StemJobStore.directory(inAppDataFolder: release).path == "/Users/someone/Library/Application Support/Home Rec/Stems")
-        #expect(StemJobStore.directory(inAppDataFolder: debug).path == "/Users/someone/Library/Application Support/Home Rec Debug/Stems")
+    /// The installed app's folder is the one its README names. Preview is a
+    /// Release build, so only its identifier tells the two apart.
+    @Test("The installed app, Debug and Preview each keep their stems state in a folder of their own", arguments: [
+        ("com.mdebritto.HomeRec", "Home Rec"),
+        ("com.mdebritto.HomeRec.debug", "Home Rec Debug"),
+        ("com.mdebritto.HomeRec.preview", "Home Rec Preview"),
+    ])
+    func appDataFolderPerApp(identifier: String, name: String) {
+        let folder = StemsComposition.defaultApplicationSupportDirectory(bundleIdentifier: identifier)
+        let base = NSHomeDirectory() + "/Library/Application Support/"
+        #expect(folder.path == base + name)
+        #expect(ModelStore.root(inAppDataFolder: folder).path == base + name + "/Models")
+        #expect(StemJobStore.directory(inAppDataFolder: folder).path == base + name + "/Stems")
+    }
+
+    @Test("Any other app gets a folder that is none of the three, and a plain name", arguments: [
+        ("org.example.HomeRec", "Home Rec (org.example.HomeRec)"),
+        ("com.mdebritto.homerec", "Home Rec (com.mdebritto.homerec)"),
+        ("../Home Rec/x", "Home Rec (..-Home-Rec-x)"),
+        ("", "Home Rec ()"),
+        (nil, "Home Rec (unidentified)"),
+    ] as [(String?, String)])
+    func appDataFolderOfAnotherApp(identifier: String?, name: String) {
+        #expect(StemsComposition.appDataFolderName(bundleIdentifier: identifier) == name)
     }
 
     /// The test host is a Debug build, so the process default must be the

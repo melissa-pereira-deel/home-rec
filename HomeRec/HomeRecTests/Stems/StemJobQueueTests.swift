@@ -78,6 +78,23 @@ struct StemJobQueueTests {
         #expect(h.probe.identityReadCount == 0)
     }
 
+    /// The recorder reads the file's identity as it creates it. Where that
+    /// failed, nothing could tell the take from another file at its path.
+    @Test("A take whose file the recorder never identified is refused, though a file is there")
+    func unidentifiedTakeIsRefused() async throws {
+        let h = try StemJobQueueHarness()
+        defer { h.cleanUp() }
+        let queue = await h.makeLoadedQueue()
+        let url = try h.makeTakeFile()
+
+        queue.takeDidFinalize(FinalizedTake(url: url, file: nil, format: .wav, sourceKind: .systemAll, duration: 60))
+        await queue.waitUntilSettled()
+
+        #expect(queue.jobs.isEmpty)
+        #expect(!h.exists(h.queueFileURL))
+        #expect(h.probe.identityReadCount == 0)
+    }
+
     /// A hung network volume: the take's identity read never answers. The
     /// hook still returns at once with a provisional job that can't run, and
     /// the job is confirmed when the volume answers.
@@ -114,8 +131,10 @@ struct StemJobQueueTests {
         let queue = await h.makeLoadedQueue()
 
         let gone = try h.makeTakeFile()
+        let take = h.take(at: gone)
         try FileManager.default.removeItem(at: gone)
-        queue.takeDidFinalize(h.take(at: gone))
+        queue.takeDidFinalize(take)
+        #expect(queue.jobs.count == 1)
         await queue.waitUntilSettled()
         #expect(queue.jobs.isEmpty)
         #expect(queue.lastOutcome?.outcome == .skipped)
@@ -404,7 +423,9 @@ struct StemJobQueueTests {
     /// A job persisted before its identity read answered (a quit right after
     /// Stop) is adopted at the next launch only if its file is not newer
     /// than the job.
-    @Test("A provisional job adopts its take's identity at relaunch only if the file predates it")
+    ///
+    /// The rule for a job that doesn't say which file is its take's.
+    @Test("A provisional job of an older build adopts its take's identity at relaunch only if the file predates it")
     func provisionalJobAtRelaunch() async throws {
         let h = try StemJobQueueHarness()
         defer { h.cleanUp() }
@@ -422,6 +443,58 @@ struct StemJobQueueTests {
         try h.writeQueueFile(StemQueueFile(jobs: [provisional(enqueuedAt: created.addingTimeInterval(-1))]))
         let refused = await h.makeLoadedQueue()
         #expect(refused.jobs.isEmpty)
+    }
+
+    /// The quit comes before the identity read has answered. What is at the
+    /// path at the next launch is the take, or a file older than the job, which
+    /// its date alone would let through.
+    @Test("A job saved before its take was identified still knows its file at the next launch", arguments: [false, true])
+    func provisionalJobKnowsItsFile(replaced: Bool) async throws {
+        let h = try StemJobQueueHarness()
+        defer { h.cleanUp() }
+        let other = try h.makeTakeFile()
+        let url = try h.makeTakeFile()
+        let queue = await h.makeLoadedQueue()
+        h.probe.hold()
+        queue.takeDidFinalize(h.take(at: url))
+        await queue.store.flush()
+        let saved = try h.readQueueFile()
+        #expect(saved.jobs.map(\.takePath) == [url.path])
+        #expect(saved.jobs.first?.identity == nil)
+        #expect(saved.jobs.first?.file == RecordingDrag(url: url))
+        h.probe.release()
+        await queue.waitUntilSettled()
+        try h.writeQueueFile(saved)
+        if replaced {
+            try FileManager.default.moveItem(at: url, to: h.root.appendingPathComponent("elsewhere.wav"))
+            try FileManager.default.moveItem(at: other, to: url)
+        }
+
+        let next = await h.makeLoadedQueue()
+        await next.waitUntilSettled()
+
+        #expect(next.jobs.map(\.takePath) == (replaced ? [] : [url.path]))
+        #expect(next.jobs.first?.identity == (replaced ? nil : FileIdentity(atPath: url.path)))
+        #expect(next.lastOutcome?.reason == (replaced ? "moved" : nil))
+    }
+
+    /// A queue written before jobs kept their file, and one whose file this
+    /// build can't read: both load whole, and trust the path.
+    @Test("A saved job without a readable file loads, and trusts its path", arguments: ["", "\"file\":{\"later\":1},"])
+    func savedJobWithoutItsFile(field: String) async throws {
+        let h = try StemJobQueueHarness()
+        defer { h.cleanUp() }
+        let url = try h.makeTakeFile()
+        try h.writeRawQueueFile("""
+        {"schema":1,"pendingCleanup":[],"jobs":[{"id":"\(UUID().uuidString)","takePath":"\(url.path)",\(field)
+        "format":"wav","enqueuedAt":\(h.now.timeIntervalSinceReferenceDate),"attempts":0,"phase":{"queued":{}}}]}
+        """)
+
+        let queue = await h.makeLoadedQueue()
+
+        #expect(queue.jobs.map(\.takePath) == [url.path])
+        #expect(queue.jobs.first?.file == nil)
+        #expect(queue.jobs.first?.identity == FileIdentity(atPath: url.path))
     }
 
     @Test("A relaunch with Stems off forgets every persisted job")

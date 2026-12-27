@@ -54,7 +54,8 @@ struct StemPathTests {
 
         // Not loaded, so nothing but the hook itself has looked at the take.
         let queue = h.makeQueue()
-        queue.takeDidFinalize(h.take(at: linked))
+        let made = RecordingDrag(url: try h.makeTakeFile())
+        queue.takeDidFinalize(h.take(at: linked, file: made))
         #expect(queue.jobs.map(\.takePath) == [file.path])
         #expect(queue.status(for: linked) == .queued)
         #expect(queue.status(for: file) == .queued)

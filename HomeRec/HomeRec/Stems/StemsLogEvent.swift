@@ -100,7 +100,8 @@ nonisolated enum StemsLogEvent: String, CaseIterable, Sendable {
         case .pause: PauseToken.allCases.map(\.rawValue)
         // `limit`: the oldest waiting job, dropped when the queue is full.
         case .cancel: ["quit", "update", "off", "user", "moved", "space", "model", "limit"]
-        case .skip: ["silent", "short", "ineligible", "recovered"]
+        // `unidentified`: the recorder couldn't say which file it made.
+        case .skip: ["silent", "short", "ineligible", "recovered", "unidentified"]
         // `ModelDownloadError.logReason`, for `fail` and `retry`. `withdrawn`
         // is the host's 404 or 410; the integrity reasons are `insecure` (the
         // pinned URL), `redirect`, `oversize`, `hash` and `range`.

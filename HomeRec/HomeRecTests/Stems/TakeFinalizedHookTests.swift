@@ -11,8 +11,10 @@
 //    the controller was asked for;
 //  - it runs inside the stop, before the state moves on, with no suspension
 //    in between, so nothing it does can wait the transition out;
-//  - nothing on that path touches the file system: a hung volume can't hold
-//    the transition;
+//  - neither the hook nor the queue behind it touches the file system there:
+//    stems add nothing for a hung volume to hold. The recorder itself does ask
+//    the disk before it calls the hook, on the main actor: whether the take is
+//    still at its path (two `lstat`s at most) and can be read;
 //  - with no hook set, nothing is captured or called.
 //
 
@@ -267,10 +269,11 @@ struct TakeFinalizedHookTests {
         #expect(file.jobs.first?.identity == FileIdentity(atPath: takeURL.path))
     }
 
-    /// The take's volume is hung: any `stat` of it waits until the test
-    /// releases it. The stop must still reach `.idle`, with no file-system
-    /// call on the main thread, and the job appears once the volume answers.
-    @Test("A hung take volume never holds the transition to idle")
+    /// Every file-system call of the queue's waits until the test releases it,
+    /// as on a hung volume. The stop must still reach `.idle` with none of them
+    /// on the main thread, and the job appears once the volume answers. The
+    /// recorder's own checks don't go through the queue, so they are not held.
+    @Test("The queue never holds the transition to idle while the take's volume is hung")
     func hungVolumeDoesNotHoldTheTransition() async throws {
         let h = try StemJobQueueHarness()
         defer { h.cleanUp() }
@@ -285,7 +288,7 @@ struct TakeFinalizedHookTests {
         await rig.viewModel.stopRecording()
 
         #expect(rig.viewModel.state == .idle)
-        #expect(h.probe.mainThreadCallCount == 0, "a file-system call ran on the main thread")
+        #expect(h.probe.mainThreadCallCount == 0, "the queue made a file-system call on the main thread")
         #expect(queue.jobs.first?.identity == nil)
 
         h.probe.release()
