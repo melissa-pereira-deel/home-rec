@@ -157,6 +157,98 @@ struct DiskImageTakeTests {
         }
     }
 
+    /// FAT32 stores local time, so a trip or a clock change moves every time on
+    /// it. Only the mount helper is told another zone; this process and the
+    /// Mac keep theirs.
+    @Test("Recordings on a FAT32 drive are recognised in another time zone")
+    func otherTimeZone() async throws {
+        try await DiskImage.withVolume(.fat32) { disk in
+            try await withDefaults { defaults in
+                let files = checkingMounts(of: disk)
+                let store = LastRecordingStore(defaults: defaults, files: files)
+                let recoveredStore = RecoveredRecordingsStore(defaults: defaults, files: files)
+                let recovered = try recoverTake(on: disk)
+                recoveredStore.save(recovered)
+                // Repairing an M4A leaves it as it was, so only the list hides it.
+                let interrupted = disk.volume.appendingPathComponent("recording_interrupted.m4a")
+                try (Data([0, 0, 0, 8]) + Data("moof".utf8)).write(to: interrupted)
+                let scanner = RecoveryScanner(saveLocation: MockSaveLocationProviding(directory: disk.volume))
+                let recovery = RecoveryViewModel(scanner: scanner, recoveredStore: recoveredStore)
+                recovery.refresh()
+                recovery.recover(try #require(recovery.recordings.first { $0.url.lastPathComponent == interrupted.lastPathComponent }))
+                #expect(recovery.recordings.isEmpty)
+
+                let app = App(savingTo: disk.volume, remembering: defaults, files: files)
+                let url = try await app.start(.wav)
+                app.play()
+                await app.viewModel.stopRecording()
+                let original = try #require(app.viewModel.recordingDrag)
+
+                // The second is measured from the same saved identity.
+                for zone in ["Asia/Kathmandu", "Pacific/Pago_Pago"] {
+                    try await remount(disk, inZone: zone)
+                    let now = try #require(RecordingDrag(url: url))
+                    try #require(now != original, "\(zone): the time did not move, so this proves nothing")
+
+                    let restored = try #require(store.load(), "\(zone): forgotten")
+                    let drag = try #require(restored.drag, "\(zone): the row lost its drag")
+                    #expect(drag.canStartDrag())
+                    #expect(RecordedFileView.pasteboardItem(for: drag) != nil)
+                    #expect(files.find(original) == .here, "\(zone): Show in Finder would take the row away")
+                    #expect(recoveredStore.load().count == 2)
+                    let relaunched = RecoveryViewModel(scanner: scanner, recoveredStore: recoveredStore)
+                    for viewModel in [recovery, relaunched] {
+                        viewModel.refresh()
+                        #expect(viewModel.recordings.isEmpty, "\(zone): offered a recovered recording again")
+                    }
+
+                    // Cleaning up asks for the very same file, to the second.
+                    for identity in [original, drag] { identity.discardUnfinishedFile() }
+                    #expect(FileManager.default.fileExists(atPath: url.path))
+                }
+                try FileManager.default.removeItem(at: url)
+                #expect(store.load() == nil)
+                #expect(store.saved == nil)
+            }
+        }
+    }
+
+    private func remount(_ disk: DiskImage, inZone zone: String) async throws {
+        var volume = statfs()
+        try #require(statfs(disk.volume.path, &volume) == 0)
+        let device = withUnsafeBytes(of: volume.f_mntfromname) {
+            String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self)
+        }
+        try #require(device.hasPrefix("/dev/disk"))
+        // The system looks into a new volume by itself for a moment.
+        for attempt in 1...5 {
+            if try await run("/sbin/umount", disk.volume.path) == 0 { break }
+            try #require(attempt < 5, "the volume stayed busy")
+            try await Task.sleep(for: .seconds(1))
+        }
+        try #require(await run("/sbin/mount_msdos", device, disk.volume.path, zone: zone) == 0)
+    }
+
+    private func run(_ tool: String, _ arguments: String..., zone: String? = nil) async throws -> Int32 {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: tool)
+        process.arguments = arguments
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        if let zone {
+            process.environment = ProcessInfo.processInfo.environment.merging(["TZ": zone]) { $1 }
+        }
+        return try await withCheckedThrowingContinuation { continuation in
+            process.terminationHandler = { continuation.resume(returning: $0.terminationStatus) }
+            do {
+                try process.run()
+            } catch {
+                process.terminationHandler = nil
+                continuation.resume(throwing: error)
+            }
+        }
+    }
+
     /// The app's own rule and the system's own list of drives, for a volume
     /// that is mounted in a test's folder rather than in `/Volumes`.
     private func checkingMounts(of disk: DiskImage) -> SavedFileCheck {

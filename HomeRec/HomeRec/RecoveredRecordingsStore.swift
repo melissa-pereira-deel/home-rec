@@ -33,8 +33,27 @@ nonisolated struct FileIdentity: Codable, Equatable, Sendable {
         let fileNumber = (attributes[.systemFileNumber] as? NSNumber)?.uint64Value
         let creationDate = attributes[.creationDate] as? Date
         guard fileNumber != nil || creationDate != nil else { return nil }
+        self.init(fileNumber: fileNumber, creationDate: creationDate)
+    }
+
+    init(fileNumber: UInt64?, creationDate: Date?) {
         self.fileNumber = fileNumber
         self.creationDate = creationDate
+    }
+
+    /// Whether this, just read at `path`, is the file remembered as `saved`.
+    /// Looser than `==` in one way: see `RecordingDrag.isSavedFile`. Only for
+    /// what to remember and list. Repairing and deleting ask for `==`.
+    func isSavedFile(
+        _ saved: FileIdentity, at path: String,
+        storesLocalTime: (_ path: String) -> Bool = SavedFileCheck.storesLocalTime
+    ) -> Bool {
+        if self == saved { return true }
+        guard let fileNumber, fileNumber == saved.fileNumber,
+              let moved = creationDate?.timeIntervalSince(saved.creationDate ?? .distantPast),
+              // A `Date` is not exact, and FAT counts in hundredths of a second.
+              abs(moved - moved.rounded()) < 0.001, let seconds = Int(exactly: moved.rounded()) else { return false }
+        return SavedFileCheck.isZoneChange(seconds) && storesLocalTime(path)
     }
 }
 
@@ -71,7 +90,7 @@ final class RecoveredRecordingsStore {
         }
 
         let current = stored.filter { path, identity in
-            files.find(path) { FileIdentity(atPath: path).map { $0 == identity } } != .gone
+            files.find(path) { FileIdentity(atPath: path).map { $0.isSavedFile(identity, at: path) } } != .gone
         }
         if current.count != stored.count {
             Log.file.info("Forgetting \(stored.count - current.count) recovered recordings that are no longer there")

@@ -93,7 +93,26 @@ nonisolated struct RecordingDrag: Codable, Equatable, Sendable {
         try container.encode(current.birthNanoseconds, forKey: .birthNanoseconds)
     }
 
-    var isAtOriginalPath: Bool { RecordingDrag(url: url) == self }
+    /// Whether this, just read, is the file remembered as `saved`. Looser than
+    /// `==`: a FAT32 drive's creation times move with the time zone, which must
+    /// not make its takes look replaced.
+    ///
+    /// For showing a take, never for deleting one. The saved identity can stay
+    /// as it is: every zone is within reach of it, not only of the last one.
+    ///
+    /// Good enough to drag as well. Another file would need the take's own name
+    /// and place on the disk, and a creation time a whole number of quarters of
+    /// an hour away to the hundredth of a second. A drag only offers a copy.
+    func isSavedFile(
+        _ saved: RecordingDrag, storesLocalTime: (_ path: String) -> Bool = SavedFileCheck.storesLocalTime
+    ) -> Bool {
+        if self == saved { return true }
+        guard url == saved.url, let now = current, let then = saved.current,
+              now.inode == then.inode, now.birthNanoseconds == then.birthNanoseconds else { return false }
+        return SavedFileCheck.isZoneChange(now.birthSeconds &- then.birthSeconds) && storesLocalTime(url.path)
+    }
+
+    var isAtOriginalPath: Bool { RecordingDrag(url: url)?.isSavedFile(self) ?? false }
 
     /// Call once the encoder has closed the file, away from the main actor.
     func fileDidClose() { openTake?.settle() }

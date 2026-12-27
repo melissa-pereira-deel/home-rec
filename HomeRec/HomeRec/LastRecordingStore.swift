@@ -64,8 +64,11 @@ final class LastRecordingStore {
     /// has just been plugged in, or a server that has stopped answering, must
     /// not hold up the app.
     ///
-    /// Never forgets. Two drives can have the same name, as new USB sticks
-    /// often do, and plugging in the other one says nothing about this file.
+    /// Never forgets, unlike `load()`. A launch has to settle on something, and
+    /// the agreed rule there is that a file missing from a drive that is here
+    /// has gone, even though another drive can have the same name. While the
+    /// app is open there is no need to decide: the row just stays hidden, so
+    /// plugging in the other of two sticks costs nothing.
     func loadInBackground() async -> Recording? {
         guard let looked = saved,
               case .here(let url, let drag) = await Self.findInBackground(looked, using: files),
@@ -89,6 +92,8 @@ final class LastRecordingStore {
         case .away: return .away
         case .gone: return .gone
         case .here:
+            // The saved identity, even where a time zone moved the file's times:
+            // what may be deleted is decided against what the encoder created.
             let url = drag?.url ?? URL(fileURLWithPath: saved.path)
             return .here(url, FileManager.default.isReadableFile(atPath: saved.path) ? drag : nil)
         }

@@ -280,4 +280,27 @@ struct RecoveredRecordingsTests {
         #expect(store.load().isEmpty)
         #expect(try f.persistedPaths().isEmpty)
     }
+
+    @Test("A recovered file's creation time may move by a time zone on FAT, and nothing else may")
+    func recoveredFileRule() {
+        // With hundredths of a second, as FAT has.
+        let date = Date(timeIntervalSince1970: 1_798_405_344.37)
+        let saved = FileIdentity(fileNumber: 4, creationDate: date)
+        func isSaved(_ seconds: TimeInterval, number: UInt64? = 4, onFAT: Bool = true) -> Bool {
+            FileIdentity(fileNumber: number, creationDate: date + seconds)
+                .isSavedFile(saved, at: "/Volumes/Stick/recording_a.m4a") { _ in onFAT }
+        }
+        for seconds in [0, 900, -900, 1_800, 19_800, 93_600, -93_600] as [TimeInterval] {
+            #expect(isSaved(seconds))
+            #expect(isSaved(seconds, onFAT: false) == (seconds == 0))
+        }
+        for seconds in [1, 899, 3_601, 3_600.01, 94_500, -94_500, 1e300] as [TimeInterval] {
+            #expect(!isSaved(seconds))
+        }
+        #expect(!isSaved(3_600, number: 5))
+        #expect(!isSaved(3_600, number: nil))
+        let undated = FileIdentity(fileNumber: 4, creationDate: nil)
+        #expect(!undated.isSavedFile(saved, at: "/") { _ in true })
+        #expect(!saved.isSavedFile(undated, at: "/") { _ in true })
+    }
 }

@@ -746,4 +746,81 @@ struct LastRecordingTests {
         #expect(await store.loadInBackground() == nil)
         #expect(store.saved?.path == newer)
     }
+
+    /// Held back by the main actor itself, which the check cannot start without:
+    /// no thread is blocked to keep it waiting.
+    @Test("A look at the drive that is still running when a take starts leaves the new take alone",
+          arguments: [false, true])
+    func takeStartsDuringLook(stops: Bool) async throws {
+        let f = try DriveFixture()
+        defer { f.base.cleanup() }
+        let old = try f.saveTake()
+        try f.drive.unplug()
+        let controller = MockRecordingControlling()
+        controller.fileURL = try f.base.makeFile("new.wav")
+        let viewModel = f.launch(controller)
+        try f.drive.plugIn()
+
+        viewModel.refreshSaveLocationDisplay()
+        await viewModel.startRecording()
+        try #require(viewModel.state == .recording)
+        try #require(!f.drive.askedOffMain, "the look was over before the take began, so this proves nothing")
+
+        // Let it look, find the old recording, and report back.
+        await waitUntil("the drive to be looked at") { f.drive.askedOffMain }
+        #expect(await f.store.loadInBackground()?.url == old.url, "nothing was found, so this proves nothing")
+        await settle()
+        #expect(viewModel.lastRecordingURL == controller.fileURL)
+        if stops {
+            await viewModel.stopRecording()
+            await settle()
+            #expect(viewModel.lastRecordingURL == controller.fileURL)
+            #expect(viewModel.recordingDrag?.url == controller.fileURL)
+            #expect(f.store.saved?.path == controller.fileURL.path)
+        }
+    }
+
+    // MARK: - A drive that stores local time (BL-186a)
+
+    private nonisolated static let zoneChanges: [(seconds: Int, isZoneChange: Bool)] = [
+        (900, true), (-900, true), (1_800, true), (3_600, true), (-19_800, true),
+        (93_600, true), (-93_600, true), (94_500, false), (-94_500, false),
+        (0, false), (1, false), (3_599, false), (3_601, false), (-901, false), (.min, false), (.max, false),
+    ]
+
+    @Test("Only a whole number of quarter-hours, up to 26 hours, is a time zone", arguments: zoneChanges)
+    func zoneChange(seconds: Int, isZoneChange: Bool) {
+        #expect(SavedFileCheck.isZoneChange(seconds) == isZoneChange)
+    }
+
+    @Test("A creation time moved by a time zone is the same file on FAT only, and only if nothing else moved")
+    func savedFileRule() throws {
+        let url = URL(fileURLWithPath: "/Volumes/Stick/take.wav", isDirectory: false)
+        func drag(_ seconds: Int = 1_798_405_344, nanoseconds: Int = 10_000_000, number: ino_t = 4,
+                  at url: URL = url) throws -> RecordingDrag {
+            var info = stat()
+            info.st_mode = S_IFREG
+            info.st_ino = number
+            info.st_birthtimespec = timespec(tv_sec: seconds, tv_nsec: nanoseconds)
+            return try #require(RecordingDrag(url: url, info: info))
+        }
+        let start = 1_798_405_344
+        let saved = try drag()
+        for (seconds, isZoneChange) in Self.zoneChanges where seconds.magnitude < 100_000 {
+            let found = try drag(start + seconds)
+            #expect(found.isSavedFile(saved) { _ in true } == (isZoneChange || seconds == 0))
+            #expect(found.isSavedFile(saved) { _ in false } == (seconds == 0), "only FAT stores local time")
+            #expect((found == saved) == (seconds == 0), "equality decides deletions, so it stays strict")
+        }
+        let elsewhere = URL(fileURLWithPath: "/Volumes/Stick/other.wav", isDirectory: false)
+        #expect(try !drag(start + 3_600, number: 5).isSavedFile(saved) { _ in true })
+        #expect(try !drag(start + 3_600, nanoseconds: 20_000_000).isSavedFile(saved) { _ in true })
+        #expect(try !drag(start + 3_600, at: elsewhere).isSavedFile(saved) { _ in true })
+    }
+
+    @Test("The Mac's own disk does not store local time")
+    func systemDiskStoresUTC() {
+        #expect(!SavedFileCheck.storesLocalTime("/"))
+        #expect(!SavedFileCheck.storesLocalTime("/\(UUID().uuidString)"))
+    }
 }

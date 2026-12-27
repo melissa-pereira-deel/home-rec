@@ -44,12 +44,32 @@ nonisolated struct SavedFileCheck: Sendable {
     }
 
     func find(_ recording: RecordingDrag) -> Answer {
-        find(recording.url.path) { RecordingDrag(url: recording.url).map { $0 == recording } }
+        find(recording.url.path) { RecordingDrag(url: recording.url).map { $0.isSavedFile(recording) } }
     }
 
     /// For a recording saved without its identity: any file there will do.
     func find(_ path: String) -> Answer {
         find(path) { FileManager.default.fileExists(atPath: path) ? true : nil }
+    }
+
+    /// Whether a creation time that moved by `seconds` can be one file whose
+    /// drive was connected in another time zone, or on the other side of a
+    /// clock change.
+    ///
+    /// FAT32 stores local time without saying which, and macOS reads it with
+    /// the zone in force when it mounts the drive. All of a file's times then
+    /// move together, while its number and size stay. Zones are whole quarters
+    /// of an hour, from UTC-12 to UTC+14, so no two are more than 26 hours apart.
+    static func isZoneChange(_ seconds: Int) -> Bool {
+        seconds != 0 && seconds.magnitude <= 26 * 3_600 && seconds.magnitude.isMultiple(of: 15 * 60)
+    }
+
+    /// Whether the volume at `path` is FAT, the only one here that stores local
+    /// time: APFS and HFS+ keep UTC, and exFAT notes the zone.
+    static func storesLocalTime(_ path: String) -> Bool {
+        var volume = statfs()
+        guard statfs(path, &volume) == 0 else { return false }
+        return withUnsafeBytes(of: volume.f_fstypename) { $0.prefix { $0 != 0 }.elementsEqual("msdos".utf8) }
     }
 
     /// macOS mounts every external and network drive in `/Volumes`, and takes
