@@ -100,7 +100,8 @@ final class RecoveryViewModel: ObservableObject {
     }
 
     private func isHandled(_ recording: RecoverableRecording) -> Bool {
-        handled[recording.url.standardizedFileURL.path] == recording.identity
+        let path = recording.url.standardizedFileURL.path
+        return handled[path].map { recording.identity.isSavedFile($0) } ?? false
     }
 
     /// Session acquisition shares MainActor with this synchronous check and

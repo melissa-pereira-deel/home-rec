@@ -7,7 +7,7 @@ nonisolated struct RecordingDetails: Sendable {
 
     /// File inspection is deferred until hover and runs off the main actor.
     @concurrent static func read(_ url: URL, matching drag: RecordingDrag?) async -> RecordingDetails? {
-        guard let current = RecordingDrag(url: url), drag == nil || drag == current,
+        guard let current = RecordingDrag(url: url), drag.map({ current.isSavedFile($0) }) ?? true,
               let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
               let size = attributes[.size] as? NSNumber else { return nil }
         let duration = try? await AVURLAsset(url: url).load(.duration)

@@ -280,6 +280,11 @@ below. A Debug build cannot answer it.
       and drag the last filename again. Then start and stop an M4A at once and
       eject again. The suite does this on disk images,
       never on a physical drive.
+- [ ] **A drive that comes back (BL-186a)** — with the last recording on a USB
+      drive and the window and popover open in turn, unplug the drive: the
+      filename goes without a click or a message. Plug it in: it comes back
+      and drags. Repeat, quitting and reopening Home Rec while the drive is
+      away, and once with Screen Recording access off.
 - [ ] **Drag the filename, click Show in Finder** — record and stop. In both
       views, check that the centered filename sits above the Finder action
       without a caption. Check the filename is slightly smaller and darker
