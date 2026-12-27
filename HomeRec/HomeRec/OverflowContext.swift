@@ -51,7 +51,9 @@ struct OverflowContext: Sendable, Equatable {
     /// genuinely means no microphones.
     var inputDevices: [InputDeviceInfo] = []
 
-    /// Remembered name for a selected device that is no longer connected.
+    /// The selected device's name, remembered from when it was last connected.
+    /// `nil` if it was never seen. Only read when the device is missing from
+    /// `inputDevices`.
     var selectedMicName: String?
 
     /// Whether an update may be installed right now (BL-034).

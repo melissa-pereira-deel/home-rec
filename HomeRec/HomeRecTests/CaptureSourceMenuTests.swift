@@ -417,6 +417,8 @@ final class CountingAudioSourceProviding: AudioSourceProviding {
     func knownAppName(forBundleID bundleID: String) -> String? {
         knownNames[bundleID]
     }
+
+    func knownInputDeviceName(forUID uid: String) -> String? { nil }
 }
 
 // MARK: - Microphone rows (BL-130)

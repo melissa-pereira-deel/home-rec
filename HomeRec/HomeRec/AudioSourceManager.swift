@@ -70,6 +70,33 @@ protocol AudioSourceProviding: AnyObject {
     /// nothing to show but the raw identifier. Reading it must never enumerate —
     /// that would cost a permission prompt on whatever path asked.
     func knownAppName(forBundleID bundleID: String) -> String?
+    /// Last-known display name for an input device, or nil if never seen.
+    ///
+    /// `AudioSource.mic` persists only a device UID, and macOS can't name a
+    /// device that isn't plugged in (BL-152).
+    func knownInputDeviceName(forUID uid: String) -> String?
+}
+
+/// What can be said about one input device right now, plugged in or not.
+struct InputDeviceStatus: Equatable, Sendable {
+    /// The device's own name, live or remembered. `nil` if it was never seen;
+    /// callers supply the generic word.
+    let name: String?
+    let isConnected: Bool
+}
+
+extension AudioSourceProviding {
+    /// The one answer to "what is this device called, and is it there?", so the
+    /// menu and the status line can't name the same device differently.
+    ///
+    /// Lists the devices, which is prompt-free but not free: ask when something
+    /// changed, not on every redraw.
+    func inputDeviceStatus(forUID uid: String) -> InputDeviceStatus {
+        if let device = availableInputDevices().first(where: { $0.uid == uid }) {
+            return InputDeviceStatus(name: device.name, isConnected: true)
+        }
+        return InputDeviceStatus(name: knownInputDeviceName(forUID: uid), isConnected: false)
+    }
 }
 
 @MainActor
@@ -79,6 +106,7 @@ final class AudioSourceManager: AudioSourceProviding {
     private let audioProcesses: AudioCapableProcessListing
     private let key = "selectedAudioSource"
     private let namesKey = "knownAppNames"
+    private let deviceNamesKey = "knownInputDeviceNames"
 
     /// Apps that pass every other filter but that nobody would ever choose to
     /// record.
@@ -124,7 +152,32 @@ final class AudioSourceManager: AudioSourceProviding {
     /// returns real device names with microphone authorization still
     /// `.notDetermined` and raises no dialog. Only actually *capturing* prompts.
     func availableInputDevices() -> [InputDeviceInfo] {
-        deviceEnumerator.availableInputDevices()
+        let devices = deviceEnumerator.availableInputDevices()
+        rememberNames(devices)
+        return devices
+    }
+
+    /// Device UID → display name, remembered from every enumeration (BL-152).
+    ///
+    /// Persisted for the same reason as `knownAppNames`: the selection outlives
+    /// both the connection and the process, and an unplugged device has no other
+    /// source for its name.
+    private lazy var knownInputDeviceNames: [String: String] =
+        defaults.dictionary(forKey: deviceNamesKey) as? [String: String] ?? [:]
+
+    func knownInputDeviceName(forUID uid: String) -> String? {
+        knownInputDeviceNames[uid]
+    }
+
+    private func rememberNames(_ devices: [InputDeviceInfo]) {
+        var changed = false
+        for device in devices where knownInputDeviceNames[device.uid] != device.name {
+            knownInputDeviceNames[device.uid] = device.name
+            changed = true
+        }
+        // The status line lists devices while drawing, so an unchanged list
+        // must not write.
+        if changed { defaults.set(knownInputDeviceNames, forKey: deviceNamesKey) }
     }
 
     /// Bundle ID → display name, remembered from the last enumeration.
@@ -194,7 +247,7 @@ final class AudioSourceManager: AudioSourceProviding {
         case .mic(let deviceUID):
             // Fail here rather than letting `startCapture` fail obscurely with a
             // device that was unplugged since it was chosen (BL-130).
-            guard deviceEnumerator.availableInputDevices().contains(where: { $0.uid == deviceUID }) else {
+            guard availableInputDevices().contains(where: { $0.uid == deviceUID }) else {
                 throw AudioSourceError.micNotAvailable(deviceUID)
             }
         }
