@@ -12,10 +12,11 @@ import Testing
 
 nonisolated final class OtherCopy: @unchecked Sendable {
     /// Takes the lock and says so, then waits for an end of input that never
-    /// comes: only a signal ends it, as a crash would.
+    /// comes: only a signal ends it, as a crash would. If the test's own app
+    /// has the lock it gives up, so that the test fails and doesn't hang.
     private static let script = """
-    use Fcntl ":flock"; $| = 1;
-    open(my $file, ">>", $ARGV[0]) or die; flock($file, LOCK_EX) or die;
+    use Fcntl ":flock"; $| = 1; alarm(30);
+    open(my $file, ">>", $ARGV[0]) or die; flock($file, LOCK_EX) or die; alarm(0);
     print "held\\n"; <STDIN>;
     """
 
