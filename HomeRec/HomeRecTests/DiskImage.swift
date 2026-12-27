@@ -67,8 +67,14 @@ struct DiskImage {
     }
 
     /// Not forced: this fails while anything on the volume is still open, as
-    /// ejecting it in Finder would.
+    /// ejecting it in Finder would. Tried a few times, because the system looks
+    /// into a new volume by itself for a moment; a file the app keeps open is
+    /// still there at the last try.
     func eject() async throws {
+        for _ in 0..<3 {
+            if (try? await Self.hdiutil("detach", volume.path)) != nil { return }
+            try await Task.sleep(for: .seconds(1))
+        }
         try await Self.hdiutil("detach", volume.path)
     }
 

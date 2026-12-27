@@ -301,7 +301,7 @@ struct RecorderViewModelTests {
     func zeroImportantUsageCapacity() {
         #expect(DiskSpace.usableBytes(importantUsage: 0) { 600_000_000 } == 600_000_000, "exFAT and FAT32")
         #expect(DiskSpace.usableBytes(importantUsage: 0) { 0 } == 0, "a disk that really is full")
-        #expect(DiskSpace.usableBytes(importantUsage: 0) { nil } == 0)
+        #expect(DiskSpace.usableBytes(importantUsage: 0) { nil } == nil, "unknown is not full")
         #expect(DiskSpace.usableBytes(importantUsage: 5) { 600_000_000 } == 5)
         #expect(DiskSpace.usableBytes(importantUsage: nil) { 600_000_000 } == nil)
     }

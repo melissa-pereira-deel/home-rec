@@ -111,8 +111,16 @@ nonisolated struct RecordingDrag: Codable, Equatable, Sendable {
     }
 
     /// Never called from SwiftUI body or hover handling.
+    ///
+    /// An empty file is refused: an M4A stopped before any audio arrived closes
+    /// as one. There is nothing to copy, and offering it would keep the file
+    /// open, and the drive in use, for as long as the offer stood.
     func canStartDrag() -> Bool {
-        isAtOriginalPath && FileManager.default.isReadableFile(atPath: url.path)
+        guard isAtOriginalPath, FileManager.default.isReadableFile(atPath: url.path) else { return false }
+        var info = stat()
+        return url.withUnsafeFileSystemRepresentation { path in
+            path.map { lstat($0, &info) == 0 && info.st_size > 0 } ?? false
+        }
     }
 
     /// The kernel answers from what it learned when the volume was mounted, so
@@ -153,7 +161,8 @@ private nonisolated final class OpenTake: Sendable {
         let opened = url.withUnsafeFileSystemRepresentation { path in
             path.map(Self.open) ?? -1
         }
-        if opened >= 0, let descriptor, !Self.isSameFile(opened, descriptor) {
+        if opened >= 0, let descriptor, !Self.isSameFile(opened, descriptor),
+           !(Self.haveSameNumbers(opened, descriptor) && !Self.locksWork(on: opened, at: url)) {
             close(opened)
             state = OSAllocatedUnfairLock(initialState: .unknown)
         } else {
@@ -213,15 +222,40 @@ private nonisolated final class OpenTake: Sendable {
 
     /// Whether two descriptors, opened separately, are one file. Empty files
     /// can share a number and, on FAT32, a two-second creation time, so ask the
-    /// system instead: a lock held through one refuses the other only if they
-    /// are the same file. Nobody else is affected, as the lock is advisory.
+    /// system as well: a lock held through one refuses the other if they are the
+    /// same file. Nobody else is affected, as the lock is advisory.
+    ///
+    /// A refusal alone proves nothing, because somebody else may hold a lock on
+    /// a different file. So the refusal must also end when ours does.
     private static func isSameFile(_ first: Int32, _ second: Int32) -> Bool {
-        guard flock(first, LOCK_EX | LOCK_NB) == 0 else { return false }
-        defer { flock(first, LOCK_UN) }
-        if flock(second, LOCK_EX | LOCK_NB) == 0 {
-            flock(second, LOCK_UN)
-            return false
-        }
-        return errno == EWOULDBLOCK
+        guard haveSameNumbers(first, second), flock(first, LOCK_EX | LOCK_NB) == 0 else { return false }
+        let refused = flock(second, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK
+        if !refused { flock(second, LOCK_UN) }
+        flock(first, LOCK_UN)
+        guard refused, flock(second, LOCK_EX | LOCK_NB) == 0 else { return false }
+        flock(second, LOCK_UN)
+        return true
+    }
+
+    /// Necessary at any one moment, on every volume, and not sufficient.
+    private static func haveSameNumbers(_ first: Int32, _ second: Int32) -> Bool {
+        guard let a = info(of: first), let b = info(of: second) else { return false }
+        return a.st_dev == b.st_dev && a.st_ino == b.st_ino
+            && a.st_birthtimespec.tv_sec == b.st_birthtimespec.tv_sec
+            && a.st_birthtimespec.tv_nsec == b.st_birthtimespec.tv_nsec
+    }
+
+    /// False on a volume that grants every lock (some network ones do), where
+    /// `isSameFile` can never say yes. The numbers then decide which file to
+    /// follow, but never which one to delete: that keeps asking for the lock.
+    private static func locksWork(on descriptor: Int32, at url: URL) -> Bool {
+        let other = url.withUnsafeFileSystemRepresentation { path in path.map(open) ?? -1 }
+        guard other >= 0 else { return true }
+        defer { close(other) }
+        guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else { return true }
+        defer { flock(descriptor, LOCK_UN) }
+        guard flock(other, LOCK_EX | LOCK_NB) == 0 else { return true }
+        flock(other, LOCK_UN)
+        return false
     }
 }

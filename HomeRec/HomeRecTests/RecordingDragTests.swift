@@ -143,6 +143,39 @@ struct RecordingDragTests {
         #expect(!files.fileExists(atPath: folder.take.path))
     }
 
+    /// `flock` refuses a file somebody else has locked, whichever file it is.
+    /// A second descriptor in this process stands in for the other owner: the
+    /// lock belongs to the open file, not to the process.
+    @Test("Another file that its owner has locked is not taken for ours and deleted")
+    func lockedByItsOwner() throws {
+        let folder = try Folder()
+        defer { folder.remove() }
+        try WAVWriter.createOutput(folder.take).close()
+        let drag = try #require(RecordingDrag(createdAt: folder.take, keepsFileNumbers: false))
+        try FileManager.default.moveItem(at: folder.take, to: folder.url.appendingPathComponent("moved.wav"))
+        try Data().write(to: folder.take)
+        let owner = open(folder.take.path, O_RDONLY)
+        defer { close(owner) }
+        try #require(flock(owner, LOCK_EX | LOCK_NB) == 0)
+
+        drag.discardUnfinishedFile()
+        #expect(FileManager.default.fileExists(atPath: folder.take.path))
+    }
+
+    /// An M4A stopped before any audio arrived closes as an empty file.
+    @Test("An empty take is not offered as a drag, whatever the volume", arguments: [true, false])
+    func emptyTake(keepsFileNumbers: Bool) throws {
+        let folder = try Folder()
+        defer { folder.remove() }
+        try WAVWriter.createOutput(folder.take).close()
+        let drag = try #require(RecordingDrag(createdAt: folder.take, keepsFileNumbers: keepsFileNumbers))
+        drag.fileDidClose()
+        #expect(drag.isAtOriginalPath)
+        #expect(!drag.canStartDrag())
+        try Data("take".utf8).write(to: folder.take, options: [])
+        #expect(drag.canStartDrag())
+    }
+
     @Test("A path that already holds another file than the encoder's is never claimed or deleted")
     func pathTakenOverAtOnce() throws {
         let folder = try Folder()

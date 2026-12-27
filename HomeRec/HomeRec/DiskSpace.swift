@@ -38,11 +38,12 @@ nonisolated enum DiskSpace {
         }
     }
 
-    /// macOS reports the important-usage figure as zero on exFAT and FAT32,
-    /// however empty the drive is, which refused every recording there. A zero
-    /// is only believed when the plain free space agrees.
+    /// macOS reports the important-usage figure as zero on some volumes, exFAT
+    /// and FAT32 among them, however empty they are, which refused every
+    /// recording there. A zero is only believed when the plain free space
+    /// agrees; if there is none to ask, the answer is unknown, not full.
     static func usableBytes(importantUsage: Int64?, plain: () -> Int64?) -> Int64? {
         guard importantUsage == 0 else { return importantUsage }
-        return plain() ?? 0
+        return plain()
     }
 }

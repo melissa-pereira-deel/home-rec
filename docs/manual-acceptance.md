@@ -277,7 +277,8 @@ below. A Debug build cannot answer it.
       record a WAV, a FLAC and an M4A. Each must start, keep its filename after
       Stop, drag into Finder and open with **Show in Finder**. Eject the drive
       with Home Rec still open: it must not be reported in use. Reconnect it
-      and drag the last filename again. The suite does this on disk images,
+      and drag the last filename again. Then start and stop an M4A at once and
+      eject again. The suite does this on disk images,
       never on a physical drive.
 - [ ] **Drag the filename, click Show in Finder** — record and stop. In both
       views, check that the centered filename sits above the Finder action
