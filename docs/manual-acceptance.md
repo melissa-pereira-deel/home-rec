@@ -273,6 +273,13 @@ below. A Debug build cannot answer it.
       The Save to menu should identify the missing folder. Open Folder should
       open Desktop. Restore the folder name and return to Home Rec. Verify that
       the next recording goes to the original folder without choosing it again.
+- [ ] **An exFAT drive (BL-192)** — on a real USB drive formatted as exFAT,
+      record a WAV, a FLAC and an M4A. Each must start, keep its filename after
+      Stop, drag into Finder and open with **Show in Finder**. Eject the drive
+      with Home Rec still open: it must not be reported in use. Reconnect it
+      and drag the last filename again. Then start and stop an M4A at once and
+      eject again. The suite does this on disk images,
+      never on a physical drive.
 - [ ] **Drag the filename, click Show in Finder** — record and stop. In both
       views, check that the centered filename sits above the Finder action
       without a caption. Check the filename is slightly smaller and darker

@@ -173,7 +173,7 @@ nonisolated final class M4AEncoder: AudioFileEncoder {
         guard writer.startWriting() else { throw M4AEncoderError.setupFailed }
         writer.startSession(atSourceTime: .zero)
 
-        createdFile = RecordingDrag(url: url)
+        createdFile = RecordingDrag(createdAt: url)
         self.writer = writer
         self.input = input
     }
@@ -255,8 +255,9 @@ nonisolated final class M4AEncoder: AudioFileEncoder {
         // After the handoff, only the AVFoundation completion reads the
         // writer. Retaining it here keeps its file open safely until then.
         let finishingWriter = UncheckedTransfer(writer)
-        writer.finishWriting { [deliverFinish] in
+        writer.finishWriting { [deliverFinish, createdFile] in
             deliverFinish {
+                createdFile?.fileDidClose()
                 let result: Result<Void, M4AEncoderError>
                 if finishingWriter.value.status != .completed {
                     result = .failure(.writeFailed)
