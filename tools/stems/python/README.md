@@ -28,6 +28,8 @@ artifact to validate against. Nothing here is part of the app build.
 | `convert.py` | Traces and converts V1–V4, stamps the metadata, writes `.mlpackage`, `.aar`, `contract.json` and `<variant>.convert.json` (sizes, SHA-256s, compute plan) |
 | `parity.py` | Runs every variant through `demucs.apply.apply_model` via a shim and scores per-stem waveform SNR against PyTorch; NaN/Inf scan; non-binding timing; `--self-test`; `--check-contract`; `--perturb` |
 | `synthetic_audio.py` | The deterministic eval and adversarial audio; `--out` writes WAVs for listening |
+| `detect_discontinuity.py` | Proves whether a take has a glitch (BL-189a4, last section); needs only numpy |
+| `detect_discontinuity_selftest.py` | Its `--self-test`: every fault caught, no false alarms |
 | `requirements.txt` | Exact versions used |
 
 ## Reproduce
@@ -117,3 +119,136 @@ manifest disagree.
 | `standin-shapeMismatch.aar` | `mix` is `L + 1` long while the metadata says `L` |
 | `standin-corrupt.aar` | `model.mlmodel` overwritten: compiling fails |
 | `standin-traversal.aar` | identity plus an entry `../escape.txt`: an extractor must refuse it |
+
+## Is a take perfect while stems are separated? (BL-189a4)
+
+`detect_discontinuity.py` answers with numbers instead of ears. It makes a test sound (the fixture)
+whose every sample is known: a marker, a 997 Hz tone at −12 dBFS, a second marker. You play it, record
+it in Home Rec, and give it the take. A perfect take has the same number of samples between the markers,
+and the tone in phase from end to end. `scripts/stems/verify-continuity.sh` runs it with a Python that
+has numpy.
+
+| Verdict | Exit | Meaning |
+|---|---|---|
+| CLEAN | 0 | nothing lost, repeated, replaced or added; the count is exact |
+| GLITCH | 1 | at least one discontinuity; each is listed with its time and kind |
+| (error) | 2 | the file can't be read, or bad usage |
+| INVALID | 3 | the take can't answer: wrong sample rate, clipped, attenuated, resampled, another sound mixed in, a marker missing. Fix what it names and record again |
+| NO GLITCH SEEN | 4 | an M4A take in which nothing shows. Not proof |
+
+The numbers also go to `<take>.continuity.json` beside the take. It names the take but not its folder.
+
+### Before the first take
+
+```sh
+cd <repo>
+mkdir -p ~/Desktop/glitch-check
+scripts/stems/verify-continuity.sh --self-test       # must end with SELF-TEST PASSED; plays nothing
+scripts/stems/verify-continuity.sh --make-fixture ~/Desktop/glitch-check/fixture.wav --minutes 10
+scripts/stems/verify-continuity.sh --make-fixture ~/Desktop/glitch-check/short.wav --minutes 2
+```
+
+- **Audio MIDI Setup → the output in use → Format: 48,000 Hz.** At any other rate macOS resamples the
+  tone, and the take comes back INVALID.
+- Turn on a Focus, so no notification sound is recorded. Plug in power: separation waits on battery.
+- Leave the volume low but not muted, and don't change it during a take. A take that came out quieter
+  than the fixture is reported as attenuated, not as clean.
+- Set the recorder to **All System Audio** and **WAV**.
+
+### On this Mac, with Home Rec Debug
+
+The installed Home Rec stays closed and untouched. Start the Debug app with stems on:
+
+```sh
+<main checkout>/.claude/stems/run-debug.sh      # leave this window open: it shows what the separation does
+```
+
+Use a second Terminal window, in `<repo>`, for the rest.
+
+Every take of 10 s or more is separated after you stop it. That is what step 2 uses.
+
+1. **Control.** Wait until the log shows no separation running. Press Record in Home Rec Debug, then:
+
+   ```sh
+   scripts/stems/verify-continuity.sh --play ~/Desktop/glitch-check/fixture.wav ~/Desktop/glitch-check/control-memory.log
+   ```
+
+   When it says Finished, press Stop, and judge the take:
+
+   ```sh
+   scripts/stems/verify-continuity.sh <the take>
+   ```
+
+   **It must be CLEAN. If it isn't, stop:** the setup is at fault and the next takes would mean nothing.
+   Then prove on this very take that the detector can fail (it damages copies, never the take):
+
+   ```sh
+   scripts/stems/verify-continuity.sh --self-test <the take>
+   ```
+
+2. **A take that starts during a separation**, as a user would do it. The app pauses the separation when
+   a take starts, so the moment at risk is the first second of the take, and the tone must already be
+   playing by then. Separation is quick (about 11 s for a 10-minute take on an M4 Max), so give it a long
+   take first: record an hour of anything and press Stop. Then at once start the tone:
+
+   ```sh
+   scripts/stems/verify-continuity.sh --play ~/Desktop/glitch-check/short.wav ~/Desktop/glitch-check/during-memory.log
+   ```
+
+   When the log shows `stems.start`, press Record. When it says Finished, press Stop, and judge it with
+   the flag that says the start marker is missing on purpose:
+
+   ```sh
+   scripts/stems/verify-continuity.sh <the take> --minutes 2 --joined-late
+   ```
+
+   The log must show `stems.pause … reason=take` for that take; without it, no separation was running and
+   the take proves nothing. Do it three times: early, in the middle and late in a separation.
+
+3. **A take under separation that never pauses**, the worst case. The spike tool stands in for the app:
+
+   ```sh
+   (cd tools/stems/StemsSpike && swift build -c release)
+   caffeinate -i tools/stems/StemsSpike/.build/release/stems-spike run \
+     --model "<main checkout>/.claude/stems/models/htdemucs-v1.mlpackage" \
+     --only soak --soak-minutes 13 --out ~/Desktop/glitch-check/soak-1
+   ```
+
+   Thirty seconds after it prints `soak`, record the 10-minute fixture as in step 1. Three times.
+
+Results from this Mac are information. The binding ones come from the 8 GB M1.
+
+### On the borrowed 8 GB M1
+
+```sh
+tools/stems/StemsSpike/make-kit.sh "<main checkout>/.claude/stems/models/htdemucs-v1.mlpackage" ~/Desktop/stems-spike-kit
+tools/stems/StemsSpike/make-kit.sh --detector-only ~/Desktop/stems-spike-kit    # the detector alone, no weights
+```
+
+The kit's `glitch/` folder holds the detector, the fixture and `GLITCH.txt`, which lists the ten takes
+(control, during separation, during compile and load, under stress) and the exact commands. Home Rec must
+be installed there.
+
+**The M1 needs no Python.** A Mac has none until Apple's command line tools are installed, so the plain way
+is to bring the takes back (about 115 MB each) and judge them here. To judge there, the detector needs
+Python 3.9 or later and numpy, nothing else: `GLITCH.txt` gives the two commands that put numpy inside the
+kit folder. FLAC and M4A are then decoded by macOS's own `afconvert`; soundfile is used only if present.
+
+### What it can and can't see
+
+Measured by `--self-test --full` (about 13 minutes) on synthetic takes. No real recording has been judged yet.
+
+- **The smallest fault it sees is one sample:** lost, repeated, silenced or clicked. At a tone level from
+  −12 to −40 dBFS, 500 of 500 one-sample gaps at random places were caught, at 48 kHz in 16-bit. A wrong
+  sample must be off by more than 0.1 % of the tone's peak, or 12 times the take's own noise.
+- **At −50 dBFS in 16-bit** the noise is too close to the tone, and it answers INVALID, never CLEAN.
+- **False alarms:** none in 2,420 undamaged WAV takes (44.1, 48 and 96 kHz; 16 and 24-bit; with and without
+  dither; −3 to −40 dBFS; 20 of them 10 minutes long), nor in 40 M4A takes made with the app's settings.
+- **WAV and FLAC are exact.** Both channels are judged.
+- **M4A is not.** AAC changes every sample, and Home Rec resamples to 44.1 kHz before it. The detector
+  still sees a lost, repeated or silent stretch, but a click or a few wrong samples may pass, and it does not
+  judge the 0.25 s of tone next to each marker, where the encoder smears the marker. Use WAV for proof.
+- **Not judged:** anything before the start marker or after the end marker, and, with `--joined-late`,
+  the first 10 to 20 ms of the take. That flag also gives up the sample count, so a loss of whole cycles
+  of the tone (337 samples and its multiples, but no usual buffer size) can pass.
+- **A sound shorter than 50 ms** from another app is reported as a glitch: in a tone the two look alike.
