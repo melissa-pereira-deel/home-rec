@@ -392,34 +392,49 @@ enum StemsComposition {
         return StemsComponents(applicationSupportDirectory: applicationSupportDirectory, environment: environment())
     }
 
-    /// This build's own data folder under Application Support, resolved
-    /// without creating it: `Home Rec` for Release, `Home Rec Debug` for
-    /// Debug.
+    /// This app's own data folder under Application Support, resolved without
+    /// creating it. Every stems store derives from this.
     ///
-    /// Per build because a development build runs beside the installed app
-    /// (its own bundle ID and name, "Home Rec Debug"): sharing one folder, the
-    /// two would read and rewrite each other's job queue, and each would sweep
-    /// the other's temporary folders. Every stems store derives from this.
+    /// By bundle identifier, as macOS keeps defaults and permissions, so the
+    /// folder and the Stems preference always belong to the same app. The
+    /// installed app, a Debug build and Home Rec Preview (a Release build) may
+    /// all be on one Mac. In one folder, one of them with Stems off would
+    /// forget the others' jobs, and each would sweep the others' unfinished
+    /// installs.
     ///
     /// `urls(for:in:)` only computes the path, unlike `url(for:in:appropriateFor:create:)`,
     /// so the launch call site can pass it to `make` and stay inert when disabled.
-    nonisolated static func defaultApplicationSupportDirectory(fileManager: FileManager = .default) -> URL {
+    nonisolated static func defaultApplicationSupportDirectory(
+        fileManager: FileManager = .default,
+        bundleIdentifier: String? = Bundle.main.bundleIdentifier
+    ) -> URL {
         let applicationSupport = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).appendingPathComponent("Library/Application Support", isDirectory: true)
-        #if DEBUG
-        return appDataFolder(inApplicationSupport: applicationSupport, isDebugBuild: true)
-        #else
-        return appDataFolder(inApplicationSupport: applicationSupport, isDebugBuild: false)
-        #endif
+        return appDataFolder(inApplicationSupport: applicationSupport, bundleIdentifier: bundleIdentifier)
     }
 
-    /// The data folder's name for a build, as a pure function so both
-    /// branches are testable from one Debug test run.
-    nonisolated static func appDataFolderName(isDebugBuild: Bool) -> String {
-        isDebugBuild ? "Home Rec Debug" : "Home Rec"
+    /// The installed app's folder is `Home Rec`; its README names it. An
+    /// identifier this build doesn't know (a fork, a renamed test build) gets a
+    /// folder that carries it, never one of the three.
+    nonisolated static func appDataFolderName(bundleIdentifier: String?) -> String {
+        switch bundleIdentifier {
+        case "com.mdebritto.HomeRec": return "Home Rec"
+        case "com.mdebritto.HomeRec.debug": return "Home Rec Debug"
+        case "com.mdebritto.HomeRec.preview": return "Home Rec Preview"
+        case let other:
+            // Identifiers are letters, digits, dots and hyphens; anything else
+            // could mean something in a path.
+            let safe = (other ?? "unidentified").unicodeScalars.prefix(200).map { scalar -> Character in
+                switch scalar {
+                case "a"..."z", "A"..."Z", "0"..."9", ".", "-": Character(scalar)
+                default: "-"
+                }
+            }
+            return "Home Rec (\(String(safe)))"
+        }
     }
 
-    nonisolated static func appDataFolder(inApplicationSupport applicationSupport: URL, isDebugBuild: Bool) -> URL {
-        applicationSupport.appendingPathComponent(appDataFolderName(isDebugBuild: isDebugBuild), isDirectory: true)
+    nonisolated static func appDataFolder(inApplicationSupport applicationSupport: URL, bundleIdentifier: String?) -> URL {
+        applicationSupport.appendingPathComponent(appDataFolderName(bundleIdentifier: bundleIdentifier), isDirectory: true)
     }
 }

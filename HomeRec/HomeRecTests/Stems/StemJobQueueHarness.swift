@@ -162,7 +162,7 @@ final class StemJobQueueHarness {
         saveDirectory = root.appendingPathComponent("Save", isDirectory: true)
         let appData = StemsComposition.appDataFolder(
             inApplicationSupport: root.appendingPathComponent("AppSupport", isDirectory: true),
-            isDebugBuild: true
+            bundleIdentifier: "com.mdebritto.HomeRec.debug"
         )
         stemsDirectory = StemJobStore.directory(inAppDataFolder: appData)
         try FileManager.default.createDirectory(at: saveDirectory, withIntermediateDirectories: true)
@@ -208,6 +208,8 @@ final class StemJobQueueHarness {
         return url.standardizedFileURL
     }
 
+    /// The take whose file is at `url`, as the recorder hands it over: with
+    /// the file it made, looked up now unless one is given.
     func take(
         at url: URL,
         format: AudioFormat = .wav,
@@ -215,7 +217,7 @@ final class StemJobQueueHarness {
         duration: TimeInterval = 12,
         file: RecordingDrag? = nil
     ) -> FinalizedTake {
-        FinalizedTake(url: url, file: file, format: format, sourceKind: sourceKind, duration: duration)
+        FinalizedTake(url: url, file: file ?? RecordingDrag(url: url), format: format, sourceKind: sourceKind, duration: duration)
     }
 
     /// Creates a take file, hands it to `queue` as a clean stop would, and

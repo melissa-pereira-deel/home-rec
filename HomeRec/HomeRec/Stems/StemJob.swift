@@ -157,7 +157,8 @@ nonisolated struct FinalizedTake: Sendable, Equatable {
     let url: URL
     /// The file the encoder created for this take, so the queue can tell it
     /// from another one that has taken its name since. Nil if it was never
-    /// identified; the queue then trusts the path.
+    /// identified; the queue then refuses the take, because nothing could
+    /// tell it from another file at its path.
     let file: RecordingDrag?
     let format: AudioFormat
     let sourceKind: AudioSourceKind
@@ -200,6 +201,13 @@ nonisolated struct StemJob: Codable, Equatable, Sendable, Identifiable {
     /// the identity read off the main actor has answered. A provisional job
     /// never starts an attempt.
     var identity: FileIdentity?
+    /// The file the encoder created for the take. Whatever is at `takePath`
+    /// when the job first gets an identity must be this file.
+    ///
+    /// Persisted, because the app may quit before that first read answers, and
+    /// the next launch is then the one to make it. Nil only for a job written
+    /// before this was kept, whose path is trusted as it was then.
+    var file: RecordingDrag? = nil
     /// `AudioFormat`'s raw value; `AudioFormat` itself is not `Codable`.
     let formatRawValue: String
     let enqueuedAt: Date
@@ -215,7 +223,28 @@ nonisolated struct StemJob: Codable, Equatable, Sendable, Identifiable {
     var format: AudioFormat? { AudioFormat(rawValue: formatRawValue) }
 
     private enum CodingKeys: String, CodingKey {
-        case id, takePath, identity, formatRawValue = "format", enqueuedAt, attempts, phase, gain
+        case id, takePath, identity, file, formatRawValue = "format", enqueuedAt, attempts, phase, gain
+    }
+}
+
+nonisolated extension StemJob {
+    /// Written out for `file` alone: a file this build can't read counts as
+    /// unknown. Its type belongs to the recorder, and a change to it must cost
+    /// one check and not the whole queue, which one job that fails to decode
+    /// would take with it.
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try container.decode(UUID.self, forKey: .id),
+            takePath: try container.decode(String.self, forKey: .takePath),
+            identity: try container.decodeIfPresent(FileIdentity.self, forKey: .identity),
+            file: try? container.decode(RecordingDrag.self, forKey: .file),
+            formatRawValue: try container.decode(String.self, forKey: .formatRawValue),
+            enqueuedAt: try container.decode(Date.self, forKey: .enqueuedAt),
+            attempts: try container.decode(Int.self, forKey: .attempts),
+            phase: try container.decode(Phase.self, forKey: .phase),
+            gain: try container.decodeIfPresent(StemJobGain.self, forKey: .gain)
+        )
     }
 }
 
@@ -283,6 +312,9 @@ nonisolated enum StemsEligibility {
         /// recorded through an input has nothing to separate.
         case microphone
         case tooShort
+        /// The recorder could not say which file it made, so nothing could
+        /// tell the take from another file at its path.
+        case unidentified
     }
 
     /// Decides at the moment a take closes cleanly, from values alone: no
@@ -300,6 +332,7 @@ nonisolated enum StemsEligibility {
         case .microphone: return .microphone
         }
         guard StemsPolicy.isLongEnough(take.duration) else { return .tooShort }
+        guard take.file != nil else { return .unidentified }
         return .eligible
     }
 
