@@ -333,27 +333,28 @@ final class UnseenSurface {
     }
 
     /// Everything VoiceOver can land on, in reading order.
-    var elements: [SpokenElement] {
-        func walk(_ object: NSObject) -> [SpokenElement] {
-            let children = SpokenElement.read(object, "accessibilityChildren") as? [NSObject] ?? []
-            return [SpokenElement(object: object, window: window)] + children.flatMap(walk)
+    var elements: [LiveSpokenElement] {
+        func walk(_ object: NSObject) -> [LiveSpokenElement] {
+            let children = LiveSpokenElement.read(object, "accessibilityChildren") as? [NSObject] ?? []
+            return [LiveSpokenElement(object: object, window: window)] + children.flatMap(walk)
         }
         return walk(hosting)
     }
 
-    func element(_ label: String) -> SpokenElement? { elements.first { $0.label == label } }
+    func element(_ label: String) -> LiveSpokenElement? { elements.first { $0.label == label } }
 
     /// The line itself, not its buttons.
-    var line: SpokenElement? { element(StemsCopy.spokenLabel) }
-    var cancelButton: SpokenElement? { element(StemsCopy.spokenCancelStems) }
-    var tryAgainButton: SpokenElement? { element(StemsCopy.tryAgain) }
-    var showInFinder: SpokenElement? { element("Show in Finder") }
+    var line: LiveSpokenElement? { element(StemsCopy.spokenLabel) }
+    var cancelButton: LiveSpokenElement? { element(StemsCopy.spokenCancelStems) }
+    var tryAgainButton: LiveSpokenElement? { element(StemsCopy.tryAgain) }
+    var showInFinder: LiveSpokenElement? { element("Show in Finder") }
 }
 
-/// One element of the accessibility tree. SwiftUI's own are not typed as
+/// One element of the accessibility tree, asked anew each time, unlike
+/// `SpokenElement`, which keeps what it read. SwiftUI's own are not typed as
 /// accessibility elements, and answer to the same names.
 @MainActor
-struct SpokenElement {
+struct LiveSpokenElement {
     let object: NSObject
     let window: NSWindow
 
