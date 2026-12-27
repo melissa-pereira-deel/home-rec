@@ -1,8 +1,8 @@
 # Running Stems in a Debug build
 
 Stem separation is not shipped: `StemsFeature.isShipping` is `false`, and a
-Release build contains no way to turn it on. A Debug build can run it, without
-any UI, from three launch arguments.
+Release build contains no way to turn it on. A Debug build can run it from three
+launch arguments, and shows its Settings section and the line under a recording.
 
 | Argument | Value |
 |---|---|
@@ -14,8 +14,8 @@ With all three, the app installs the model if it is not installed yet, turns
 Stems on for that launch, and splits every system-audio or app take of 10 s or
 more after you stop it. The stems go in a folder beside the take.
 
-With only the first, Stems follows the user's preference, which no screen sets
-yet, so no take is split.
+With only the first, Stems follows the choice made in Settings. No model is
+offered for download yet, so there is no choice to make and no take is split.
 
 ## Run it
 

@@ -17,7 +17,8 @@
 //
 //  Where stems exist, their section takes the place of the save location: the
 //  recorder's own "Save to" menu offers the same choices, and format and stems
-//  are what a new recording is made with.
+//  are what a new recording is made with. A Mac that can't split stems keeps
+//  the save location.
 //
 //  Visibility is unchanged: the caller still gates this on `showsSettingsShelf`,
 //  so the whole control disappears for the length of a take exactly as the shelf
@@ -89,7 +90,7 @@ struct SettingsPopoverContent: View {
         VStack(alignment: .leading, spacing: GlassSpacing.l) {
             FormatSection()
             if let stems {
-                StemsSettingsSection(stems: stems)
+                StemsOrSaveLocationSection(stems: stems)
             } else {
                 SaveLocationSection()
             }
@@ -101,8 +102,7 @@ struct SettingsPopoverContent: View {
     /// Names the sections on show. `stems` is nil while stems are off.
     static func accessibilityHint(stems: StemsSettingsStatus?) -> String {
         switch stems {
-        case nil: "Recording format and save location"
-        case .hidden: "Recording format"
+        case nil, .hidden: "Recording format and save location"
         case .notKnownYet, .off, .consent, .on: "Recording format and stems"
         }
     }
@@ -159,6 +159,21 @@ private struct HeldToTop: Layout {
             // The ground covers all of a popover that has yet to shrink.
             proposal: ProposedViewSize(width: bounds.width, height: max(bounds.height, popoverHeight))
         )
+    }
+}
+
+/// A view of its own because it reads the stems status, which changes with
+/// every percent of a download.
+struct StemsOrSaveLocationSection: View {
+
+    let stems: StemsStatusModel
+
+    var body: some View {
+        if stems.settings == .hidden {
+            SaveLocationSection()
+        } else {
+            StemsSettingsSection(stems: stems)
+        }
     }
 }
 

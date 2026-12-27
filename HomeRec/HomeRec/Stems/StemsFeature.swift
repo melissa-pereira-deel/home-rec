@@ -59,7 +59,7 @@ nonisolated enum StemsFeature {
     /// In Release this is exactly `isShipping`: no defaults or environment are
     /// read, so a shipped build cannot be switched on from the command line.
     /// Debug builds additionally honour `devEnabledDefaultsKey`, so the feature
-    /// can be exercised before any UI exists.
+    /// can be exercised before it ships.
     static var isEnabledForThisProcess: Bool {
         #if DEBUG
         return isEnabled(

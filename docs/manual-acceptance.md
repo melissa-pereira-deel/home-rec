@@ -591,6 +591,14 @@ drive it — measured).
       the pointer returns to an arrow every time
       *(guards an NSCursor push/pop imbalance in the vendored hover tracker,
       which would leak a pointing-hand cursor system-wide)*
+- [ ] **Stems, in a build that has them:** run the tests that open a real
+      popover, which CI skips, and record the result:
+      `TEST_RUNNER_HR_STEMS_SETTINGS_POPOVER=1 xcodebuild test -project HomeRec/HomeRec.xcodeproj -scheme HomeRec -destination 'platform=macOS' -only-testing:HomeRecTests/StemsSettingsSectionPopoverTests`
+- [ ] **Stems, by hand:** On → **Read the terms** → come back → the gear opens
+      on the question again · a click outside and Escape close it · Tab reaches
+      every button, and still does after ✕ or Try again has gone · VoiceOver
+      reads the section and the line · the menu bar popover, open while stems
+      start and finish, does not slide
 - [ ] Drag the window by its body — it moves (there is no title bar to grab)
 - [ ] Sparkle **N-1 → N**, screenshot before and after — the only place the
       reskin is seen arriving the way users will

@@ -59,7 +59,8 @@ struct StemsSettingsSectionTests {
         #expect(stems.map { [$0.value] + $0.children.dropFirst().map(\.summary) } == Self.expected(scene))
         #expect(stems == nil || stems?.children.first?.label == "stems")
         #expect(shown.group("Recording format") != nil)
-        #expect(shown.group("Save location") == nil, "the recorder's own Save to menu has this")
+        // Where there are stems, the recorder's own Save to menu has this.
+        #expect((shown.group("Save location") != nil) == (scene == .hidden))
     }
 
     @Test("Without stems, Settings holds format and save location")
@@ -70,13 +71,14 @@ struct StemsSettingsSectionTests {
         #expect(shown.read().children.map(\.label) == ["Recording format", "Save location"])
     }
 
-    @Test("A hidden section leaves no gap")
-    func hiddenLeavesNoGap() async throws {
+    @Test("A Mac that can't split stems has the Settings of an app without them")
+    func hiddenIsAsWithoutStems() async throws {
         let rig = try await StemsSettingsRig.showing(.hidden)
         defer { rig.cleanUp() }
-        let shown = HostedSettings(rig)
-        let format = try #require(shown.group("Recording format"))
-        #expect(shown.size.height - shown.position(of: format).maxY == GlassSpacing.xl)
+        let shown = HostedSettings(rig), without = HostedSettings(rig, stems: false)
+        #expect(shown.read().children.map(\.label) == ["Recording format", "Save location"])
+        #expect(shown.read().descendants.map(\.summary) == without.read().descendants.map(\.summary))
+        #expect(shown.size == without.size)
     }
 
     @Test("The gear's hint names what the popover holds")
@@ -85,7 +87,8 @@ struct StemsSettingsSectionTests {
             let shown = HostedSettings(AnyView(SettingsPopover(stems: stems).environmentObject(rig.recorder)))
             return shown.read().descendants.first { $0.label == "Settings" }?.hint
         }
-        for (scene, expected) in [(Scene.off, "Recording format and stems"), (.hidden, "Recording format")] {
+        for (scene, expected) in [(Scene.off, "Recording format and stems"),
+                                  (.hidden, "Recording format and save location")] {
             let rig = try await StemsSettingsRig.showing(scene)
             defer { rig.cleanUp() }
             #expect(hint(rig.status, rig) == expected)
@@ -129,6 +132,34 @@ struct StemsSettingsSectionTests {
     }
 
     // MARK: - Closing
+
+    /// The browser that shows the terms comes forward, which closes Settings.
+    @Test("Consent is still there after the terms were read, once, and closes with Settings otherwise")
+    func consentOutlivesReadingTheTerms() async throws {
+        let rig = try await StemsSettingsRig()
+        defer { rig.cleanUp() }
+        var isAsking: Bool { if case .consent = rig.status.settings { true } else { false } }
+
+        rig.status.chooseOn()
+        rig.status.settingsDidClose()
+        #expect(!isAsking)
+
+        rig.status.chooseOn()
+        rig.status.openTerms()
+        rig.status.settingsDidClose()
+        #expect(isAsking)
+        #expect(!rig.isOn && rig.downloader.started == 0)
+        rig.status.settingsDidClose()
+        #expect(!isAsking, "the user came back and closed it")
+
+        // Declined after reading: the next consent closes like any other.
+        rig.status.chooseOn()
+        rig.status.openTerms()
+        rig.status.chooseOff()
+        rig.status.chooseOn()
+        rig.status.settingsDidClose()
+        #expect(!isAsking)
+    }
 
     private struct Presenter: View {
         let isShown: Bool
@@ -240,9 +271,10 @@ struct StemsSettingsSectionTests {
         }
         watch("button") { _ = SettingsPopover(stems: rig.status).body }
         watch("popover") { _ = SettingsPopoverContent(stems: rig.status).body }
+        watch("choice") { _ = StemsOrSaveLocationSection(stems: rig.status).body }
         watch("section") { _ = StemsSettingsSection(stems: rig.status).body }
         rig.downloader.reach(0.35, of: StemsSettingsRig.entry)
         #expect(rig.status.settings.text == "downloading 35%")
-        #expect(redrawn == ["section"])
+        #expect(redrawn == ["choice", "section"])
     }
 }

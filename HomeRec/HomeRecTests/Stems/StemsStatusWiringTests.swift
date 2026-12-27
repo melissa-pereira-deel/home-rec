@@ -109,7 +109,9 @@ struct StemsStatusWiringTests {
         rig.status.openTerms()
         #expect(rig.openedURLs == [offer.entry.licence.url])
 
-        // Closing Settings is no answer.
+        // Closing Settings is no answer. The first time it is the browser.
+        rig.status.settingsDidClose()
+        #expect(rig.status.settings == .consent(StemsConsent(offer.entry)))
         rig.status.settingsDidClose()
         #expect(rig.status.settings == .off)
         rig.status.confirmDownload()
@@ -195,6 +197,12 @@ struct StemsStatusWiringTests {
         await waitUntil("the question") { rig.status.settings == .consent(StemsConsent(offer.entry)) }
         #expect(offer.server.requests.isEmpty)
         rig.status.settingsDidClose()
+        #expect(rig.status.settings == .on(.failed(.download)))
+
+        // Closed before the store was read: no question waits for next time.
+        let reading = try #require(rig.status.tryDownloadAgain())
+        rig.status.settingsDidClose()
+        await reading.value
         #expect(rig.status.settings == .on(.failed(.download)))
 
         try setReadable(true)

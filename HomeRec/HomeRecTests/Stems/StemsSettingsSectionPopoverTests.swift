@@ -163,4 +163,56 @@ struct StemsSettingsSectionPopoverTests {
         #expect(off == height)
         #expect((moved.max() ?? .infinity) < 1)
     }
+
+    /// Built as `MenuBarController` builds it, which can't be made in a test:
+    /// it puts an icon in the menu bar.
+    @Test("The menu bar popover stays where it is when the stems line comes and goes")
+    func menuBarPopoverHoldsStill() async throws {
+        let rig = try await StemsStatusLineRig()
+        defer { rig.cleanUp() }
+        try await rig.showTake()
+        let anchor = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 40, height: 24),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        anchor.isReleasedWhenClosed = false
+        anchor.alphaValue = 0
+        anchor.ignoresMouseEvents = true
+        if let screen = NSScreen.main {
+            anchor.setFrameOrigin(NSPoint(x: screen.visibleFrame.midX, y: screen.visibleFrame.maxY - 24))
+        }
+        anchor.orderFrontRegardless()
+        let popover = NSPopover()
+        popover.contentViewController = NSHostingController(
+            rootView: MenuBarPopoverView(stems: rig.status).environmentObject(rig.recorder as RecorderViewModel))
+        popover.contentSize = NSSize(width: 280, height: 240)
+        defer { popover.close(); anchor.close() }
+        let view = try #require(anchor.contentView)
+        popover.show(relativeTo: view.bounds, of: view, preferredEdge: .minY)
+        let content = try #require(popover.contentViewController?.view)
+        content.window?.alphaValue = 0
+        content.window?.ignoresMouseEvents = true
+        SpokenElement.wakeSwiftUI
+        _ = SpokenElement(content)
+        try await Task.sleep(for: .milliseconds(600))
+
+        func top(_ label: String) -> CGFloat? {
+            SpokenElement(content).descendants.first { $0.isButton && $0.label == label }?.frame.maxY
+        }
+        let start = try #require(top("Start recording"))
+        let height = try #require(content.window?.frame.height)
+        var moved: [CGFloat] = []
+        func watch(_ change: () async throws -> Void) async throws -> CGFloat {
+            try await change()
+            for _ in 0..<60 {
+                if let now = top("Start recording") { moved.append(abs(now - start)) }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            return try #require(content.window?.frame.height)
+        }
+
+        let gone = try await watch { _ = try await rig.finishStems() }
+        #expect(gone < height, "the line went and the popover did not shrink")
+        let back = try await watch { try await rig.showTake("recording_2026-12-26_11-00-00.wav") }
+        #expect(back == height)
+        #expect((moved.max() ?? .infinity) < 1)
+    }
 }

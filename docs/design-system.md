@@ -93,7 +93,10 @@ and not the popover. Every word comes from `StemsCopy`; add none here.
   the top, at its full height, until the popover gets there.
 - **VoiceOver** gets one group, "Stems", whose value is the state in words.
   Percentages are spoken in steps of ten.
-- Closing the popover closes consent. A download goes on.
+- Closing the popover closes consent, except after "Read the terms": the browser
+  closes the popover, and the gear then opens it on consent again. A download
+  goes on either way.
+- On a Mac that can't split stems, "saving to" is there instead of this section.
 
 `StemsSettingsSectionSnapshots` photographs every state; see the note at its top.
 
@@ -178,7 +181,7 @@ invalidations.
 - **`SettingsPopover`** — the header's settings control. Composed from
   primitives (`GlassEyebrow` + `GlassChip` row + `GlassNavLink`) because the
   system deliberately ships no picker component. It shares the window ground. Hidden during a take, exactly as the old shelf was.
-  Where stems exist (they ship switched off), `StemsSettingsSection` takes the
+  Where this Mac can split stems (they ship switched off), `StemsSettingsSection` takes the
   place of "saving to", which the recorder's own "Save to" menu already covers.
   See [Stems in Settings](#stems-in-settings).
 - **`GlassPreviewFixtures`** — `#if DEBUG` sample data so vendored `#Preview`s

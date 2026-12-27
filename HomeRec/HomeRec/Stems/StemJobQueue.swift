@@ -386,7 +386,8 @@ final class StemJobQueue: ObservableObject {
     /// With Stems off, none of the user's folders is looked into: listing one
     /// can make macOS ask for access to it, at a launch, for a feature that is
     /// off. Only the temp folders the file lists are removed, under the same
-    /// rules, and its jobs are forgotten without a look at their takes.
+    /// rules, and its unfinished jobs are forgotten without a look at their
+    /// takes.
     ///
     /// On the main actor: drop jobs whose take moved, keep the rest ahead of
     /// any take enqueued since launch (merged, never overwritten), clear
@@ -407,7 +408,8 @@ final class StemJobQueue: ObservableObject {
     nonisolated struct LaunchScan: Sendable {
         var result: StemJobStore.LoadResult
         /// Stems was off when the scan began, so the jobs in the file were not
-        /// checked and must be forgotten, even if it has been turned on since.
+        /// checked. All but finished ones must be forgotten, even if it has
+        /// been turned on since.
         var wasOff = false
         /// Jobs still matching their take, identity filled in, in file order.
         var kept: [StemJob] = []
@@ -513,11 +515,7 @@ final class StemJobQueue: ObservableObject {
         // them, so restored finished entries have no row left to show on.
         let early = jobs
         var restored = scan.kept
-        if scan.wasOff, !restored.isEmpty {
-            forget(restored, reason: "off")
-            restored.removeAll()
-            dirty = true
-        }
+        if scan.wasOff, forgetUnfinished(in: &restored, reason: "off") { dirty = true }
         if !early.isEmpty {
             let earlyPaths = Set(early.map(\.takePath))
             restored.removeAll { $0.phase != .queued || earlyPaths.contains($0.takePath) }
@@ -531,19 +529,21 @@ final class StemJobQueue: ObservableObject {
             return
         }
         // Turned off while the file was being read.
-        if !isEnabled, !jobs.isEmpty {
-            forget(jobs, reason: "off")
-            jobs.removeAll()
-            dirty = true
-        }
+        if !isEnabled, forgetUnfinished(in: &jobs, reason: "off") { dirty = true }
         enforceCapacity()
         if dirty { persist() }
         if jobs.contains(where: Self.isRunnable) { runner?.jobsDidBecomeRunnable() }
     }
 
-    private func forget(_ dropped: [StemJob], reason: String) {
+    /// False if there was nothing to forget. A finished job stays: Show in
+    /// Finder finds the stems by it, and they are the user's with Stems on or off.
+    private func forgetUnfinished(in list: inout [StemJob], reason: String) -> Bool {
+        let dropped = list.filter { !$0.isDone }
+        guard !dropped.isEmpty else { return false }
+        list.removeAll { !$0.isDone }
         for job in dropped where job.phase == .queued { logCancel(job, reason: reason) }
         lastOutcome = StemLastOutcome(.cancelled, reason: reason, date: dependencies.now())
+        return true
     }
 
     // MARK: - UI API
@@ -596,12 +596,12 @@ final class StemJobQueue: ObservableObject {
         if isLoaded { runner?.jobsDidBecomeRunnable() }
     }
 
-    /// Turning Stems off stops the attempt and forgets every job, so turning
-    /// it back on can never split a take recorded while it was off. The model
-    /// stays installed.
+    /// Turning Stems off stops the attempt and forgets every unfinished job, so
+    /// turning it back on can never split a take recorded while it was off. The
+    /// model stays installed, and finished stems can still be found.
     func setEnabled(_ enabled: Bool) {
         isEnabled = enabled
-        if !enabled { removeAllJobs(reason: "off") }
+        if !enabled { removeUnfinishedJobs(reason: "off") }
     }
 
     /// The model became unavailable or was removed. Jobs are model-agnostic,
@@ -609,7 +609,7 @@ final class StemJobQueue: ObservableObject {
     /// turns off and clears, as the preference does.
     func modelBecameUnavailable() {
         isEnabled = false
-        removeAllJobs(reason: "model")
+        removeUnfinishedJobs(reason: "model")
     }
 
     // MARK: - Runner API
@@ -887,11 +887,11 @@ final class StemJobQueue: ObservableObject {
         return currentAttempt
     }
 
-    private func removeAllJobs(reason: String) {
-        guard !jobs.isEmpty || currentAttempt != nil else { return }
+    private func removeUnfinishedJobs(reason: String) {
+        guard currentAttempt != nil || jobs.contains(where: { !$0.isDone }) else { return }
         let attempt = takeCurrentAttempt()
         let cancelled = jobs.filter { $0.phase == .queued }
-        jobs.removeAll()
+        jobs.removeAll { !$0.isDone }
         if !cancelled.isEmpty {
             lastOutcome = StemLastOutcome(.cancelled, reason: reason, date: dependencies.now())
         }

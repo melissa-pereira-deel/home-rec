@@ -17,7 +17,8 @@
 //  percent on the line doesn't redraw Settings.
 //
 //  Nothing here touches a file, a volume or the recorder's work. While a take
-//  is recorded nothing in stems makes progress, so nothing here runs.
+//  is recorded no stems are made. Only a download already under way goes on,
+//  and no view that follows it is on screen then.
 //
 
 import AppKit
@@ -307,7 +308,12 @@ final class StemsStatusModel {
     /// The recording on show.
     @ObservationIgnored private var take: URL?
     /// The model consent is open for: what is agreed to is what is downloaded.
-    @ObservationIgnored private var asking: ModelEntry?
+    @ObservationIgnored private var asking: ModelEntry? {
+        didSet { if asking != oldValue { isReadingTerms = false } }
+    }
+    /// The terms were opened from consent, which has not been closed since.
+    @ObservationIgnored private var isReadingTerms = false
+    @ObservationIgnored private var settingsCloseCount = 0
     /// The model the user agreed to since launch. Try again asks no second time
     /// for it, and never starts any other without asking.
     @ObservationIgnored private var agreedTo: ModelEntry?
@@ -474,30 +480,46 @@ final class StemsStatusModel {
     ///
     /// Without asking for a model agreed to since launch. A failure left from
     /// before that may only be a store that could not be read, so that is read
-    /// again first; if a download is what it takes, consent opens.
-    func tryDownloadAgain() {
-        guard settings.offersTryAgain else { return }
+    /// again first; if a download is what it takes, consent opens, unless
+    /// Settings was closed meanwhile: it would be there, unasked for, next time.
+    ///
+    /// - Returns: that reading, or nil if there was none to do.
+    @discardableResult
+    func tryDownloadAgain() -> Task<Void, Never>? {
+        guard settings.offersTryAgain else { return nil }
         if let agreedTo, agreedTo == models.offeredEntry {
             act { startDownload(of: agreedTo) }
-            return
+            return nil
         }
-        Task {
+        let closeCount = settingsCloseCount
+        return Task {
             await models.refresh()
             act {
-                if case .failed = models.state, settings.offersTryAgain { asking = models.offeredEntry }
+                if case .failed = models.state, settings.offersTryAgain, closeCount == settingsCloseCount {
+                    asking = models.offeredEntry
+                }
             }
         }
     }
 
-    /// The terms link in consent, in the user's browser.
+    /// The terms link in consent, in the user's browser. The browser comes
+    /// forward and Settings closes by itself, so consent stays open for the
+    /// user to come back to.
     func openTerms() {
         guard case .consent = settings, let asking else { return }
+        isReadingTerms = true
         openURL(asking.licence.url)
     }
 
-    /// The Settings popover closed. Consent closes with it; a download goes on.
+    /// The Settings popover closed. Consent closes with it, except the first
+    /// time after the terms were opened; a download goes on.
     func settingsDidClose() {
+        settingsCloseCount += 1
         guard asking != nil else { return }
+        guard !isReadingTerms else {
+            isReadingTerms = false
+            return
+        }
         act { asking = nil }
     }
 

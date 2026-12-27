@@ -92,6 +92,14 @@ nonisolated enum StemsFailure: Equatable, Hashable, Sendable, Codable {
     }
 }
 
+nonisolated extension StemJob {
+    /// Its stems are on disk. What is left of it is where they are.
+    var isDone: Bool {
+        if case .done = phase { return true }
+        return false
+    }
+}
+
 /// What the UI shows for one take. `skipped` and `cancelled` both read as
 /// `none`: there is nothing to show for a take that won't get stems.
 nonisolated enum StemJobStatus: Equatable, Sendable {

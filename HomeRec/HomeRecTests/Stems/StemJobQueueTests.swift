@@ -513,6 +513,34 @@ struct StemJobQueueTests {
         #expect(queue.jobs.isEmpty)
     }
 
+    /// Show in Finder selects the stems by it, and their folder is the user's.
+    @Test("Finished stems are still known after Stems is turned off, a relaunch with it off, and the model going")
+    func finishedStemsOutliveStemsOff() async throws {
+        let h = try StemJobQueueHarness()
+        defer { h.cleanUp() }
+        let queue = await h.makeLoadedQueue()
+        let take = try await h.finalizeNewTake(into: queue)
+        let folder = h.saveDirectory.appendingPathComponent("recording stems", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        queue.finishAttempt(try #require(queue.beginAttempt(jobID: queue.jobs[0].id)), with: .done(folder: folder))
+        let done = StemJobStatus.done(folder: URL(fileURLWithPath: StemPath.canonical(folder), isDirectory: true))
+        #expect(queue.status(for: take) == done)
+
+        queue.setEnabled(false)
+        #expect(queue.status(for: take) == done)
+        #expect(queue.lastOutcome?.reason != "off", "nothing was given up")
+        await queue.waitUntilSettled()
+
+        let reads = h.probe.identityReadCount
+        let off = await h.makeLoadedQueue(isEnabled: false)
+        #expect(off.status(for: take) == done)
+        #expect(h.probe.identityReadCount == reads, "looked at a take with Stems off")
+        off.modelBecameUnavailable()
+        #expect(off.status(for: take) == done)
+        await off.waitUntilSettled()
+        #expect(await h.makeLoadedQueue().status(for: take) == done)
+    }
+
     // MARK: - Launching with Stems off
 
     /// Listing the save folder can put up macOS's question about access to the
