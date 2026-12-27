@@ -120,6 +120,7 @@ final class StemRunnerRig {
     )
 
     /// - Parameters:
+    ///   - realPerformer: used in place of the fake one, which then does nothing.
     ///   - policy: the defaults start at once after launch and wait 5 s after
     ///     a take (the runner's own are zero).
     ///   - availableBytes: free space for the check before each attempt.
@@ -127,6 +128,7 @@ final class StemRunnerRig {
     init(
         engineScript: FakeSeparationEngine.Script? = nil,
         performer: FakeStemAttemptPerformer = FakeStemAttemptPerformer(),
+        realPerformer: StemRenderPerformer? = nil,
         policy: StemJobRunner.Policy = StemJobRunner.Policy(resumeDelayAfterTake: 5, resumeDelayAtLaunch: 0),
         commit: (@MainActor (PreparedStems) throws -> URL)? = nil,
         probe: FileSystemProbe = FileSystemProbe(),
@@ -156,7 +158,7 @@ final class StemRunnerRig {
         let mix = mix
         var dependencies = StemJobRunner.Dependencies(
             engine: { engine },
-            performer: performer,
+            performer: realPerformer ?? performer,
             readMix: { _ in
                 mixReads.pass()
                 return mix.withLock { $0 }

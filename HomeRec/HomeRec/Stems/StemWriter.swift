@@ -90,6 +90,12 @@ nonisolated final class StemWriter {
     /// Makes a fresh, unopened encoder for one stem file.
     typealias EncoderFactory = (StemFileFormat) throws -> any AudioFileEncoder
 
+    /// Makes a file, or the folder of the stems, safe on the disk before it
+    /// returns. `full` is for the last one. Only tests pass another than
+    /// `flush(_:full:)`: they can't see what it does to the drive, but they can
+    /// see when it is asked, and refuse.
+    typealias Flush = (_ url: URL, _ full: Bool) throws -> Void
+
     /// The take encoders, unchanged: `WAVWriter` for 16-bit WAV (fed codes
     /// already rounded and dithered here, see `TPDFDither`) and `FLACEncoder`
     /// for 24-bit FLAC.
@@ -162,6 +168,7 @@ nonisolated final class StemWriter {
     private let ceiling: Float
     private let ditherSeed: UInt64
     private let encoderFactory: EncoderFactory
+    private let flush: Flush
     private let bufferFormat: AVAudioFormat?
     /// Parallel to `layout.stems`.
     private var encoders: [any AudioFileEncoder] = []
@@ -185,7 +192,8 @@ nonisolated final class StemWriter {
         channelCount: Int,
         mode: Mode,
         ditherSeed: UInt64,
-        encoderFactory: @escaping EncoderFactory = StemWriter.defaultEncoder(for:)
+        encoderFactory: @escaping EncoderFactory = StemWriter.defaultEncoder(for:),
+        flush: @escaping Flush = StemWriter.flush(_:full:)
     ) {
         self.layout = layout
         self.frameCount = frameCount
@@ -195,6 +203,7 @@ nonisolated final class StemWriter {
         self.ceiling = Self.ceiling(for: layout.fileFormat)
         self.ditherSeed = ditherSeed
         self.encoderFactory = encoderFactory
+        self.flush = flush
         // The encoders' exact input format: standard Float32, non-interleaved.
         // `FLACEncoder` refuses anything not equal to it.
         self.bufferFormat = channelCount > 0 && sampleRate > 0
@@ -308,9 +317,9 @@ nonisolated final class StemWriter {
         // One `fsync` per file, then one full flush: `F_FULLFSYNC` empties the
         // whole drive's cache, so once is enough for every file before it.
         for stem in layout.stems {
-            try Self.flush(layout.temporaryFileURL(for: stem), full: false)
+            try flush(layout.temporaryFileURL(for: stem), false)
         }
-        try Self.flush(layout.temporaryDirectory, full: true)
+        try flush(layout.temporaryDirectory, true)
         state = .finished
         return .prepared(PreparedStems(verifiedLayout: layout), clampedSamples: clampedSamples)
     }
@@ -408,7 +417,7 @@ nonisolated final class StemWriter {
     /// where the volume supports it (it also empties the drive's cache, which
     /// `fsync` does not on macOS), falling back to plain `fsync` where it
     /// doesn't (some network volumes).
-    private static func flush(_ url: URL, full: Bool) throws {
+    static func flush(_ url: URL, full: Bool) throws {
         let flushed = url.withUnsafeFileSystemRepresentation { path -> Bool in
             guard let path else { return false }
             let descriptor = Darwin.open(path, O_RDONLY)
