@@ -736,8 +736,10 @@ class RecorderViewModel: ObservableObject {
         }
     }
 
-    /// Reveal recording in Finder
-    func revealInFinder() {
+    /// Reveal recording in Finder, and select its stems folder with it.
+    /// - Parameter stemsFolder: where its stems were put. It may have been moved
+    ///   or deleted since, and then the recording is still worth showing.
+    func revealInFinder(with stemsFolder: URL? = nil) {
         guard let url = lastRecordingURL else { return }
 
         // The row can now outlive the launch that made it, so the file has had
@@ -751,7 +753,13 @@ class RecorderViewModel: ObservableObject {
             lastRecordingStore?.save(nil)
             return
         }
-        NSWorkspace.shared.activateFileViewerSelecting([url])
+        var selection = [url]
+        var isFolder: ObjCBool = false
+        if let stemsFolder, FileManager.default.fileExists(atPath: stemsFolder.path, isDirectory: &isFolder),
+           isFolder.boolValue {
+            selection.append(stemsFolder)
+        }
+        NSWorkspace.shared.activateFileViewerSelecting(selection)
     }
 
     /// Ask for microphone access, prompting if macOS still will (BL-130).
