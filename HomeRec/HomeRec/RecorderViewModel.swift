@@ -767,8 +767,9 @@ class RecorderViewModel: ObservableObject {
             guard let self else { return }
             returnCheck = nil
             // A take may have started meanwhile. If it leaves no row of its own,
-            // its end runs this again.
-            if let found, mayChangeLastRecording, lastRecordingURL == nil {
+            // its end runs this again. One that has ended was saved, and then
+            // nothing is found here.
+            if let found, mayChangeLastRecording {
                 completedRecording = found.drag
                 lastRecordingURL = found.url
             }
