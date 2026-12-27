@@ -1,0 +1,370 @@
+//
+//  StemsSettingsSectionRig.swift
+//  HomeRecTests
+//
+//  The Settings popover's content in a window that is never shown, over a real
+//  `StemsStatusModel`, model manager, store and queue. Tests press its buttons
+//  through the accessibility tree, as VoiceOver does, so what they find is what
+//  is on screen and what they press is what a click runs.
+//
+//  Only the download is scripted: a test says how far it is and how it ends.
+//
+
+import AppKit
+import Combine
+import SwiftUI
+import Testing
+@testable import HomeRec
+
+/// A download that does what the test says, when it says it.
+@MainActor
+final class ScriptedModelDownloader: ModelDownloading {
+    private(set) var started = 0
+    private var progress: (@MainActor @Sendable (ModelDownloadProgress) -> Void)?
+    private var ending: CheckedContinuation<Result<DownloadedModelArchive, ModelDownloadError>, Never>?
+    private var permit: ModelDownloadPermit?
+
+    nonisolated func download(_ permit: ModelDownloadPermit,
+                              progress: @escaping @MainActor @Sendable (ModelDownloadProgress) -> Void)
+        async throws(ModelDownloadError) -> DownloadedModelArchive {
+        try await withTaskCancellationHandler {
+            await begin(permit, progress)
+        } onCancel: {
+            Task { @MainActor in self.end(.failure(.cancelled)) }
+        }.get()
+    }
+
+    nonisolated func cancel() {}
+
+    private func begin(_ permit: ModelDownloadPermit,
+                       _ progress: @escaping @MainActor @Sendable (ModelDownloadProgress) -> Void)
+        async -> Result<DownloadedModelArchive, ModelDownloadError> {
+        started += 1
+        self.permit = permit
+        self.progress = progress
+        return await withCheckedContinuation { ending = $0 }
+    }
+
+    func reach(_ fraction: Double, of entry: ModelEntry) {
+        progress?(ModelDownloadProgress(received: Int64((Double(entry.archiveBytes) * fraction).rounded(.up)),
+                                        total: entry.archiveBytes))
+    }
+
+    func end(_ result: Result<DownloadedModelArchive, ModelDownloadError>) {
+        ending?.resume(returning: result)
+        ending = nil
+    }
+}
+
+/// One element of the accessibility tree, as it was when it was read.
+///
+/// SwiftUI's elements answer AppKit's accessibility messages without declaring
+/// the protocol, which is why they are asked by name.
+@MainActor
+struct SpokenElement {
+    let role: NSAccessibility.Role?
+    let label: String
+    /// A container's value has a message of its own, `accessibilityValueDescription`.
+    let value: String
+    let hint: String
+    let isSelected: Bool
+    let isEnabled: Bool
+    let frame: CGRect
+    let children: [SpokenElement]
+    private let object: NSObject
+
+    init(_ object: NSObject) {
+        self.object = object
+        func text(_ key: String) -> String { object.value(forKey: key) as? String ?? "" }
+        role = object.value(forKey: "accessibilityRole") as? NSAccessibility.Role
+            ?? NSAccessibility.Role(rawValue: text("accessibilityRole"))
+        label = text("accessibilityLabel")
+        value = [text("accessibilityValue"), text("accessibilityValueDescription")].first { !$0.isEmpty } ?? ""
+        hint = text("accessibilityHelp")
+        isSelected = object.value(forKey: "accessibilitySelected") as? Bool ?? false
+        isEnabled = object.value(forKey: "accessibilityEnabled") as? Bool ?? false
+        frame = (object.value(forKey: "accessibilityFrame") as? NSValue)?.rectValue ?? .null
+        children = (object.value(forKey: "accessibilityChildren") as? [NSObject] ?? []).map(SpokenElement.init)
+    }
+
+    /// SwiftUI makes no elements until an accessibility client has asked this
+    /// process for something. This asks, once, and changes no setting.
+    static let wakeSwiftUI: Void = {
+        var windows: CFTypeRef?
+        AXUIElementCopyAttributeValue(AXUIElementCreateApplication(getpid()), kAXWindowsAttribute as CFString, &windows)
+    }()
+
+    var descendants: [SpokenElement] { children.flatMap { [$0] + $0.descendants } }
+    var isButton: Bool { role == .button }
+
+    func press() { object.perform(#selector(NSAccessibilityProtocol.accessibilityPerformPress)) }
+
+    /// What VoiceOver has to go on, in one line.
+    var summary: String {
+        var parts = [isButton ? "button" : "text", label.isEmpty ? value : label]
+        if isSelected { parts.append("selected") }
+        if !isEnabled { parts.append("dimmed") }
+        if !hint.isEmpty { parts.append("(\(hint))") }
+        return parts.joined(separator: " ")
+    }
+}
+
+@MainActor
+final class StemsSettingsRig {
+    /// The size in the approved design, and text of the length it allows for.
+    static let entry = entry(terms: "Uses [model name] by [maker]. [One sentence about its terms.]")
+
+    static func entry(terms: String) -> ModelEntry { ModelEntry(
+        id: "model", version: "1.0.0", contract: ModelContract.cacSTFTHTDemucsV1, displayName: "Model",
+        url: URL(string: "https://example.com/model.aar")!, archiveBytes: 84_300_000,
+        archiveSHA256: ModelFixtures.sha("a"), installedBytes: 176_000_000,
+        licence: ModelLicence(statement: terms, url: URL(string: "https://example.com/terms")!, termsHash: "terms-1")
+    ) }
+
+    /// Of a model this build can use.
+    private static let receipt = ModelReceipt(
+        id: entry.id, version: entry.version, contract: entry.contract, archiveSHA256: entry.archiveSHA256,
+        source: .catalog, compiledOnOSBuild: "25A100", installedAt: ModelFixtures.fixedDate,
+        contractMetadata: [
+            "homerec.io": entry.contract, "homerec.sampleRate": "44100", "homerec.segmentFrames": "22050",
+            "homerec.nfft": "4096", "homerec.hop": "1024", "homerec.overlap": "0.25",
+            "homerec.sources": "drums,bass,other,vocals", "homerec.framing": "htdemucs",
+        ])
+
+    let status: StemsStatusModel
+    let models: ModelManager
+    let downloader = ScriptedModelDownloader()
+    let recorder: RecorderViewModel
+    let mayInstall = CurrentValueSubject<Bool, Never>(true)
+    let store = TemporaryModelStore()
+    /// On the Desktop, by default.
+    let saveLocation = MockSaveLocationProviding(directory: URL(fileURLWithPath: "/Users/me/Desktop", isDirectory: true))
+    private let harness: StemJobQueueHarness
+    private let answers: Answers
+    private let defaultsDomain = "stems-settings-\(UUID().uuidString)"
+
+    private final class Answers {
+        var canSplitStems = true
+        var isOn = false
+        var openedURLs: [URL] = []
+    }
+
+    var openedURLs: [URL] { answers.openedURLs }
+    var isOn: Bool { answers.isOn }
+
+    /// - Parameter launches: false leaves the store unread, as while another
+    ///   copy of the app has it.
+    init(canSplitStems: Bool = true, isInstalled: Bool = false, launches: Bool = true,
+         offering entry: ModelEntry = StemsSettingsRig.entry) async throws {
+        harness = try StemJobQueueHarness()
+        let answers = Answers()
+        answers.canSplitStems = canSplitStems
+        self.answers = answers
+        if isInstalled { try store.install(Self.receipt) }
+        // It doesn't want the model, so that one put there by hand isn't warmed
+        // up: no Core ML here.
+        models = ModelManager(store: store.store, catalog: ModelCatalog(entries: [entry]), downloader: downloader,
+                              notificationCenter: NotificationCenter(), wantsModel: false,
+                              policy: StemsRunPolicy(delayAtLaunch: 0, delayAfterTake: 0), clock: ManualPollClock())
+        models.bind(recordingGate: mayInstall.eraseToAnyPublisher())
+        status = StemsStatusModel(
+            models: models, queue: harness.makeQueue(),
+            preference: .init(isOn: { answers.isOn }, set: { answers.isOn = $0 }),
+            canSplitStems: { answers.canSplitStems }, openURL: { answers.openedURLs.append($0) }
+        )
+        let defaults = try #require(UserDefaults(suiteName: defaultsDomain))
+        saveLocation.configuredDirectory = nil
+        recorder = RecorderViewModel(
+            controller: MockRecordingControlling(), permissions: MockPermissionProviding(.granted), clock: ManualClock(),
+            saveLocation: saveLocation,
+            audioSource: MockAudioSourceProviding(), installLocation: MockInstallLocationProviding(.applications),
+            defaults: defaults, notificationCenter: NotificationCenter()
+        )
+        status.follow(lastRecording: Empty<URL?, Never>())
+        if launches {
+            models.start()
+            await waitUntil("the store to be read") { models.isStateKnown }
+        }
+        status.refresh()
+    }
+
+    func cleanUp() {
+        downloader.end(.failure(.cancelled))
+        harness.cleanUp()
+        store.cleanup()
+        UserDefaults.standard.removePersistentDomain(forName: defaultsDomain)
+    }
+
+    // MARK: Every state
+
+    /// The states of the section, by the name of their image in the design.
+    enum Scene: String, CaseIterable, Sendable {
+        case off = "01-off"
+        case consent = "02-consent"
+        case downloading = "04-downloading"
+        case settingUp = "05-setting-up"
+        case on = "06-on"
+        case downloadFailed = "07-download-failed"
+        case noConnection = "08-no-connection"
+        case notEnoughSpace = "09-not-enough-space"
+        case hidden = "10-hidden"
+        case notKnownYet = "11-not-known-yet"
+    }
+
+    /// Reached the way a user reaches it.
+    static func showing(_ scene: Scene) async throws -> StemsSettingsRig {
+        let rig = try await StemsSettingsRig(canSplitStems: scene != .hidden, isInstalled: scene == .on,
+                                             launches: scene != .notKnownYet)
+        switch scene {
+        case .off, .hidden, .notKnownYet: break
+        case .consent, .on: rig.status.chooseOn()
+        case .downloading: await rig.startDownload(reaching: 0.34)
+        case .settingUp:
+            rig.mayInstall.send(false)
+            await rig.startDownload(reaching: 1)
+            try rig.finishDownload()
+            await waitUntil("the setting up") { rig.status.settings == .on(.settingUp) }
+        case .downloadFailed: await rig.failDownload(.other(.timeout))
+        case .noConnection: await rig.failDownload(.offline)
+        case .notEnoughSpace: await rig.failDownload(.noSpace(requiredBytes: 1))
+        }
+        return rig
+    }
+
+    func startDownload(reaching fraction: Double) async {
+        let before = downloader.started
+        status.chooseOn()
+        status.confirmDownload()
+        await waitUntil("the download") { downloader.started == before + 1 }
+        downloader.reach(fraction, of: Self.entry)
+    }
+
+    /// Hands over an archive that will not extract.
+    func finishDownload() throws {
+        let staging = try store.store.makeStaging()
+        let archive = staging.appending(path: "archive.aar", directoryHint: .notDirectory)
+        try Data("no archive".utf8).write(to: archive)
+        downloader.end(.success(DownloadedModelArchive(entry: Self.entry, staging: staging, archive: archive)))
+    }
+
+    func failDownload(_ error: ModelDownloadError) async {
+        await startDownload(reaching: 0.1)
+        downloader.end(.failure(error))
+        await waitUntil("the failure") { status.settings.offersTryAgain }
+    }
+}
+
+/// Settings on screen, except that the window never is.
+@MainActor
+final class HostedSettings {
+    /// The size the popover asks for.
+    private(set) var size = CGSize.zero
+    private let controller: NSHostingController<AnyView>
+    private var hosting: NSView { controller.view }
+    private let window: NSWindow
+
+    /// - Parameter contrast: the palette. SwiftUI's own contrast value is
+    ///   read-only, so this is the palette the setting leads to, not the setting.
+    convenience init(_ rig: StemsSettingsRig, stems: Bool = true, contrast: ColorSchemeContrast = .standard) {
+        self.init(AnyView(
+            SettingsPopoverContent(stems: stems ? rig.status : nil)
+                // What the glass measures over a mid-grey desktop. An offscreen
+                // window has no desktop to blur.
+                .heldToTop(over: Color(glassHex: 0x26282E))
+                .environment(\.glassTheme, .homeRec(contrast: contrast))
+                .environmentObject(rig.recorder)
+        ))
+    }
+
+    init(_ view: AnyView) {
+        controller = NSHostingController(rootView: view)
+        controller.sizingOptions = []
+        controller.view.appearance = NSAppearance(named: .darkAqua)
+        window = DoubleResolutionWindow(contentRect: CGRect(x: 0, y: 0, width: 600, height: 900),
+                                        styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        // Not as the window's own content, which AppKit keeps at the size SwiftUI
+        // asks for: a popover still on its way to that size is another size.
+        window.contentView?.addSubview(controller.view)
+        layOut()
+    }
+
+    /// Text drawn as on a Retina display, whatever this Mac has.
+    private final class DoubleResolutionWindow: NSWindow {
+        override var backingScaleFactor: CGFloat { 2 }
+    }
+
+    /// The view as it would be drawn, at 2x.
+    func image() throws -> NSBitmapImageRep {
+        layOut()
+        let size = hosting.bounds.size
+        let bitmap = try #require(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: Int(size.width * 2), pixelsHigh: Int(size.height * 2),
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        bitmap.size = size
+        if let layer = hosting.layer { Self.useCircularCorners(in: layer) }
+        hosting.cacheDisplay(in: hosting.bounds, to: bitmap)
+        return bitmap
+    }
+
+    /// Drawn offscreen, a capsule outline with a continuous corner gets stray
+    /// ticks at both ends. On screen it doesn't.
+    private static func useCircularCorners(in layer: CALayer) {
+        layer.cornerCurve = .circular
+        layer.sublayers?.forEach(useCircularCorners(in:))
+    }
+
+    /// Gives the view the size it asks for, as a popover does.
+    /// - Parameter height: another height, as while a popover is still growing.
+    func layOut(height: CGFloat? = nil) {
+        turn()
+        size = controller.sizeThatFits(in: CGSize(width: 10_000, height: 10_000))
+        hosting.frame = CGRect(x: 0, y: 0, width: size.width, height: height ?? size.height)
+        window.layoutIfNeeded()
+        turn()
+        #expect(hosting.bounds.height == height ?? size.height, "the window is not as high as asked")
+    }
+
+    /// SwiftUI applies a change in what it observes on the next turn.
+    private func turn() { RunLoop.current.run(until: Date().addingTimeInterval(0.02)) }
+
+    /// Shows something else in the same place.
+    func show(_ view: AnyView) {
+        controller.rootView = view
+        layOut()
+    }
+
+    /// Everything on screen now.
+    func read(height: CGFloat? = nil) -> SpokenElement {
+        SpokenElement.wakeSwiftUI
+        layOut(height: height)
+        // The first question only makes SwiftUI build the answer.
+        _ = SpokenElement(hosting)
+        turn()
+        return SpokenElement(hosting)
+    }
+
+    /// The group with this label, and what is in it.
+    func group(_ label: String, height: CGFloat? = nil) -> SpokenElement? {
+        read(height: height).descendants.first { $0.role == .group && $0.label == label }
+    }
+
+    func stems(height: CGFloat? = nil) -> SpokenElement? { group(StemsCopy.spokenLabel, height: height) }
+
+    /// Clicks a button of the stems section.
+    func press(_ label: String, sourceLocation: SourceLocation = #_sourceLocation) throws {
+        let button = stems()?.children.first { $0.isButton && $0.label == label }
+        try #require(button, "there is no \(label) button", sourceLocation: sourceLocation).press()
+        layOut()
+    }
+
+    /// Where an element is, from the top left of the content.
+    func position(of element: SpokenElement) -> CGRect {
+        let frame = window.convertFromScreen(element.frame)
+        // To a hundredth: a conversion to the screen and back is not exact.
+        func rounded(_ value: CGFloat) -> CGFloat { (value * 100).rounded() / 100 }
+        return CGRect(x: rounded(frame.minX), y: rounded(hosting.bounds.height - frame.maxY),
+                      width: rounded(frame.width), height: rounded(frame.height))
+    }
+}
