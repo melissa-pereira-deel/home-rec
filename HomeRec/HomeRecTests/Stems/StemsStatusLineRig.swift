@@ -197,6 +197,15 @@ final class UnseenWindow: NSWindow {
     override var canBecomeKey: Bool { true }
     override var isKeyWindow: Bool { claimsToBeOnScreen }
     override var mouseLocationOutsideOfEventStream: NSPoint { pointer }
+
+    /// AppKit can keep a window longer than its test does, and the app's other
+    /// tests ask for the windows on screen.
+    override func close() {
+        claimsToBeOnScreen = false
+        contentViewController = nil
+        contentView = nil
+        super.close()
+    }
 }
 
 @MainActor
@@ -227,7 +236,7 @@ final class UnseenSurface {
     }
 
     func close() {
-        window.contentView = nil
+        window.close()
         Self.setAccessibility(on: false)
     }
 

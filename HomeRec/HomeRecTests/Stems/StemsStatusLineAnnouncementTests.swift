@@ -37,6 +37,7 @@ struct StemsStatusLineAnnouncementTests {
         let rig = try await StemsStatusLineRig()
         defer { rig.cleanUp() }
         let listeners = [Listener(rig.status, isOnScreen: true), Listener(rig.status, isOnScreen: true)]
+        defer { listeners.forEach { $0.window.close() } }
         func heard() -> [String] { listeners.flatMap(\.heard) }
         try await rig.showTake("first.wav")
         #expect(heard().isEmpty)
@@ -56,6 +57,7 @@ struct StemsStatusLineAnnouncementTests {
         let rig = try await StemsStatusLineRig()
         defer { rig.cleanUp() }
         let listeners = (0..<2).map { Listener(rig.status, isOnScreen: $0 == visible) }
+        defer { listeners.forEach { $0.window.close() } }
         try await rig.showTake()
         try await rig.finishStems()
         #expect(listeners[visible].heard == ["Stems saved"])
@@ -69,6 +71,7 @@ struct StemsStatusLineAnnouncementTests {
         let rig = try await StemsStatusLineRig()
         defer { rig.cleanUp() }
         let listener = Listener(rig.status, isOnScreen: false)
+        defer { listener.window.close() }
         try await rig.showTake("first.wav")
         try await rig.finishStems()
         listener.window.claimsToBeOnScreen = true
@@ -86,6 +89,7 @@ struct StemsStatusLineAnnouncementTests {
         let rig = try await StemsStatusLineRig()
         defer { rig.cleanUp() }
         let listener = Listener(rig.status, isOnScreen: true)
+        defer { listener.window.close() }
         try await rig.showTake(at: .failed)
         rig.status.cancelStems()
         await settle()

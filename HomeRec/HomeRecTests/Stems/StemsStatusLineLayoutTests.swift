@@ -131,7 +131,7 @@ struct StemsStatusLineLayoutTests {
         let window = UnseenWindow(contentRect: CGRect(x: 0, y: 0, width: 280, height: 240),
                                   styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        defer { window.contentViewController = nil }
+        defer { window.close() }
         func fill(_ stems: StemsStatusModel?) {
             window.contentViewController = NSHostingController(rootView: StemsSurface.popover.view(rig, stems: stems))
             window.setContentSize(NSSize(width: 280, height: 240))
