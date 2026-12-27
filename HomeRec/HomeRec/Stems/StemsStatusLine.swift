@@ -20,10 +20,13 @@ import SwiftUI
 struct StemsStatusLine: View {
     let stems: StemsStatusModel
     let compact: Bool
+    /// Gives the keyboard to Show in Finder, which is not part of the line.
+    var focusShowInFinder: () -> Void = {}
 
     var body: some View {
         if let line = stems.line {
-            StemsStatusRow(line: line, compact: compact, cancel: stems.cancelStems, tryAgain: stems.tryStemsAgain)
+            StemsStatusRow(line: line, compact: compact, cancel: stems.cancelStems, tryAgain: stems.tryStemsAgain,
+                           focusShowInFinder: focusShowInFinder)
         }
     }
 }
@@ -33,6 +36,7 @@ private struct StemsStatusRow: View {
     let compact: Bool
     let cancel: () -> Void
     let tryAgain: () -> Void
+    let focusShowInFinder: () -> Void
 
     private enum Control: Hashable { case tryAgain, cancel }
 
@@ -104,9 +108,15 @@ private struct StemsStatusRow: View {
         GlassIconButton(
             systemImage: "xmark",
             accessibilityLabel: StemsCopy.spokenCancelStems,
-            symbolSize: 9,
-            action: cancel
-        )
+            symbolSize: 9
+        ) {
+            // First, while this is still here to have the keyboard.
+            if StemsFocus.destination(afterPressing: .cancelStems, hadKeyboard: focus == .cancel,
+                                      during: NSApp.currentEvent?.type) == .showInFinder {
+                focusShowInFinder()
+            }
+            cancel()
+        }
         .focused($focus, equals: .cancel)
         .opacity(isPointedAt || focus != nil ? 1 : 0)
     }

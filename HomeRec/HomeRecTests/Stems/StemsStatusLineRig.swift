@@ -196,6 +196,10 @@ final class UnseenWindow: NSWindow {
     override var occlusionState: NSWindow.OcclusionState { claimsToBeOnScreen ? .visible : [] }
     override var canBecomeKey: Bool { true }
     override var isKeyWindow: Bool { claimsToBeOnScreen }
+    /// Whether a button takes the keyboard, which is up to "Keyboard navigation"
+    /// in System Settings. AppKit and SwiftUI both ask the window, by this name.
+    var hasKeyboardNavigation = false
+    @objc(_allowsAnyValidResponder) private func buttonsTakeTheKeyboard() -> Bool { hasKeyboardNavigation }
     override var mouseLocationOutsideOfEventStream: NSPoint { pointer }
 
     /// AppKit can keep a window longer than its test does, and the app's other
@@ -213,21 +217,24 @@ final class UnseenSurface {
     let window: UnseenWindow
     let hosting: NSHostingView<AnyView>
 
-    init(_ surface: StemsSurface, _ rig: StemsStatusLineRig, stems: StemsStatusModel?,
-         contrast: ColorSchemeContrast = .standard) async {
-        Self.setAccessibility(on: true)
-        let root = surface.view(rig, stems: stems)
+    convenience init(_ surface: StemsSurface, _ rig: StemsStatusLineRig, stems: StemsStatusModel?,
+                     contrast: ColorSchemeContrast = .standard, hasKeyboardNavigation: Bool = false) async {
+        await self.init(surface.view(rig, stems: stems)
             .background(surface.ground)
             .homeRecTheme()
             // The public key is read-only. This is the one the system setting
             // writes, so a view that reads the contrast itself follows it too.
-            .environment(\._colorSchemeContrast, contrast)
-            .environment(\.displayScale, 2)
-        hosting = NSHostingView(rootView: AnyView(root))
+            .environment(\._colorSchemeContrast, contrast), hasKeyboardNavigation: hasKeyboardNavigation)
+    }
+
+    init(_ root: some View, hasKeyboardNavigation: Bool = false) async {
+        Self.setAccessibility(on: true)
+        hosting = NSHostingView(rootView: AnyView(root.environment(\.displayScale, 2)))
         hosting.appearance = NSAppearance(named: .darkAqua)
         window = UnseenWindow(contentRect: CGRect(origin: .zero, size: hosting.fittingSize),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
+        window.hasKeyboardNavigation = hasKeyboardNavigation
         window.appearance = hosting.appearance
         window.isOpaque = false
         window.backgroundColor = .clear
@@ -317,9 +324,60 @@ final class UnseenSurface {
                 with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                 windowNumber: window.windowNumber, context: nil, characters: " ",
                 charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49
-            ) { window.sendEvent(event) }
+            ) { send(event) }
         }
         await update()
+    }
+
+    /// A click, at a point given from the top left.
+    ///
+    /// SwiftUI takes clicks only in a window that is really ordered in. So it
+    /// is, for that long: transparent, far off every screen, behind everything,
+    /// and without making the app active. The main window's face takes none even
+    /// so; the popover's and Settings' do.
+    func click(at place: CGPoint) async {
+        window.alphaValue = 0
+        window.ignoresMouseEvents = true
+        window.setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
+        window.orderBack(nil)
+        defer { window.orderOut(nil) }
+        await point(at: place)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            if let event = NSEvent.mouseEvent(
+                with: type, location: window.pointer, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            ) { send(event) }
+        }
+        await update()
+    }
+
+    /// A press by VoiceOver, which has a place of its own and leaves the
+    /// keyboard's alone.
+    func voiceOverPress(_ element: LiveSpokenElement) async {
+        // Whatever an earlier test clicked is not what the app is handling now.
+        if let event = NSEvent.otherEvent(
+            with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, subtype: 0, data1: 0, data2: 0
+        ) { send(event) }
+        element.press()
+        await update()
+    }
+
+    /// By way of the app's own queue, which is what makes it `currentEvent`.
+    /// Only this app's queue: nothing reaches another one.
+    private func send(_ event: NSEvent) {
+        NSApp.postEvent(event, atStart: true)
+        let next = NSApp.nextEvent(matching: NSEvent.EventTypeMask(type: event.type), until: nil,
+                                   inMode: .default, dequeue: true)
+        #expect(next?.type == event.type)
+        window.sendEvent(event)
+    }
+
+    /// The label of the button that has the keyboard, or nil if none has.
+    var focusedButton: String? {
+        guard let view = window.firstResponder as? NSView, view.window === window else { return nil }
+        let place = view.convert(view.bounds, to: hosting).insetBy(dx: -1, dy: -1)
+        return elements.first { $0.role == NSAccessibility.Role.button.rawValue && place.contains($0.frame) }?.label
     }
 
     // MARK: VoiceOver

@@ -595,10 +595,15 @@ drive it — measured).
       popover, which CI skips, and record the result:
       `TEST_RUNNER_HR_STEMS_SETTINGS_POPOVER=1 xcodebuild test -project HomeRec/HomeRec.xcodeproj -scheme HomeRec -destination 'platform=macOS' -only-testing:HomeRecTests/StemsSettingsSectionPopoverTests`
 - [ ] **Stems, by hand:** On → **Read the terms** → come back → the gear opens
-      on the question again · a click outside and Escape close it · Tab reaches
-      every button, and still does after ✕ or Try again has gone · VoiceOver
+      on the question again · a click outside and Escape close it · VoiceOver
       reads the section and the line · the menu bar popover, open while stems
       start and finish, does not slide
+- [ ] **Stems, by keyboard:** with Keyboard navigation on (System Settings →
+      Keyboard), Tab reaches every button. Pressed with Space, **Download** and
+      **Try again** hand the focus ring to the ✕, the ✕ of the line hands it to
+      **Show in Finder** and the one in Settings to **Off**, and Tab goes on
+      from there. A click on any of them never does that
+      *(tests see who gets the keyboard, but not the ring or a real Tab)*
 - [ ] Drag the window by its body — it moves (there is no title bar to grab)
 - [ ] Sparkle **N-1 → N**, screenshot before and after — the only place the
       reskin is seen arriving the way users will

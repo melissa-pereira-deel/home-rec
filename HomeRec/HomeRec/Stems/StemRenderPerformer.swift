@@ -33,17 +33,20 @@ nonisolated struct StemRenderPerformer: StemAttemptPerforming {
     let availableBytes: StemRenderJob.AvailableBytes
     let diskCheckIntervalBytes: Int64
     let encoderFactory: StemRenderJob.EncoderFactory
+    let flush: StemRenderJob.Flush
 
     /// The defaults are the render job's: the recorder's own measure of free
     /// space, re-read every 32 MB of output, the take encoders.
     init(
         availableBytes: @escaping StemRenderJob.AvailableBytes = { DiskSpace.availableBytes(at: $0) },
         diskCheckIntervalBytes: Int64 = 32 << 20,
-        encoderFactory: @escaping StemRenderJob.EncoderFactory = { StemWriter.defaultEncoder(for: $0) }
+        encoderFactory: @escaping StemRenderJob.EncoderFactory = { StemWriter.defaultEncoder(for: $0) },
+        flush: @escaping StemRenderJob.Flush = { try StemWriter.flush($0, full: $1) }
     ) {
         self.availableBytes = availableBytes
         self.diskCheckIntervalBytes = diskCheckIntervalBytes
         self.encoderFactory = encoderFactory
+        self.flush = flush
     }
 
     @concurrent
@@ -55,7 +58,8 @@ nonisolated struct StemRenderPerformer: StemAttemptPerforming {
             engine: work.engine,
             availableBytes: availableBytes,
             diskCheckIntervalBytes: diskCheckIntervalBytes,
-            encoderFactory: encoderFactory
+            encoderFactory: encoderFactory,
+            flush: flush
         )
         let result: StemRenderResult
         do {

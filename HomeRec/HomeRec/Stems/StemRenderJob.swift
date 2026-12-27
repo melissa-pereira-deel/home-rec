@@ -51,6 +51,7 @@ nonisolated struct StemRenderJob: Sendable {
     /// Free bytes on the volume holding the given file, or nil if unknown.
     typealias AvailableBytes = @Sendable (URL) -> Int64?
     typealias EncoderFactory = @Sendable (StemFileFormat) throws -> any AudioFileEncoder
+    typealias Flush = @Sendable (_ url: URL, _ full: Bool) throws -> Void
 
     let engine: any SeparationEngine
     let availableBytes: AvailableBytes
@@ -58,6 +59,7 @@ nonisolated struct StemRenderJob: Sendable {
     /// every block.
     let diskCheckIntervalBytes: Int64
     let encoderFactory: EncoderFactory
+    let flush: Flush
 
     /// - Parameters:
     ///   - availableBytes: measured on the mix's volume, which is where the
@@ -72,12 +74,14 @@ nonisolated struct StemRenderJob: Sendable {
         engine: any SeparationEngine,
         availableBytes: @escaping AvailableBytes = { DiskSpace.availableBytes(at: $0) },
         diskCheckIntervalBytes: Int64 = 32 << 20,
-        encoderFactory: @escaping EncoderFactory = { StemWriter.defaultEncoder(for: $0) }
+        encoderFactory: @escaping EncoderFactory = { StemWriter.defaultEncoder(for: $0) },
+        flush: @escaping Flush = { try StemWriter.flush($0, full: $1) }
     ) {
         self.engine = engine
         self.availableBytes = availableBytes
         self.diskCheckIntervalBytes = max(diskCheckIntervalBytes, 0)
         self.encoderFactory = encoderFactory
+        self.flush = flush
     }
 
     /// Renders `request`'s stems into `layout`'s temporary folder.
@@ -139,7 +143,8 @@ nonisolated struct StemRenderJob: Sendable {
                 channelCount: request.channelCount,
                 mode: mode,
                 ditherSeed: ditherSeed,
-                encoderFactory: encoderFactory
+                encoderFactory: encoderFactory,
+                flush: flush
             ))
             try await io.perform { _ in try checkSpace(remaining: estimate, estimate: estimate, at: layout.mixURL) }
             let run = engine.separate(passRequest)

@@ -22,11 +22,14 @@
 //  compiler checks), NOT in the scanner. A `switch` on file extension in the
 //  scanner is the shape that let BL-012 ship without durability — see BL-018.
 //
+//  Nothing here belongs to an actor. The stems queue asks the same detectors
+//  about a take off the main actor, on a volume that may not answer.
+//
 
 import Foundation
 import AVFoundation
 
-enum AudioFileRecoveryError: Error, LocalizedError, Equatable {
+nonisolated enum AudioFileRecoveryError: Error, LocalizedError, Equatable {
     case unreadable
     case notRepairable
     case repairFailed
@@ -54,7 +57,7 @@ enum AudioFileRecoveryError: Error, LocalizedError, Equatable {
 
 /// Type-level, because detection happens with no encoder instance — the file is
 /// found on disk long after the process that wrote it died.
-protocol AudioFileRecovering {
+nonisolated protocol AudioFileRecovering {
     /// True when the file was never finalized (crash / force-quit).
     static func isUnfinalized(at url: URL) throws -> Bool
 
@@ -68,7 +71,7 @@ protocol AudioFileRecovering {
     static func repair(at url: URL, expectedIdentity: FileIdentity) throws -> FileIdentity?
 }
 
-extension AudioFileRecovering {
+nonisolated extension AudioFileRecovering {
     static func repair(at url: URL) throws {
         guard let identity = FileIdentity(atPath: url.standardizedFileURL.path) else {
             throw AudioFileRecoveryError.unreadable
@@ -79,7 +82,7 @@ extension AudioFileRecovering {
 
 // MARK: - Shared helpers
 
-private enum RecoveryIO {
+private nonisolated enum RecoveryIO {
     static func size(of url: URL) throws -> Int {
         guard let n = try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int else {
             throw AudioFileRecoveryError.unreadable
@@ -148,7 +151,7 @@ private enum RecoveryIO {
 
 // MARK: - WAV
 
-extension WAVWriter: AudioFileRecovering {
+nonisolated extension WAVWriter: AudioFileRecovering {
 
     /// The 44-byte canonical header this writer emits.
     static let headerByteCount = 44
@@ -214,7 +217,7 @@ extension WAVWriter: AudioFileRecovering {
 
 // MARK: - M4A
 
-extension M4AEncoder: AudioFileRecovering {
+nonisolated extension M4AEncoder: AudioFileRecovering {
 
     /// Walk the top-level box list. `moof` (movie fragment) appears only in a file
     /// whose `finishWriting()` never ran — see the header note.
@@ -271,7 +274,7 @@ extension M4AEncoder: AudioFileRecovering {
 
 // MARK: - FLAC
 
-extension FLACEncoder: AudioFileRecovering {
+nonisolated extension FLACEncoder: AudioFileRecovering {
 
     /// `fLaC` magic (4) + metadata block header (4) + STREAMINFO body (34).
     private static let streamInfoRange = 4..<42
