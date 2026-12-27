@@ -106,7 +106,12 @@ struct DiskImageTakeTests {
 
     private func finishedTake(_ format: AudioFormat, in app: App, remembering defaults: UserDefaults) async throws {
         let url = try await app.start(format)
+        // Other tests run at the same time, and recordings made in the same
+        // second have the same name.
+        let namesake = try OpenFile(named: url.lastPathComponent)
+        defer { namesake.remove() }
         app.play()
+        #expect(isOpen(url), "\(format): not seen open, so the check below proves nothing")
         await app.viewModel.stopRecording()
         #expect(app.viewModel.state == .idle)
         #expect(app.viewModel.lastRecordingURL == url, "\(format): the row went away")
@@ -193,12 +198,34 @@ struct DiskImageTakeTests {
         return [crashed.path: try #require(repaired, "the repaired file was not recognised")]
     }
 
+    /// A file this process has open, in a folder of its own.
+    private struct OpenFile {
+        private let folder: URL
+        private let handle: FileHandle
+
+        init(named name: String) throws {
+            folder = FileManager.default.temporaryDirectory
+                .appendingPathComponent("OpenFile-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let url = folder.appendingPathComponent(name)
+            try Data().write(to: url)
+            handle = try FileHandle(forReadingFrom: url)
+        }
+
+        func remove() {
+            try? handle.close()
+            try? FileManager.default.removeItem(at: folder)
+        }
+    }
+
     /// Whether this process still has the file open.
     private func isOpen(_ url: URL) -> Bool {
+        // The temporary folder is behind a link, which descriptors don't show.
+        guard let resolved = realpath(url.path, nil) else { return false }
+        defer { free(resolved) }
         var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
         return (0..<getdtablesize()).contains { descriptor in
-            fcntl(descriptor, F_GETPATH, &path) == 0
-                && String(cString: path).hasSuffix("/\(url.lastPathComponent)")
+            fcntl(descriptor, F_GETPATH, &path) == 0 && strcmp(path, resolved) == 0
         }
     }
 
