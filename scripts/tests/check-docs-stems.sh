@@ -171,6 +171,28 @@ printf '\nRecords system audio.\n' >> "$case_dir/README.md"
 run_check "$checkdocs"
 expect "\"system\" in README is not a Stems mention" 0 "Stems is dark and README does not mention it"
 
+fresh_copy flag-off-described
+printf '\nSplits each recording you make into\nvocals, drums, bass and everything else.\n' >> "$case_dir/README.md"
+run_check "$checkdocs"
+expect "a README description that avoids the word fails" 1 \
+  "      Splits each recording you make into vocals, drums, bass and everything else." "but README mentions it"
+
+fresh_copy flag-off-described-as-files
+printf '\n- Get the vocals and the bass as separate files.\n' >> "$case_dir/README.md"
+run_check "$checkdocs"
+expect "so does one that names the instruments first" 1 "Stems is dark, but README describes it without naming it"
+
+fresh_copy flag-off-recorder-talk
+printf '\n- Isolate a running app\n- Record vocals or drums from a USB input. Keep separate takes.\n' >> "$case_dir/README.md"
+run_check "$checkdocs"
+expect "splitting and instruments in different sentences are recorder talk" 0 "README does not describe splitting a take"
+
+fresh_copy flag-on-described
+flip_on
+printf '\nSplits each recording into vocals, drums, bass and other.\n' >> "$case_dir/README.md"
+run_check "$checkdocs"
+expect "once Stems ships, README may describe it" 0 "Stems ships and README no longer says" "✗"
+
 fresh_copy flag-on-no-notice-line
 flip_on
 replace NOTICE "$model_line" ""
@@ -199,6 +221,17 @@ replace CHANGELOG.md "## [Unreleased]" "## [Unreleased]
 - **Stems** — splits recordings."
 run_check "$checkdocs"
 expect "Stems in [Unreleased] while dark fails" 1 "CHANGELOG [Unreleased] mentions Stems while it is dark"
+
+fresh_copy changelog-described
+replace CHANGELOG.md "## [Unreleased]" "## [Unreleased]
+
+### Added
+
+- Separates each take into vocals,
+  drums, bass and other."
+run_check "$checkdocs"
+expect "a description in [Unreleased] that avoids the word fails" 1 \
+  "CHANGELOG [Unreleased] describes Stems while it is dark, without naming it"
 
 fresh_copy changelog-system
 replace CHANGELOG.md "### Fixed" "### Changed
@@ -303,6 +336,17 @@ fresh_copy dev-key-computed
 replace HomeRec/HomeRec/Stems/StemsFeature.swift '"HomeRecStemsDevArchivePath"' '"HomeRecStems" + "DevArchivePath"'
 run_check "$checkdocs"
 expect "a developer key that can't be read fails" 1 "A developer key in"
+
+fresh_copy preview-unchecked
+replace scripts/build-preview.sh 'scripts/check-release-binary.sh "$app"' '# scripts/check-release-binary.sh "$app"'
+run_check "$checkdocs"
+expect "a Preview build that is not searched for developer keys fails" 1 "scripts/build-preview.sh must run"
+
+fresh_copy preview-checked-late
+replace scripts/build-preview.sh 'scripts/check-release-binary.sh "$app"' ''
+printf 'scripts/check-release-binary.sh "$app"\n' >> "$case_dir/scripts/build-preview.sh"
+run_check "$checkdocs"
+expect "nor may it be searched only after it is installed" 1 "scripts/build-preview.sh must run"
 
 fresh_copy gate-body
 perl -0pi -e 's/state\.allowsUpdateInstall && !isFinishingFailedTake/state.allowsUpdateInstall \&\& !isFinishingFailedTake \&\& !stemRunnerBusy/' "$case_dir/HomeRec/HomeRec/RecorderViewModel.swift"
