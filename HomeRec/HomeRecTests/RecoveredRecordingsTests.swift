@@ -285,10 +285,11 @@ struct RecoveredRecordingsTests {
     func recoveredFileRule() {
         // With hundredths of a second, as FAT has.
         let date = Date(timeIntervalSince1970: 1_798_405_344.37)
-        let saved = FileIdentity(fileNumber: 4, creationDate: date)
+        let stamp = FATFileStamp(volumeID: "disk", bytes: 4096, modifiedAfterCreation: 20)
+        let saved = FileIdentity(fileNumber: 4, creationDate: date, fatStamp: stamp)
         func isSaved(_ seconds: TimeInterval, number: UInt64? = 4, onFAT: Bool = true) -> Bool {
-            FileIdentity(fileNumber: number, creationDate: date + seconds)
-                .isSavedFile(saved, at: "/Volumes/Stick/recording_a.m4a") { _ in onFAT }
+            FileIdentity(fileNumber: number, creationDate: date + seconds, fatStamp: stamp)
+                .isSavedFile(onFAT ? saved : FileIdentity(fileNumber: 4, creationDate: date))
         }
         for seconds in [0, 900, -900, 1_800, 19_800, 93_600, -93_600] as [TimeInterval] {
             #expect(isSaved(seconds))
@@ -299,8 +300,35 @@ struct RecoveredRecordingsTests {
         }
         #expect(!isSaved(3_600, number: 5))
         #expect(!isSaved(3_600, number: nil))
+        for other in [
+            FATFileStamp(volumeID: "other", bytes: 4096, modifiedAfterCreation: 20),
+            FATFileStamp(volumeID: "disk", bytes: 8192, modifiedAfterCreation: 20),
+            FATFileStamp(volumeID: "disk", bytes: 4096, modifiedAfterCreation: 19)
+        ] {
+            #expect(!FileIdentity(fileNumber: 4, creationDate: date + 3600, fatStamp: other).isSavedFile(saved))
+        }
         let undated = FileIdentity(fileNumber: 4, creationDate: nil)
-        #expect(!undated.isSavedFile(saved, at: "/") { _ in true })
-        #expect(!saved.isSavedFile(undated, at: "/") { _ in true })
+        #expect(!undated.isSavedFile(saved))
+        #expect(!saved.isSavedFile(undated))
+    }
+
+    @Test("Older Stems readers can read the recovered list, and older entries need an exact timestamp")
+    func compatibleFATRecords() throws {
+        struct Legacy: Codable {
+            let fileNumber: UInt64?
+            let creationDate: Date?
+        }
+        let date = Date(timeIntervalSince1970: 1_798_405_344)
+        let stamp = FATFileStamp(volumeID: "disk", bytes: 4096, modifiedAfterCreation: 20)
+        let identity = FileIdentity(fileNumber: 4, creationDate: date, fatStamp: stamp)
+        let data = try PropertyListEncoder().encode(["take": identity])
+        let old = try PropertyListDecoder().decode([String: Legacy].self, from: data)
+        #expect(old["take"]?.fileNumber == 4)
+        #expect(old["take"]?.creationDate == date)
+        let legacyData = try PropertyListEncoder().encode(old)
+        let decoded = try PropertyListDecoder().decode([String: FileIdentity].self, from: legacyData)
+        let legacy = try #require(decoded["take"])
+        #expect(identity.isSavedFile(legacy))
+        #expect(!FileIdentity(fileNumber: 4, creationDate: date + 3600, fatStamp: stamp).isSavedFile(legacy))
     }
 }

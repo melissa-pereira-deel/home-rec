@@ -94,3 +94,24 @@ nonisolated struct SavedFileCheck: Sendable {
         })
     }
 }
+
+/// FAT file numbers repeat across drives. A time-zone shift is credible only
+/// on the same volume, with the same byte count and the same shift in both
+/// timestamps. The interval between the timestamps survives a remount.
+/// Optional in both saved records so older readers ignore it and older
+/// records still work with exact timestamps.
+nonisolated struct FATFileStamp: Codable, Equatable, Sendable {
+    let volumeID: String
+    let bytes: Int64
+    let modifiedAfterCreation: Int
+
+    static func volumeID(at path: String) -> String? {
+        guard SavedFileCheck.storesLocalTime(path) else { return nil }
+        // A fresh URL avoids cached resource values from the previous mount.
+        let url = URL(fileURLWithPath: path, isDirectory: false)
+        guard let id = try? url.resourceValues(forKeys: [.volumeUUIDStringKey]).volumeUUIDString,
+              let uuid = UUID(uuidString: id), uuid.uuidString != "00000000-0000-0000-0000-000000000000"
+        else { return nil }
+        return uuid.uuidString
+    }
+}

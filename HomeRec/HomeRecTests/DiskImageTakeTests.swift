@@ -20,6 +20,48 @@ import Testing
 })
 struct DiskImageTakeTests {
 
+    @Test("A different FAT32 drive cannot inherit a drag or hide a recovery", arguments: [false, true])
+    func sameNamedFAT32Drives(sameLength: Bool) async throws {
+        try await DiskImage.withVolume(.fat32) { disk in
+            try await withDefaults { defaults in
+                let store = LastRecordingStore(defaults: defaults)
+                let recovered = RecoveredRecordingsStore(defaults: defaults)
+                let url = disk.volume.appendingPathComponent("recording_2026-12-25_12-00-00.m4a")
+                let date = Date(timeIntervalSince1970: 1_798_200_000)
+                let scanner = RecoveryScanner(saveLocation: MockSaveLocationProviding(directory: disk.volume))
+
+                // Even both timestamps moving together can be a different drive.
+                func write(_ n: Int, _ time: Date) throws -> RecordingDrag {
+                    var data = Data([0, 0, 0, 8]) + Data("moof".utf8)
+                    data.append(Data(repeating: UInt8(n), count: sameLength ? 4096 : n * 4096))
+                    try data.write(to: url)
+                    try FileManager.default.setAttributes([.creationDate: time, .modificationDate: time + 60], ofItemAtPath: url.path)
+                    return try #require(RecordingDrag(url: url))
+                }
+
+                let first = try write(1, date)
+                store.save(url, drag: first)
+                let original = try #require(scanner.scan().first)
+                let recovery = RecoveryViewModel(scanner: scanner, recoveredStore: recovered)
+                recovery.recover(original)
+                try #require(recovery.recordings.isEmpty && recovered.load().count == 1)
+                try await disk.swapForNewFAT32()
+                let second = try write(2, date.addingTimeInterval(3600))
+                let replacement = try #require(scanner.scan().first)
+                try #require(first != second)
+                try #require((original.byteCount == replacement.byteCount) == sameLength)
+                try #require(original.identity.fileNumber == replacement.identity.fileNumber)
+
+                #expect(!second.isSavedFile(first))
+                #expect(RecordedFileView.pasteboardItem(for: first) == nil)
+                #expect(store.load() == nil)
+                #expect(recovered.load().isEmpty)
+                recovery.refresh()
+                #expect(recovery.recordings.count == 1)
+            }
+        }
+    }
+
     private struct StartFailure: Error {}
 
     /// The app from its view model down to the disk. Only the audio is fake.

@@ -797,25 +797,29 @@ struct LastRecordingTests {
     func savedFileRule() throws {
         let url = URL(fileURLWithPath: "/Volumes/Stick/take.wav", isDirectory: false)
         func drag(_ seconds: Int = 1_798_405_344, nanoseconds: Int = 10_000_000, number: ino_t = 4,
-                  at url: URL = url) throws -> RecordingDrag {
+                  at url: URL = url, volume: String? = "drive") throws -> RecordingDrag {
             var info = stat()
             info.st_mode = S_IFREG
             info.st_ino = number
             info.st_birthtimespec = timespec(tv_sec: seconds, tv_nsec: nanoseconds)
-            return try #require(RecordingDrag(url: url, info: info))
+            info.st_mtimespec.tv_sec = seconds
+            return try #require(RecordingDrag(url: url, info: info, volumeID: volume))
         }
         let start = 1_798_405_344
         let saved = try drag()
         for (seconds, isZoneChange) in Self.zoneChanges where seconds.magnitude < 100_000 {
             let found = try drag(start + seconds)
-            #expect(found.isSavedFile(saved) { _ in true } == (isZoneChange || seconds == 0))
-            #expect(found.isSavedFile(saved) { _ in false } == (seconds == 0), "only FAT stores local time")
+            #expect(found.isSavedFile(saved) == (isZoneChange || seconds == 0))
+            #expect(try found.isSavedFile(drag(volume: nil)) == (seconds == 0), "legacy identities require exact time")
             #expect((found == saved) == (seconds == 0), "equality decides deletions, so it stays strict")
         }
+        #expect(try !drag(volume: "other").isSavedFile(saved))
+        #expect(try !drag(start + 3_600, volume: "other").isSavedFile(saved))
+        #expect(try !drag(start + 3_600, volume: nil).isSavedFile(saved))
         let elsewhere = URL(fileURLWithPath: "/Volumes/Stick/other.wav", isDirectory: false)
-        #expect(try !drag(start + 3_600, number: 5).isSavedFile(saved) { _ in true })
-        #expect(try !drag(start + 3_600, nanoseconds: 20_000_000).isSavedFile(saved) { _ in true })
-        #expect(try !drag(start + 3_600, at: elsewhere).isSavedFile(saved) { _ in true })
+        #expect(try !drag(start + 3_600, number: 5).isSavedFile(saved))
+        #expect(try !drag(start + 3_600, nanoseconds: 20_000_000).isSavedFile(saved))
+        #expect(try !drag(start + 3_600, at: elsewhere).isSavedFile(saved))
     }
 
     @Test("The Mac's own disk does not store local time")

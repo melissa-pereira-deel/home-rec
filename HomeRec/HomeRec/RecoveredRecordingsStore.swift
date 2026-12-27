@@ -17,10 +17,12 @@ import os
 /// take interrupted under the same name, share it. The file number is the
 /// inode, which APFS hands out in increasing order rather than reusing; the
 /// creation date backs it up on filesystems whose file numbers are less
-/// dependable. Neither changes when the file is written to in place.
+/// dependable. On FAT a file number may repeat across volumes. Keep additional
+/// evidence for saved files on that filesystem, including their final size.
 nonisolated struct FileIdentity: Codable, Equatable, Sendable {
     let fileNumber: UInt64?
     let creationDate: Date?
+    private let fatStamp: FATFileStamp?
 
     /// `nil` when there is no identifiable regular file at `path`.
     ///
@@ -33,27 +35,33 @@ nonisolated struct FileIdentity: Codable, Equatable, Sendable {
         let fileNumber = (attributes[.systemFileNumber] as? NSNumber)?.uint64Value
         let creationDate = attributes[.creationDate] as? Date
         guard fileNumber != nil || creationDate != nil else { return nil }
-        self.init(fileNumber: fileNumber, creationDate: creationDate)
+        let stamp: FATFileStamp?
+        if let creationDate, let modified = attributes[.modificationDate] as? Date,
+           let bytes = attributes[.size] as? NSNumber, let id = FATFileStamp.volumeID(at: path) {
+            stamp = FATFileStamp(volumeID: id, bytes: bytes.int64Value,
+                                 modifiedAfterCreation: Int(modified.timeIntervalSince(creationDate).rounded()))
+        } else {
+            stamp = nil
+        }
+        self.init(fileNumber: fileNumber, creationDate: creationDate, fatStamp: stamp)
     }
 
-    init(fileNumber: UInt64?, creationDate: Date?) {
+    init(fileNumber: UInt64?, creationDate: Date?, fatStamp: FATFileStamp? = nil) {
         self.fileNumber = fileNumber
         self.creationDate = creationDate
+        self.fatStamp = fatStamp
     }
 
-    /// Whether this, just read at `path`, is the file remembered as `saved`.
-    /// Looser than `==` in one way: see `RecordingDrag.isSavedFile`. Only for
-    /// what to remember and list. Repairing and deleting ask for `==`.
-    func isSavedFile(
-        _ saved: FileIdentity, at path: String,
-        storesLocalTime: (_ path: String) -> Bool = SavedFileCheck.storesLocalTime
-    ) -> Bool {
-        if self == saved { return true }
-        guard let fileNumber, fileNumber == saved.fileNumber,
-              let moved = creationDate?.timeIntervalSince(saved.creationDate ?? .distantPast),
-              // A `Date` is not exact, and FAT counts in hundredths of a second.
+    /// Only for listing handled files. Repair and deletion still use strict equality.
+    func isSavedFile(_ saved: FileIdentity) -> Bool {
+        guard fileNumber == saved.fileNumber else { return false }
+        guard let stamp = saved.fatStamp else { return creationDate == saved.creationDate }
+        guard fatStamp == stamp else { return false }
+        if creationDate == saved.creationDate { return true }
+        guard fileNumber != nil, let previous = saved.creationDate,
+              let moved = creationDate?.timeIntervalSince(previous),
               abs(moved - moved.rounded()) < 0.001, let seconds = Int(exactly: moved.rounded()) else { return false }
-        return SavedFileCheck.isZoneChange(seconds) && storesLocalTime(path)
+        return SavedFileCheck.isZoneChange(seconds)
     }
 }
 
@@ -90,7 +98,7 @@ final class RecoveredRecordingsStore {
         }
 
         let current = stored.filter { path, identity in
-            files.find(path) { FileIdentity(atPath: path).map { $0.isSavedFile(identity, at: path) } } != .gone
+            files.find(path) { FileIdentity(atPath: path).map { $0.isSavedFile(identity) } } != .gone
         }
         if current.count != stored.count {
             Log.file.info("Forgetting \(stored.count - current.count) recovered recordings that are no longer there")
