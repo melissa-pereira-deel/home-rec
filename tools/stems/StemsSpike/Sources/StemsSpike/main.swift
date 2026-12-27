@@ -33,6 +33,9 @@ let usage = """
       --only a,b               run only these phases: loads, latency, cancel, determinism, footprint,
                                soak, clip, control, cpu, qos (to repeat one that failed)
 
+    stems-spike separate --model <package> --in <audio file> --out <folder> [--overlap X] [--limit-seconds S]
+                               one file through the measured pipeline, one WAV per stem
+
     stems-spike selftest       the footprint sampler's self-test only
     """
 
@@ -45,6 +48,8 @@ do {
     case "run":
         let runner = try Runner(parsed)
         try await runner.run()
+    case "separate":
+        try await runSeparate(parsed)
     case "selftest":
         let result = FootprintSelfTest.run()
         print(String(data: try jsonEncoder.encode(result), encoding: .utf8) ?? "")

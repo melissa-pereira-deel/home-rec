@@ -20,8 +20,8 @@ final class PreparedInputs {
     init(model: SegmentModel, maker: SegmentInputMaker, count: Int) {
         for i in 0..<count {
             maker.fill(model, trackOffset: 1_000_000 + i * 7_000_003)
-            sets.append((Array(UnsafeBufferPointer(start: model.mix, count: SegmentModel.mixCount)),
-                         Array(UnsafeBufferPointer(start: model.spec, count: SegmentModel.specCount))))
+            sets.append((Array(UnsafeBufferPointer(start: model.mix, count: model.mixCount)),
+                         Array(UnsafeBufferPointer(start: model.spec, count: model.specCount))))
         }
     }
 
@@ -131,7 +131,7 @@ func measureSoak(model: SegmentModel, inputs: PreparedInputs, minutes: Double, l
         ? trace.filter { $0[0] >= fromSeconds }.map { $0[1] }
         : trace.suffix(trace.count / 2).map { $0[1] }
     let sustained = Distribution(sustainedSamples)
-    let strideSeconds = Double(SpectrogramConfig.htdemucs.stride) / Double(SyntheticMusic.sampleRate)
+    let strideSeconds = Double(model.geometry.stride) / Double(SyntheticMusic.sampleRate)
     return SoakResult(
         units: model.units, requestedMinutes: minutes, elapsedSeconds: elapsed, predictions: trace.count,
         minutes: perMinute, soakedFromMinute: soakedFrom, soaked: soaked, sustained: sustained,
@@ -349,13 +349,13 @@ struct DeterminismResult: Codable, Sendable {
     var bitwiseIdentical: Bool
 }
 
-func segmentOffsets(_ count: Int) -> [Int] {
-    (0..<count).map { $0 * SpectrogramConfig.htdemucs.stride }
+func segmentOffsets(_ count: Int, stride: Int) -> [Int] {
+    (0..<count).map { $0 * stride }
 }
 
 func determinismPass(model: SegmentModel, maker: SegmentInputMaker, order: [Int]) async throws -> [SegmentRecord] {
     var records: [SegmentRecord] = []
-    let offsets = segmentOffsets(order.count)
+    let offsets = segmentOffsets(order.count, stride: model.geometry.stride)
     for index in order {
         maker.fill(model, trackOffset: offsets[index])
         try await model.predict()
@@ -380,7 +380,7 @@ func maxEnergyDifference(_ a: SegmentRecord?, _ b: SegmentRecord?) -> Double {
 
 /// Worst per-stem SNR between two fresh predictions of one segment.
 func rerunSNR(model: SegmentModel, maker: SegmentInputMaker, trackOffset: Int) async throws -> Double {
-    let perSource = SegmentModel.channels * SegmentModel.segmentFrames
+    let perSource = model.mixCount
     let a = UnsafeMutablePointer<Float>.allocate(capacity: SegmentModel.sources * perSource)
     let b = UnsafeMutablePointer<Float>.allocate(capacity: SegmentModel.sources * perSource)
     defer { a.deallocate(); b.deallocate() }
@@ -408,14 +408,14 @@ struct UnitAgreement: Codable, Sendable {
 }
 
 func measureUnitAgreement(gpu: SegmentModel, cpu: SegmentModel, maker: SegmentInputMaker, segments: Int) async throws -> UnitAgreement {
-    let perSource = SegmentModel.channels * SegmentModel.segmentFrames
+    let perSource = gpu.mixCount
     let a = UnsafeMutablePointer<Float>.allocate(capacity: SegmentModel.sources * perSource)
     let b = UnsafeMutablePointer<Float>.allocate(capacity: SegmentModel.sources * perSource)
     defer { a.deallocate(); b.deallocate() }
     var worst: [Double] = []
     var sums = [Double](repeating: 0, count: SegmentModel.sources)
     // Spread over the track: every 17th segment position.
-    for offset in (0..<segments).map({ $0 * 17 * SpectrogramConfig.htdemucs.stride }) {
+    for offset in (0..<segments).map({ $0 * 17 * gpu.geometry.stride }) {
         maker.fill(gpu, trackOffset: offset)
         try await gpu.predict()
         gpu.stems(using: maker.spectrogram, into: a)

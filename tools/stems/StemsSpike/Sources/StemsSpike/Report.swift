@@ -293,8 +293,8 @@ func renderMarkdown(_ r: SpikeReport) -> String {
             + "outputs \(control.outputCopyCount) times. A flat control means Core ML recycles its own buffers.")
     }
     if let leak = r.slopeControl, let slope = leak.footprint.slopeMBPerAudioMinute {
-        let expected = leak.options.leakMBPerSegment * 60 * Double(SpectrogramConfig.htdemucs.segmentFrames)
-            / Double(SpectrogramConfig.htdemucs.stride) / (Double(SpectrogramConfig.htdemucs.segmentFrames) / Double(SyntheticMusic.sampleRate))
+        let expected = leak.options.leakMBPerSegment * 60 * Double(leak.geometry.segmentFrames)
+            / Double(leak.geometry.stride) / (Double(leak.geometry.segmentFrames) / Double(SyntheticMusic.sampleRate))
         out.append("")
         out.append("Slope metric control: a deliberate leak of \(fmt(leak.options.leakMBPerSegment, 0)) MB per segment "
             + "(expected \(fmt(expected, 1)) MB/audio-min) was measured as \(fmt(slope, 1)) MB/audio-min → "

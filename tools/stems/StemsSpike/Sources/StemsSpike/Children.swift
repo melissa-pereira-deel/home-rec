@@ -99,16 +99,17 @@ func runPhase(_ args: Arguments) async throws -> Data {
     let name = args.positional.first ?? ""
     let url = URL(fileURLWithPath: try args.string("model"))
     let workDir = URL(fileURLWithPath: try args.string("work"))
-    let maker = try SegmentInputMaker()
     switch name {
     case "latency":
         let units = Units(rawValue: try args.string("units")) ?? .cpuAndGPU
         let model = try await SegmentModel.load(compiledAt: url, units: units)
+        let maker = try SegmentInputMaker(model.geometry)
         let inputs = PreparedInputs(model: model, maker: maker, count: 4)
         return try jsonEncoder.encode(try await measureWarmLatency(
             model: model, inputs: inputs, warmup: try args.int("warmup", default: 3), count: try args.int("count", default: 200)))
     case "cancel":
         let model = try await SegmentModel.load(compiledAt: url, units: .cpuAndGPU)
+        let maker = try SegmentInputMaker(model.geometry)
         let inputs = PreparedInputs(model: model, maker: maker, count: 4)
         var median = try args.double("median", default: 0)
         if median == 0 {
@@ -120,16 +121,19 @@ func runPhase(_ args: Arguments) async throws -> Data {
             model: model, inputs: inputs, medianLatency: median, trials: try args.int("trials", default: 20)))
     case "determinism":
         let model = try await SegmentModel.load(compiledAt: url, units: .cpuAndGPU)
+        let maker = try SegmentInputMaker(model.geometry)
         return try jsonEncoder.encode(try await runDeterminism(
             model: model, maker: maker, segments: try args.int("segments", default: 200), compiled: url,
             workDir: workDir, outDir: args.values["out"].map { URL(fileURLWithPath: $0) }))
     case "soak":
         let model = try await SegmentModel.load(compiledAt: url, units: .cpuAndGPU)
+        let maker = try SegmentInputMaker(model.geometry)
         let inputs = PreparedInputs(model: model, maker: maker, count: 4)
         return try jsonEncoder.encode(try await measureSoak(
             model: model, inputs: inputs, minutes: try args.double("minutes", default: 10)) { say("  \($0)") })
     case "agreement":
         let cpu = try await SegmentModel.load(compiledAt: url, units: .cpuOnly)
+        let maker = try SegmentInputMaker(cpu.geometry)
         let inputs = PreparedInputs(model: cpu, maker: maker, count: 4)
         let latency = try await measureWarmLatency(model: cpu, inputs: inputs, warmup: 1,
                                                    count: try args.int("cpu-predictions", default: 30))
@@ -146,6 +150,7 @@ func runChild(_ command: String, _ args: Arguments) async throws {
     // Grandchildren (the cross-process determinism pass) run at this process's QoS.
     childQoS = currentQualityOfService()
     let resultURL = URL(fileURLWithPath: try args.string("result"))
+    tuning = Set((args.values["tune"] ?? "").split(separator: ",").map(String.init))
     let data: Data
     switch command {
     case "child-compile":
@@ -165,7 +170,7 @@ func runChild(_ command: String, _ args: Arguments) async throws {
         let start = monotonicSeconds()
         let model = try await SegmentModel.load(compiledAt: url, units: units)
         let load = monotonicSeconds() - start
-        let maker = try SegmentInputMaker()
+        let maker = try SegmentInputMaker(model.geometry)
         maker.fill(model, trackOffset: 3_000_000)
         let first = try await model.predict()
         let second = try await model.predict()
@@ -181,7 +186,8 @@ func runChild(_ command: String, _ args: Arguments) async throws {
             useBackings: !args.flags.contains("no-backings"),
             drainPools: !args.flags.contains("no-pools"),
             windowMinutes: try args.double("window-minutes", default: 5),
-            leakMBPerSegment: try args.double("leak-mb-per-segment", default: 0))
+            leakMBPerSegment: try args.double("leak-mb-per-segment", default: 0),
+            overlap: args.values["overlap"].flatMap(Double.init))
         let result = try await runPipeline(compiledModel: url, options: options) { say("    \($0)") }
         data = try jsonEncoder.encode(result)
 
@@ -190,7 +196,7 @@ func runChild(_ command: String, _ args: Arguments) async throws {
         let reference = try jsonDecoder.decode([SegmentRecord].self,
                                                from: Data(contentsOf: URL(fileURLWithPath: try args.string("reference"))))
         let model = try await SegmentModel.load(compiledAt: url, units: .cpuAndGPU)
-        let maker = try SegmentInputMaker()
+        let maker = try SegmentInputMaker(model.geometry)
         let records = try await determinismPass(model: model, maker: maker, order: Array(0..<reference.count))
         data = try jsonEncoder.encode(ChildDeterminismResult(records: records, mismatches: compareRecords(reference, records)))
 
@@ -232,6 +238,7 @@ func launchChild<T: Decodable>(_ type: T.Type, _ arguments: [String], workDir: U
     }
     let process = Process()
     let childArguments = arguments + ["--result", resultURL.path]
+        + (tuning.isEmpty ? [] : ["--tune", tuning.sorted().joined(separator: ",")])
     if timeTool {
         process.executableURL = URL(fileURLWithPath: "/usr/bin/time")
         process.arguments = ["-l", executable.path] + childArguments

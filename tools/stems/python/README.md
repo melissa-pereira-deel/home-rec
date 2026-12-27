@@ -267,3 +267,27 @@ python scnet_spike.py convert --source <folder> --config sc-former-small --out <
 python scnet_spike.py parity  --source <folder> --config sc-former-small --out <models dir>
 /usr/bin/time -l python scnet_spike.py time --package <any .mlpackage> --units gpu --runs 12
 ```
+
+### With the real weights (BL-189a7)
+
+`scformer_real.py` does the same with a downloaded checkpoint. The checkpoint is a pickle from outside, so
+it is opened with `torch.load(weights_only=True)` only. **Nothing made from the weights belongs in git**:
+`convert` refuses an output folder that git would track.
+
+```
+python scformer_real.py convert --source <src> --weights <ckpt> --out <dir> --name staged --fused-attention --stages 2,4
+python scformer_real.py convert --source <src> --weights <ckpt> --out <dir> --name fp16 --fused-attention --precision fp16
+python scformer_real.py parity  --source <src> --weights <ckpt> --package <pkg> --out <results dir>
+python scformer_real.py swift-parity ... --tool <stems-spike> --work <dir outside git>
+python compare_quality.py --tool <stems-spike> --model <name>=<pkg>@<overlap> ... --out <json> --work <dir>
+```
+
+- **`parity`** separates whole tracks with overlap, against upstream's own forward pass: G1 for FP32
+  packages, G2 for the rest, plus G3. `--perturb` damages the pipeline on purpose, and the gate must fail.
+- **`--stages 2,4`** cuts the transformer before those blocks and ships a Core ML pipeline. The values are
+  the same; the peak memory is much lower, because a stage's memory is returned before the next one runs.
+  Core ML refuses `outputBackings` for pipelines, so the output is copied once per segment.
+- **`homerec.targetRMSDBFS`** in the package is ours, not upstream's. The network has no normalisation of
+  its own and stops separating quiet recordings, so the track is brought to −16 dBFS RMS first and the stems
+  are scaled back. The level comes from `compare_quality.py --level-sweep`, on synthetic songs only.
+- **`compare_quality.py`** finds faults. It cannot say which model sounds better: the "voice" is a synthesiser.
