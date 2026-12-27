@@ -252,3 +252,16 @@ Measured by `--self-test --full` (about 13 minutes) on synthetic takes. No real 
   the first 10 to 20 ms of the take. That flag also gives up the sample count, so a loss of whole cycles
   of the tone (337 samples and its multiples, but no usual buffer size) can pass.
 - **A sound shorter than 50 ms** from another app is reported as a glitch: in a tone the two look alike.
+
+## SCNet and SC-Former (BL-189a6, exploratory)
+
+`scnet_spike.py` converts two other public 4-stem architectures with **random weights**, checks them
+against PyTorch and times any package. It downloads nothing: `--source` points at a local copy of the
+upstream model code (`starrytong/SCNet`, or the folder holding `sc_former.py` from
+`ZFTurbo/Music-Source-Separation-Training`; both MIT). Neither fits the `cac-stft-htdemucs-v1` contract.
+
+```
+python scnet_spike.py convert --source <folder> --config sc-former-small --out <models dir>
+python scnet_spike.py parity  --source <folder> --config sc-former-small --out <models dir>
+/usr/bin/time -l python scnet_spike.py time --package <any .mlpackage> --units gpu --runs 12
+```
