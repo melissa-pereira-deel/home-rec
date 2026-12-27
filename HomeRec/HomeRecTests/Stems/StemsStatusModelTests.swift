@@ -255,12 +255,18 @@ struct StemsStatusModelTests {
         #expect(rig.status.claimSavedAnnouncement() == nil)
     }
 
-    @Test("Another recording's finished stems are not announced")
-    func othersAreNotAnnounced() async throws {
+    /// The queue keeps the finished job when the recording on show was never
+    /// queued, as a microphone take isn't, and forgets it when it was.
+    @Test("Another recording's finished stems are not announced", arguments: [true, false])
+    func othersAreNotAnnounced(isShownOneQueued: Bool) async throws {
         let rig = try await LineRig()
         defer { rig.cleanUp() }
         let first = try await rig.finishTake()
-        _ = try await rig.finishTake()
+        if isShownOneQueued {
+            _ = try await rig.finishTake()
+        } else {
+            rig.lastRecording.send(try rig.harness.makeTakeFile())
+        }
         await rig.finish(try rig.beginAttempt(on: first), with: .done(folder: folder))
         #expect(rig.status.savedCount == 0)
         #expect(rig.status.savedFolder == nil)
