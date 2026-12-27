@@ -297,6 +297,15 @@ struct RecorderViewModelTests {
         #expect(DiskSpace.hasEnoughSpace(availableBytes: 10 * 1024 * 1024) == false)
     }
 
+    @Test("Free space reported as zero is checked against the plain figure")
+    func zeroImportantUsageCapacity() {
+        #expect(DiskSpace.usableBytes(importantUsage: 0) { 600_000_000 } == 600_000_000, "exFAT and FAT32")
+        #expect(DiskSpace.usableBytes(importantUsage: 0) { 0 } == 0, "a disk that really is full")
+        #expect(DiskSpace.usableBytes(importantUsage: 0) { nil } == 0)
+        #expect(DiskSpace.usableBytes(importantUsage: 5) { 600_000_000 } == 5)
+        #expect(DiskSpace.usableBytes(importantUsage: nil) { 600_000_000 } == nil)
+    }
+
     @Test("Insufficient disk space surfaces a disk-full error, not a generic one")
     func insufficientDiskSpaceSurfacesDiskFull() async {
         let controller = MockRecordingControlling()
