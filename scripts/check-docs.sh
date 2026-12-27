@@ -306,6 +306,23 @@ else
   printf '%s\n' "$banned_hits" | sed 's/^/      /'
 fi
 
+# describes_stems: prints each sentence on stdin that describes splitting audio
+# into its instruments, whatever it calls the feature. Both halves must be in
+# one sentence, because each alone is ordinary recorder talk ("isolate a running
+# app", "record vocals from a USB input"). Docs wrap lines anywhere, so lines
+# are joined first, except where Markdown starts a new block.
+describes_stems() {
+  perl -0777 -ne '
+    s/\n(?=[ \t]*(?:\n|[-*+>#|]|\d+\.[ \t]))/\x01/g;
+    s/\s+/ /g;
+    my $part = qr/\b(?:vocals?|drums?|bass(?:lines?)?|instruments?)\b/i;
+    my $split = qr/\b(?:(?:split|separate|isolate|extract)s?|splitting|(?:separat|isolat|extract)(?:ed|ing|ion))\b/i;
+    for my $sentence (split /\x01|(?<=[.!?])[*_)"]*\s/) {
+      print "$sentence\n" if $sentence =~ $part && $sentence =~ $split;
+    }
+  '
+}
+
 # 2–4. The flag against what the docs say.
 if [ -n "$stems_flag" ]; then
   readme_claims_one=0
@@ -320,6 +337,14 @@ if [ -n "$stems_flag" ]; then
     else
       bad "Stems is dark, but README mentions it; the docs describe a feature this build does not have:"
       printf '%s\n' "$readme_stems" | sed 's/^/      /'
+    fi
+    if ! readme_describes=$(describes_stems < README.md); then
+      bad "Could not search README for a description of Stems (is perl installed?)"
+    elif [ -z "$readme_describes" ]; then
+      ok "README does not describe splitting a take into its instruments either"
+    else
+      bad "Stems is dark, but README describes it without naming it:"
+      printf '%s\n' "$readme_describes" | sed 's/^/      /'
     fi
     note "Stems is dark: NOTICE and Credits need no model line yet"
   else
@@ -355,6 +380,14 @@ if [ -n "$stems_flag" ]; then
   else
     bad "CHANGELOG [Unreleased] mentions Stems while it is dark:"
     printf '%s\n' "$stems_notes" | sed 's/^/      /'
+  fi
+  if [ "$stems_flag" = false ]; then
+    if ! notes_describe=$(printf '%s\n' "$unreleased" | describes_stems); then
+      bad "Could not search CHANGELOG [Unreleased] for a description of Stems (is perl installed?)"
+    elif [ -n "$notes_describe" ]; then
+      bad "CHANGELOG [Unreleased] describes Stems while it is dark, without naming it:"
+      printf '%s\n' "$notes_describe" | sed 's/^/      /'
+    fi
   fi
 
   # 5. The live Privacy page, in --release only: CI must never depend on the
@@ -599,6 +632,21 @@ while IFS= read -r decl; do
     bad "$release_check does not list the developer key \"$dev_key\" from $stems_feature"
   fi
 done <<< "$dev_key_decls"
+
+# CI runs that check on its own Release build. Preview is a Release build too,
+# made on a developer's Mac and used like the shipped app, so its script must
+# run it on what it built, before it replaces the installed copy.
+preview_script=scripts/build-preview.sh
+if awk '
+  /^[[:space:]]*#/ { next }
+  /^scripts\/check-release-binary\.sh "\$app"$/ { checked = 1 }
+  /^mkdir -p "\$HOME\/Applications"/ { installs = 1; ok = checked; exit }
+  END { exit !(installs && ok) }
+' "$preview_script" 2>/dev/null; then
+  ok "$preview_script runs $release_check before it installs"
+else
+  bad "$preview_script must run \`$release_check \"\$app\"\` on a line of its own before it installs into ~/Applications"
+fi
 echo
 
 # --- release evidence (BL-179) -----------------------------------------------

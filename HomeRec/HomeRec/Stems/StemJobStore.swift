@@ -28,8 +28,8 @@ nonisolated final class StemJobStore: Sendable {
     static let fileName = "queue.json"
 
     /// `<app data folder>/Stems`, beside the models folder. The app data
-    /// folder is per build (`StemsComposition.defaultApplicationSupportDirectory`),
-    /// so a development build never shares a queue with the installed app.
+    /// folder is per app (`StemsComposition.defaultApplicationSupportDirectory`),
+    /// so a development build never shares a queue with the installed one.
     static func directory(inAppDataFolder appDataFolder: URL) -> URL {
         appDataFolder.appendingPathComponent("Stems", isDirectory: true)
     }

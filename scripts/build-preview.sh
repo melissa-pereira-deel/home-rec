@@ -27,6 +27,8 @@ grep -q '^Authority=Apple Development:' <<< "$signature" || fail "Preview requir
 grep -Fxq "TeamIdentifier=${TEAM_ID:-S3J47F2UXA}" <<< "$signature" || fail "Unexpected signing team."
 [[ $(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist") == "$id" ]] || fail "Wrong Preview ID."
 [[ $(plutil -extract CFBundleDisplayName raw "$app/Contents/Info.plist") == "$name" ]] || fail "Wrong Preview name."
+# As CI does for its Release build: no developer switch may be in it.
+scripts/check-release-binary.sh "$app"
 
 # Check compatibility in both directions before replacing an existing copy.
 if [[ -e "$dest" || -L "$dest" ]]; then

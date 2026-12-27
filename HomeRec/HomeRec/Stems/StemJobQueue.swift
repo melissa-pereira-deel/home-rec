@@ -292,7 +292,7 @@ final class StemJobQueue: ObservableObject {
     /// it reports the stop.
     ///
     /// No file-system call: the cheap checks (Stems on, model installed, not a
-    /// microphone, long enough) run on values alone, and an eligible take is
+    /// microphone, long enough, made from a file the recorder knows) run on values alone, and an eligible take is
     /// added as a provisional job with no identity. Its write and its
     /// identity read both happen off the main actor afterwards; a take whose
     /// identity can't be read, or not in time, is dropped then. Never calls
@@ -323,6 +323,7 @@ final class StemJobQueue: ObservableObject {
             id: UUID(),
             takePath: path,
             identity: nil,
+            file: take.file,
             formatRawValue: take.format.rawValue,
             enqueuedAt: dependencies.now(),
             attempts: 0,
@@ -333,30 +334,30 @@ final class StemJobQueue: ObservableObject {
         enforceCapacity()
         persist()
         StemsLogEvent.enqueue.log(["job": StemsLogEvent.id(job.id), "dur_s": Self.wholeSeconds(take.duration)])
-        resolveIdentity(of: job, createdAs: take.file)
+        resolveIdentity(of: job)
     }
 
-    /// - Parameter created: the file the recorder made for the take. A file at
-    ///   the same path that isn't it is somebody else's, and is never opened.
-    private func resolveIdentity(of job: StemJob, createdAs created: RecordingDrag?) {
+    private func resolveIdentity(of job: StemJob) {
         let fileSystem = dependencies.fileSystem
         let path = job.takePath
         let jobID = job.id
         identityReadsInFlight += 1
         Task { [weak self] in
             let read = await StemsBackgroundIO.readIdentity(atPath: path, using: fileSystem)
-            self?.applyIdentity(read, toJob: jobID, createdAs: created)
+            self?.applyIdentity(read, toJob: jobID)
         }
     }
 
-    private func applyIdentity(_ read: StemIdentityRead, toJob jobID: UUID, createdAs created: RecordingDrag?) {
+    /// A file at the take's path that isn't the one the recorder made is
+    /// somebody else's, and is never opened.
+    private func applyIdentity(_ read: StemIdentityRead, toJob jobID: UUID) {
         defer {
             identityReadsInFlight -= 1
             resumeSettleWaitersIfIdle()
         }
         guard let index = jobs.firstIndex(where: { $0.id == jobID }), jobs[index].identity == nil else { return }
         switch read {
-        case .found(let identity) where created?.isSameFile(as: identity) == false:
+        case .found(let identity) where jobs[index].file?.isSameFile(as: identity) == false:
             drop(jobs[index], verdict: .moved)
         case .found(let identity):
             jobs[index].identity = identity
@@ -472,11 +473,15 @@ final class StemJobQueue: ObservableObject {
 
     /// The identity a persisted job may keep. A provisional job (persisted
     /// before its identity read answered) adopts the file's identity only if
-    /// that file was created no later than the job: a file created after it
-    /// is not the take that was enqueued.
+    /// that is the file the recorder made for the take.
+    ///
+    /// A job from a build that didn't say which file that was adopts whatever
+    /// was created no later than the job: a file created after it can't be the
+    /// take that was enqueued.
     nonisolated private static func confirmedIdentity(of job: StemJob, using fileSystem: StemQueueFileSystem) -> FileIdentity? {
         guard job.format != nil, let current = fileSystem.identity(job.takePath) else { return nil }
         if let stored = job.identity { return stored == current ? stored : nil }
+        if let file = job.file { return file.isSameFile(as: current) ? current : nil }
         guard let created = current.creationDate, created <= job.enqueuedAt else { return nil }
         return current
     }
@@ -930,6 +935,8 @@ final class StemJobQueue: ObservableObject {
             StemsLogEvent.skip.log(["reason": "short"])
         case .modelNotInstalled, .microphone:
             StemsLogEvent.skip.log(["reason": "ineligible"])
+        case .unidentified:
+            StemsLogEvent.skip.log(["reason": "unidentified"])
         }
     }
 

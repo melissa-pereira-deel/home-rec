@@ -171,6 +171,9 @@ final class StemsAppRig {
         recorder = Self.makeRecorder(controller, durationClock, defaults)
     }
 
+    /// Drops everything that lived for the last launch, as its end does.
+    func forgetLaunch() { delegate = AppDelegate() }
+
     func activate() {
         center.post(name: NSApplication.didBecomeActiveNotification, object: nil)
     }
