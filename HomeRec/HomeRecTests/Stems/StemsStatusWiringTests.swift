@@ -1,0 +1,397 @@
+//
+//  StemsStatusWiringTests.swift
+//  HomeRecTests
+//
+//  The Settings section over a whole launch: what each click does to the
+//  preference, the model and the queue, and what is shown the moment it is
+//  made. And how the two surfaces get the one model they share.
+//
+
+import Foundation
+import Testing
+@testable import HomeRec
+
+@MainActor
+private extension StemsAppRig {
+    var status: StemsStatusModel { components.status }
+    /// What is stored, nil when nothing ever was.
+    var storedPreference: Bool? { defaults.object(forKey: StemsFeature.enabledPreferenceKey) as? Bool }
+
+    /// Offers a model that downloads and is then no model: enough for every
+    /// state but the installed one, and without Core ML.
+    static func offeringADownload(isOn: Bool? = nil) throws -> StemsAppRig {
+        let rig = try StemsAppRig()
+        rig.offer = DownloadHarness()
+        if let isOn { rig.defaults.set(isOn, forKey: StemsFeature.enabledPreferenceKey) }
+        return rig
+    }
+
+    /// Stops every download half-way, until `offer.server.release()`.
+    func holdDownloadsHalfway() {
+        guard let offer else { return }
+        let payload = offer.payload
+        offer.server.setHandler { _, _ in
+            var reply = StubReply.ok(payload)
+            reply.pauseAfter = payload.count / 2
+            return reply
+        }
+    }
+
+    /// Clicks On and Download.
+    func agreeToTheDownload() {
+        status.chooseOn()
+        status.confirmDownload()
+    }
+}
+
+@MainActor
+@Suite(.serialized)
+struct StemsStatusWiringTests {
+
+    // MARK: - Before anything is known
+
+    @Test("On a Mac that can't split stems there is no section and no line, whatever was stored")
+    func unsupportedMac() async throws {
+        let rig = try StemsAppRig.offeringADownload(isOn: true)
+        defer { Task { await rig.tearDown() } }
+        rig.hardware = StemsAppRig.intel
+        let answer = DispatchSemaphore(value: 0)
+        rig.hardwareGate = answer
+        rig.compose()
+        rig.delegate.connectStems(to: rig.recorder)
+        #expect(rig.status.settings == .hidden, "shown before this Mac has said what it is")
+        answer.signal()
+        await waitUntil("the answer") { rig.components.capability != nil }
+        #expect(rig.status.settings == .hidden)
+        #expect(rig.status.recording == .nothing)
+        rig.status.chooseOn()
+        #expect(rig.status.settings == .hidden)
+    }
+
+    @Test("While another copy has the stems folder, Settings says neither On nor Off and offers nothing")
+    func anotherCopyIsRunning() async throws {
+        let rig = try StemsAppRig.offeringADownload(isOn: true)
+        defer { Task { await rig.tearDown() } }
+        let other = try await OtherCopy(holdingLockIn: rig.queueFile.deletingLastPathComponent())
+        rig.compose()
+        rig.delegate.connectStems(to: rig.recorder)
+        await waitUntil("the launch to get to the other copy") { rig.components.capability != nil }
+        await settle()
+        #expect(rig.status.settings == .notKnownYet)
+        rig.status.chooseOn()
+        rig.status.confirmDownload()
+        #expect(rig.status.settings == .notKnownYet)
+        #expect(rig.storedPreference == true, "waiting for the other copy changed the user's choice")
+
+        other.crash()
+        await waitUntil("the store to be read") { rig.status.settings == .off }
+    }
+
+    // MARK: - Turning Stems on
+
+    @Test("On asks first: nothing is stored, requested or turned on until Download")
+    func onAsksFirst() async throws {
+        let rig = try StemsAppRig.offeringADownload()
+        defer { Task { await rig.tearDown() } }
+        let offer = try #require(rig.offer)
+        await rig.launch()
+        #expect(rig.status.settings == .off)
+
+        rig.status.chooseOn()
+        #expect(rig.status.settings == .consent(StemsConsent(offer.entry)))
+        #expect(rig.status.settings.isOn == false)
+        await settle()
+        #expect(rig.storedPreference == nil)
+        #expect(rig.models.state == .notInstalled)
+        #expect(!rig.queue.isEnabled)
+        #expect(offer.server.requests.isEmpty)
+
+        rig.status.openTerms()
+        #expect(rig.openedURLs == [offer.entry.licence.url])
+
+        // Closing Settings is no answer.
+        rig.status.settingsDidClose()
+        #expect(rig.status.settings == .off)
+        rig.status.confirmDownload()
+        rig.status.openTerms()
+        #expect(rig.models.state == .notInstalled)
+        #expect(rig.openedURLs.count == 1)
+
+        rig.status.chooseOn()
+        rig.status.chooseOff()
+        #expect(rig.status.settings == .off)
+    }
+
+    @Test("Download lights On at once, and On stays lit through setting up, the failure and the next try")
+    func onFromDownloadToFailure() async throws {
+        let rig = try StemsAppRig.offeringADownload()
+        defer { Task { await rig.tearDown() } }
+        let offer = try #require(rig.offer)
+        rig.holdDownloadsHalfway()
+        await rig.launch()
+
+        rig.agreeToTheDownload()
+        #expect(rig.status.settings == .on(.downloading(StemsPercent(fraction: 0))))
+        #expect(rig.storedPreference == true)
+        #expect(rig.queue.isEnabled)
+        #expect(rig.models.wantsModel)
+        await waitUntil("the transfer to stop half-way") { offer.server.pauses == 1 }
+        await waitUntil("some progress") { rig.status.settings.text.map { $0 != "downloading 0%" } ?? false }
+        #expect(rig.status.settings.isOn == true)
+        // Settings closing takes consent away, and no download.
+        rig.status.settingsDidClose()
+        #expect(rig.status.settings.offersCancel)
+
+        // Held in setting up by a take, as it would be by a user's.
+        await rig.recorder.startRecording()
+        offer.server.release()
+        await waitUntil("the setting up") { rig.status.settings == .on(.settingUp) }
+        #expect(!rig.status.settings.offersCancel)
+        await rig.recorder.stopRecording()
+        await waitUntil("the delay after the take") { rig.clock.sleeperCount >= 1 }
+        rig.clock.advance(by: 10)
+        await waitUntil("the failure") { rig.status.settings == .on(.failed(.download)) }
+        #expect(rig.storedPreference == true)
+
+        // Agreed to already, a moment ago.
+        rig.status.tryDownloadAgain()
+        #expect(rig.status.settings.offersCancel)
+        await waitUntil("the second request") { offer.server.requests.count == 2 }
+    }
+
+    @Test("With no network the download says so, and On stays lit")
+    func offline() async throws {
+        let rig = try StemsAppRig.offeringADownload()
+        defer { Task { await rig.tearDown() } }
+        rig.offer?.server.setHandler { _, _ in
+            var reply = StubReply()
+            reply.failure = .notConnectedToInternet
+            return reply
+        }
+        await rig.launch()
+        rig.agreeToTheDownload()
+        await waitUntil("the failure") { rig.status.settings == .on(.failed(.noConnection)) }
+    }
+
+    /// On show from before this launch, and it may be the store and not the
+    /// model that failed. Which terms the user once agreed to isn't known here.
+    @Test("Try again on a failure from before asks before it downloads anything")
+    func tryAgainAsksForWhatWasNotAgreedTo() async throws {
+        let rig = try StemsAppRig.offeringADownload(isOn: true)
+        defer { Task { await rig.tearDown() } }
+        let offer = try #require(rig.offer)
+        try FileManager.default.createDirectory(at: rig.modelsFolder, withIntermediateDirectories: true)
+        let folder = rig.modelsFolder.path
+        func setReadable(_ isReadable: Bool) throws {
+            try FileManager.default.setAttributes([.posixPermissions: isReadable ? 0o755 : 0], ofItemAtPath: folder)
+        }
+        try setReadable(false)
+        defer { try? setReadable(true) }
+        await rig.launch()
+        #expect(rig.status.settings == .on(.failed(.download)))
+        #expect(rig.storedPreference == true, "a store that can't be read is not a missing model")
+
+        rig.status.tryDownloadAgain()
+        await waitUntil("the question") { rig.status.settings == .consent(StemsConsent(offer.entry)) }
+        #expect(offer.server.requests.isEmpty)
+        rig.status.settingsDidClose()
+        #expect(rig.status.settings == .on(.failed(.download)))
+
+        try setReadable(true)
+        rig.status.tryDownloadAgain()
+        await waitUntil("the store to be read") { rig.status.settings == .off }
+        #expect(offer.server.requests.isEmpty)
+    }
+
+    // MARK: - Turning it off
+
+    @Test("The ✕ on the download turns Stems off", arguments: [true, false])
+    func cancellingTheDownload(byChoosingOff: Bool) async throws {
+        let rig = try StemsAppRig.offeringADownload()
+        defer { Task { await rig.tearDown() } }
+        rig.holdDownloadsHalfway()
+        await rig.launch()
+        rig.agreeToTheDownload()
+        await waitUntil("the transfer") { rig.offer?.server.pauses == 1 }
+
+        if byChoosingOff { rig.status.chooseOff() } else { rig.status.cancelDownload() }
+        #expect(rig.status.settings == .off)
+        #expect(rig.models.state == .notInstalled)
+        #expect(rig.storedPreference == false)
+        #expect(!rig.queue.isEnabled && !rig.models.wantsModel)
+        await settle()
+        #expect(rig.status.settings == .off)
+    }
+
+    @Test("Off stops the setting up, which has no ✕")
+    func offStopsTheSettingUp() async throws {
+        let rig = try StemsAppRig.offeringADownload()
+        defer { Task { await rig.tearDown() } }
+        await rig.launch()
+        await rig.recorder.startRecording()
+        rig.agreeToTheDownload()
+        await waitUntil("the setting up") { rig.status.settings == .on(.settingUp) }
+        rig.status.cancelDownload()
+        #expect(rig.status.settings == .on(.settingUp))
+        rig.status.chooseOff()
+        #expect(rig.status.settings == .off)
+        #expect(rig.storedPreference == false)
+        #expect(rig.models.state == .notInstalled)
+        await rig.recorder.stopRecording()
+    }
+
+    // MARK: - The model going away
+
+    @Test("Stems stored as On with no model is Off, in Settings and in what is stored")
+    func onOverAMissingModel() async throws {
+        let rig = try StemsAppRig.offeringADownload(isOn: true)
+        defer { Task { await rig.tearDown() } }
+        await rig.launch()
+        await waitUntil("the preference to be taken back") { rig.storedPreference == false }
+        #expect(rig.status.settings == .off)
+        #expect(!rig.models.wantsModel)
+        #expect(!rig.queue.isEnabled)
+    }
+
+    // MARK: - The two surfaces
+
+    @Test("Both surfaces get the same model, whichever of the two launches comes first")
+    func surfacesShareOneModel() async throws {
+        for composesFirst in [true, false] {
+            let rig = try StemsAppRig()
+            defer { Task { await rig.tearDown() } }
+            var shown: [StemsStatusModel] = []
+            if composesFirst { rig.compose() }
+            rig.delegate.connectStems(to: rig.recorder) { shown.append($0) }
+            #expect(shown.isEmpty == !composesFirst)
+            if !composesFirst { rig.compose() }
+            #expect(shown.count == 1)
+            // The window appearing again.
+            rig.delegate.connectStems(to: rig.recorder) { shown.append($0) }
+            #expect(shown.count == 2)
+            #expect(shown.allSatisfy { $0 === rig.components.status })
+        }
+    }
+
+    @Test("With the feature off, no surface is given anything")
+    func darkSurfacesGetNothing() throws {
+        let rig = try StemsAppRig()
+        defer { Task { await rig.tearDown() } }
+        rig.compose(isEnabled: false)
+        rig.delegate.connectStems(to: rig.recorder) { _ in Issue.record("a surface was given stems") }
+        #expect(rig.delegate.stemsComponents == nil)
+    }
+
+    @Test("Nothing keeps the components alive but their owner")
+    func noCycle() async throws {
+        let rig = try StemsAppRig()
+        defer { Task { await rig.tearDown() } }
+        await rig.launch()
+        weak let components = rig.components
+        weak let status = rig.components.status
+        rig.forgetLaunch()
+        await waitUntil("the components to go") { components == nil && status == nil }
+    }
+}
+
+// MARK: - With a model
+
+#if DEBUG
+@MainActor
+@Suite(.serialized, .enabled(if: StemsCoreMLGate.isEnabled, "HR_COREML=0: Core ML tests are run on the dev Mac"))
+struct StemsStatusModelWiringTests {
+
+    /// Through the clicks a user makes, up to a model that is ready.
+    private func rigWithStemsOn() async throws -> StemsAppRig {
+        let rig = try StemsAppRig()
+        rig.offer = DownloadHarness(payload: try Data(contentsOf: StemFixtures.url(of: "standin-gains.aar")))
+        await rig.launch()
+        rig.agreeToTheDownload()
+        await waitUntil("the model", timeout: ModelInstallRig.coreMLTimeout) { rig.status.settings == .on(.ready) }
+        return rig
+    }
+
+    @Test("From Download to finished stems: the line, the folder and one announcement")
+    func fromDownloadToStems() async throws {
+        let rig = try await rigWithStemsOn()
+        defer { Task { await rig.tearDown() } }
+        let take = try await rig.recordTake()
+        await waitUntil("the line") { rig.status.line == .waiting(isBehindAnother: false) }
+        await rig.passDelaysAfterTake()
+        await rig.waitForOutcome(.done)
+        await waitUntil("the end of the line") { rig.status.savedFolder != nil }
+        #expect(rig.status.savedFolder?.path == rig.stemsFolder(of: take).path)
+        #expect(rig.status.savedCount == 1)
+        #expect(rig.status.claimSavedAnnouncement() == "Stems saved")
+
+        // The next take's row says nothing of this one's, from its first moment.
+        await rig.record(try await rig.writeTake(seconds: 2), seconds: 2)
+        #expect(rig.status.recording == .nothing)
+    }
+
+    @Test("Off drops the jobs and keeps the model; On again asks nothing and brings no job back")
+    func offAndOnAgain() async throws {
+        let rig = try await rigWithStemsOn()
+        defer { Task { await rig.tearDown() } }
+        try await rig.recordTake()
+        await waitUntil("the line") { rig.status.line != nil }
+
+        rig.status.chooseOff()
+        #expect(rig.status.settings == .off)
+        #expect(rig.queue.jobs.isEmpty)
+        #expect(rig.queue.lastOutcome?.reason == "off")
+        #expect(rig.models.state == .installed(version: "1.0.0"))
+        await settle()
+        #expect(rig.status.recording == .nothing)
+
+        rig.status.chooseOn()
+        #expect(rig.status.settings == .on(.ready))
+        #expect(rig.storedPreference == true)
+        #expect(rig.queue.isEnabled && rig.queue.jobs.isEmpty)
+        #expect(rig.offer?.server.requests.count == 1)
+
+        // Written by something else that follows the rule for it.
+        rig.defaults.set(false, forKey: StemsFeature.enabledPreferenceKey)
+        rig.components.stemsPreferenceDidChange()
+        #expect(rig.status.settings == .off)
+    }
+
+    @Test("A model deleted by hand turns Stems off, and one put back doesn't turn it on")
+    func deletedByHand() async throws {
+        let rig = try await rigWithStemsOn()
+        defer { Task { await rig.tearDown() } }
+        try await rig.recordTake()
+        let aside = rig.root.appending(path: "aside", directoryHint: .isDirectory)
+        try FileManager.default.moveItem(at: rig.modelsFolder, to: aside)
+        rig.activate()
+        await waitUntil("the model to be missed") { rig.models.state == .notInstalled }
+        #expect(rig.status.settings == .off)
+        #expect(rig.storedPreference == false)
+        #expect(rig.queue.jobs.isEmpty && !rig.queue.isEnabled)
+        #expect(rig.queue.lastOutcome?.reason == "model")
+
+        try FileManager.default.moveItem(at: aside, to: rig.modelsFolder)
+        rig.activate()
+        await waitUntil("the model to be found") { rig.models.isModelInstalled }
+        #expect(rig.status.settings == .off)
+        #expect(!rig.queue.isEnabled)
+        rig.status.chooseOn()
+        #expect(rig.status.settings == .on(.ready))
+    }
+
+    @Test("In a developer session On is lit with nothing stored, and Off turns it off")
+    func developerSession() async throws {
+        let rig = try StemsAppRig()
+        defer { Task { await rig.tearDown() } }
+        try await rig.launch(installing: "gains")
+        #expect(rig.status.settings == .on(.ready))
+        #expect(rig.storedPreference == nil)
+        rig.status.chooseOff()
+        #expect(rig.status.settings == .off)
+        #expect(!rig.queue.isEnabled)
+        rig.status.chooseOn()
+        #expect(rig.status.settings == .on(.ready))
+        #expect(rig.queue.isEnabled)
+    }
+}
+#endif

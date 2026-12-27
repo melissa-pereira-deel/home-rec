@@ -29,6 +29,9 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     /// The app's recorder, for `stemsComponents`. Weak: the app owns it.
     private weak var recorderForStems: RecorderViewModel?
 
+    /// Hands the app's surfaces what they show of stems.
+    private var showStems: ((StemsStatusModel) -> Void)?
+
     /// The launch-time stems composition, separated from
     /// `applicationDidFinishLaunching` so a test can run the same call with an
     /// injected directory instead of launching a second app.
@@ -51,14 +54,19 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     /// promise to do so before or after `applicationDidFinishLaunching`, so
     /// whichever of the two comes second makes the connection. With the feature
     /// off there is never anything to connect, and the recorder is not touched.
-    func connectStems(to recorder: RecorderViewModel) {
+    ///
+    /// `show` is called in the same moment, and never with the feature off: the
+    /// surfaces then go without, as if stems did not exist.
+    func connectStems(to recorder: RecorderViewModel, show: @escaping (StemsStatusModel) -> Void = { _ in }) {
         recorderForStems = recorder
+        showStems = show
         connectStemsIfReady()
     }
 
     private func connectStemsIfReady() {
         guard let stemsComponents, let recorderForStems else { return }
         stemsComponents.connect(to: recorderForStems)
+        showStems?(stemsComponents.status)
     }
 
     /// A test host must not take focus or show in the Dock (see

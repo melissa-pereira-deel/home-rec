@@ -54,6 +54,7 @@ final class StemsAppRig {
     /// None, as shipped, by default.
     var offer: DownloadHarness?
     private(set) var devLines: [String] = []
+    private(set) var openedURLs: [URL] = []
 
     // One set per launch.
     private(set) var clock = ManualPollClock()
@@ -106,6 +107,7 @@ final class StemsAppRig {
         environment.fileSystem = files.seam()
         environment.predictionCall = predictions?.call
         environment.registerDiagnostics = { [weak self] in self?.diagnostics = $0 }
+        environment.openURL = { [weak self] in self?.openedURLs.append($0) }
         environment.devLog = { [weak self] in self?.devLines.append($0) }
         return environment
     }
