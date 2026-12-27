@@ -4,9 +4,11 @@
 //
 //  A finished take must be recognised on every kind of drive people record
 //  to, and another file at its path must not be (BL-192). Everything here
-//  runs through the app's own recorder on a real volume.
+//  runs through the app's own recorder on a real volume. Ejecting that volume
+//  must not make the app forget what is on it (BL-186a).
 //
 
+import AppKit
 import AVFoundation
 import Foundation
 import Testing
@@ -26,7 +28,10 @@ struct DiskImageTakeTests {
         let viewModel: RecorderViewModel
         let capture = MockAudioCapturing()
 
-        init(savingTo folder: URL, remembering defaults: UserDefaults) {
+        init(
+            savingTo folder: URL, remembering defaults: UserDefaults,
+            files: SavedFileCheck = SavedFileCheck(), driveNotifications: NotificationCenter = NotificationCenter()
+        ) {
             let location = MockSaveLocationProviding(directory: folder)
             let source = MockAudioSourceProviding()
             viewModel = RecorderViewModel(
@@ -39,7 +44,8 @@ struct DiskImageTakeTests {
                 saveLocation: location,
                 audioSource: source,
                 defaults: defaults,
-                lastRecordingStore: LastRecordingStore(defaults: defaults)
+                driveNotifications: driveNotifications,
+                lastRecordingStore: LastRecordingStore(defaults: defaults, files: files)
             )
         }
 
@@ -100,6 +106,67 @@ struct DiskImageTakeTests {
                 try Data(repeating: 1, count: 4_096).write(to: drag.url)
                 #expect(!drag.canStartDrag())
                 #expect(LastRecordingStore(defaults: defaults).load() == nil)
+            }
+        }
+    }
+
+    @Test("The last recording and the recovered list outlast an eject on each kind of drive",
+          arguments: [DiskImage.FileSystem.exFAT, .fat32, .hfsPlus])
+    func outlastsEject(on fileSystem: DiskImage.FileSystem) async throws {
+        try await DiskImage.withVolume(fileSystem) { disk in
+            try await withDefaults { defaults in
+                let files = checkingMounts(of: disk)
+                let drives = NotificationCenter()
+                @MainActor func launch() -> App {
+                    App(savingTo: disk.volume, remembering: defaults, files: files, driveNotifications: drives)
+                }
+                let recovered = try recoverTake(on: disk)
+                RecoveredRecordingsStore(defaults: defaults, files: files).save(recovered)
+                let open = launch()
+                let url = try await open.start(.wav)
+                open.play()
+                await open.viewModel.stopRecording()
+                let drag = try #require(open.viewModel.recordingDrag)
+
+                try await disk.eject()
+                // Before the app hears of it, so the row is still there to click.
+                #expect(open.viewModel.lastRecordingURL == url)
+                open.viewModel.revealInFinder()
+                #expect(open.viewModel.lastRecordingURL == nil)
+                let relaunched = launch()
+                #expect(relaunched.viewModel.lastRecordingURL == nil)
+                #expect(RecoveredRecordingsStore(defaults: defaults, files: files).load() == recovered)
+
+                try await disk.attach()
+                drives.post(name: NSWorkspace.didMountNotification, object: nil)
+                for app in [open, relaunched, launch()] {
+                    await waitUntil("the row to come back") { app.viewModel.lastRecordingURL != nil }
+                    #expect(app.viewModel.lastRecordingURL == url)
+                    #expect(app.viewModel.recordingDrag == drag)
+                    #expect(app.viewModel.recordingDrag?.canStartDrag() == true)
+                }
+                #expect(RecoveredRecordingsStore(defaults: defaults, files: files).load() == recovered)
+
+                // With the drive here, a file that has gone is still forgotten.
+                try FileManager.default.removeItem(at: url)
+                for path in recovered.keys { try FileManager.default.removeItem(atPath: path) }
+                #expect(launch().viewModel.lastRecordingURL == nil)
+                #expect(LastRecordingStore(defaults: defaults, files: files).saved == nil)
+                #expect(RecoveredRecordingsStore(defaults: defaults, files: files).load().isEmpty)
+            }
+        }
+    }
+
+    /// The app's own rule and the system's own list of drives, for a volume
+    /// that is mounted in a test's folder rather than in `/Volumes`.
+    private func checkingMounts(of disk: DiskImage) -> SavedFileCheck {
+        let volumes = disk.volume.deletingLastPathComponent().path
+        return SavedFileCheck { path in
+            SavedFileCheck.isOnUnpluggedDrive(path, volumes: volumes) {
+                // The temporary folder is behind a link, which the list doesn't show.
+                Set(SavedFileCheck.mountPoints().map {
+                    $0.hasPrefix("/private/var/") ? String($0.dropFirst("/private".count)) : $0
+                })
             }
         }
     }
