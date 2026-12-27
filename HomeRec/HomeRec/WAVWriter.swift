@@ -162,7 +162,7 @@ nonisolated class WAVWriter: AudioFileEncoder {
             throw WAVWriterError.fileCreationFailed
         }
         fileHandle = handle
-        createdFile = RecordingDrag(url: url, descriptor: handle.fileDescriptor)
+        createdFile = RecordingDrag(createdAt: url, descriptor: handle.fileDescriptor)
 
         // Write initial WAV header (will be updated in finalize())
         do {
@@ -298,6 +298,7 @@ nonisolated class WAVWriter: AudioFileEncoder {
     func finalize() throws {
         guard let handle = fileHandle else { throw WAVWriterError.fileNotOpen }
         self.fileHandle = nil
+        defer { createdFile?.fileDidClose() }
         do {
             try handle.seek(toOffset: 0)
             try handle.write(contentsOf: createWAVHeader(dataSize: currentDataSize))

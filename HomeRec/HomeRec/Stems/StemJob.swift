@@ -163,6 +163,16 @@ nonisolated struct FinalizedTake: Sendable, Equatable {
     let format: AudioFormat
     let sourceKind: AudioSourceKind
     let duration: TimeInterval
+
+    /// Keeps only the file's numbers. A job can wait for days, and the file
+    /// itself would keep an external drive in use for as long.
+    init(url: URL, file: RecordingDrag?, format: AudioFormat, sourceKind: AudioSourceKind, duration: TimeInterval) {
+        self.url = url
+        self.file = file?.current
+        self.format = format
+        self.sourceKind = sourceKind
+        self.duration = duration
+    }
 }
 
 // MARK: - Persisted job
