@@ -338,9 +338,7 @@ nonisolated struct StemLayout: Sendable, Equatable {
 
     // MARK: Disk estimate
 
-    /// `WAVWriter.headerByteCount`, which is main-actor isolated through its
-    /// extension; a test keeps the two equal.
-    static let wavHeaderBytes: Int64 = 44
+    static let wavHeaderBytes = Int64(WAVWriter.headerByteCount)
 
     /// Header allowance per FLAC file. Measured at 110 bytes for Apple's
     /// encoder; rounded up so metadata growth never breaks the bound.

@@ -334,11 +334,6 @@ struct StemLayoutTests {
         #expect(m4a.estimatedBytes(frames: 44_100, channelCount: 2) == 705_776)
     }
 
-    @MainActor
-    @Test func wavHeaderSizeMatchesTheWriter() {
-        #expect(StemLayout.wavHeaderBytes == Int64(WAVWriter.headerByteCount))
-    }
-
     /// The estimate against what the real encoders write: exact for WAV, and
     /// an upper bound for FLAC even on full-scale white noise, which does not
     /// compress, including a take shorter than one FLAC packet.
