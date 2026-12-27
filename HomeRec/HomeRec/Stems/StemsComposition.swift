@@ -80,6 +80,8 @@ struct StemsEnvironment {
     var registerDiagnostics: @MainActor (@escaping @MainActor () -> StemsDiagnosticsSnapshot) -> Void = {
         StemsDiagnostics.snapshotProvider = $0
     }
+    /// Opens the model's terms, for the user who asked to read them.
+    var openURL: @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) }
     #if DEBUG
     /// Where the developer session writes its progress.
     var devLog: @MainActor (String) -> Void = StemsDevSession.writeToLog
@@ -102,6 +104,18 @@ final class StemsComponents {
     private(set) var capability: StemsCapability?
     /// Nil until then, and for good on a Mac that can't split stems.
     private(set) var machinePolicy: StemsMachineStatePolicy?
+
+    /// What the window and the menu-bar popover show of all this.
+    private(set) lazy var status = StemsStatusModel(
+        models: models,
+        queue: queue,
+        preference: StemsStatusModel.Preference(
+            isOn: isStemsWanted,
+            set: { [weak self] in self?.setStemsPreference($0) }
+        ),
+        canSplitStems: { [weak self] in self?.capability?.tier != nil },
+        openURL: environment.openURL
+    )
 
     private let environment: StemsEnvironment
     private let links: Links
@@ -126,6 +140,9 @@ final class StemsComponents {
         /// No other running copy of the app works this stems folder.
         var hasFolderToItself = false
         var recordingURL: @MainActor () -> URL? = { nil }
+        /// A developer session turned Stems on, and the user has not chosen
+        /// since.
+        var isTurnedOnBySession = false
     }
 
     /// Reads no file and starts nothing.
@@ -135,11 +152,13 @@ final class StemsComponents {
         self.links = links
 
         let defaults = environment.defaults
-        var isStemsWanted: @MainActor () -> Bool = { defaults.bool(forKey: StemsFeature.enabledPreferenceKey) }
         #if DEBUG
         devSession = StemsDevSession(defaults: defaults, write: environment.devLog)
-        if devSession?.turnsStemsOn == true { isStemsWanted = { true } }
+        links.isTurnedOnBySession = devSession?.turnsStemsOn == true
         #endif
+        let isStemsWanted: @MainActor () -> Bool = { [links] in
+            links.isTurnedOnBySession || defaults.bool(forKey: StemsFeature.enabledPreferenceKey)
+        }
         self.isStemsWanted = isStemsWanted
 
         let store = ModelStore(root: ModelStore.root(inAppDataFolder: applicationSupportDirectory))
@@ -219,12 +238,14 @@ final class StemsComponents {
         models.bind(recordingGate: recorder.allowsProcessTerminationPublisher)
         runner.bind(recordingGate: recorder.allowsProcessTerminationPublisher)
         recorder.onTakeFinalized = { [weak queue] take in queue?.takeDidFinalize(take) }
+        status.follow(lastRecording: recorder.$lastRecordingURL)
 
         let readHardware = environment.readHardware
         Task(priority: .utility) { [weak self, weak recorder] in
             let capability = await StemsBackgroundIO.run { CapabilityProbe.capability(for: readHardware()) }
             guard let self else { return }
             self.capability = capability
+            status.refresh()
             guard let tier = capability.tier else {
                 recorder?.onTakeFinalized = nil
                 return
@@ -298,8 +319,16 @@ final class StemsComponents {
 
     // MARK: Following the preference
 
+    /// The user chose Off or On in Settings. From then on that is what counts,
+    /// in a developer session too.
+    private func setStemsPreference(_ isOn: Bool) {
+        links.isTurnedOnBySession = false
+        environment.defaults.set(isOn, forKey: StemsFeature.enabledPreferenceKey)
+        stemsPreferenceDidChange()
+    }
+
     /// Applies the Stems preference. For whatever writes it, right after
-    /// writing; nothing here ever does.
+    /// writing.
     ///
     /// Turning it on with a model that an OS update left cold warms that model
     /// first. The jobs wait for it, and takes that finish meanwhile join them.
@@ -309,18 +338,17 @@ final class StemsComponents {
         if queue.isEnabled != isWanted { queue.setEnabled(isWanted) }
         claimFolderIfNeeded()
         applyModelState()
+        status.refresh()
     }
 
     // MARK: Following the model
 
     /// Tells the queue and the runner what the model's state means for them.
     ///
-    /// The queue turns off when the model goes, and back on when there is one
-    /// again if the preference still says On: after a first download, one that
-    /// was cancelled and repeated, or a folder put back in the Finder. The
-    /// preference itself is left alone. If its owner turns it off when the
-    /// model goes, as the Settings row is to do, the queue stays off until the
-    /// user turns Stems on again.
+    /// The queue turns off when the model goes, and so does the preference: On
+    /// over a missing model would promise stems that never come, and a model
+    /// that turned up later would start splitting takes unasked. The queue is
+    /// on again when a model the user has just turned Stems on for arrives.
     ///
     /// Only a model that is really gone clears the queue. While one is being
     /// prepared, or has failed in a way that may pass, the jobs wait. The
@@ -335,7 +363,9 @@ final class StemsComponents {
         guard queue.isLoaded, models.isStateKnown else { return }
         switch models.state {
         case .notInstalled, .unavailable:
+            // The queue first, for the right reason in its log.
             queue.modelBecameUnavailable()
+            forgetPreference()
         case .installed:
             if isStemsWanted(), !queue.isEnabled { queue.setEnabled(true) }
             claimFolderIfNeeded()
@@ -343,6 +373,13 @@ final class StemsComponents {
         case .downloading, .preparing, .failed:
             break
         }
+    }
+
+    /// A developer session's Stems stays on: its model may be about to install.
+    private func forgetPreference() {
+        guard environment.defaults.bool(forKey: StemsFeature.enabledPreferenceKey) else { return }
+        environment.defaults.set(false, forKey: StemsFeature.enabledPreferenceKey)
+        models.setWantsModel(isStemsWanted())
     }
 
     /// The model's folder may have been deleted, or put back, in the Finder,

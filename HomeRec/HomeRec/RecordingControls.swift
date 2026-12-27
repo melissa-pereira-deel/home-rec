@@ -5,6 +5,8 @@ import SwiftUI
 struct RecordingControls: View {
     @EnvironmentObject private var model: RecorderViewModel
     let compact: Bool
+    /// Nil while stems are off.
+    var stems: StemsStatusModel? = nil
 
     var body: some View {
         VStack(spacing: compact ? 24 : 44) {

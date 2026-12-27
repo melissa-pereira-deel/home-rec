@@ -10,6 +10,9 @@ import SwiftUI
 struct RecorderView: View {
 
     @EnvironmentObject var viewModel: RecorderViewModel
+    /// Passed on and never read here: reading it would redraw this whole body
+    /// for every percent.
+    var stems: StemsStatusModel? = nil
 
     /// Label for the primary button, which carries whichever action stands between
     /// the user and recording outside the separate permission flow.
@@ -62,7 +65,7 @@ struct RecorderView: View {
                 // the whole of a take, because the settings it opens are
                 // captured at start and cannot change until the take ends.
                 if viewModel.showsSettingsShelf {
-                    SettingsPopover()
+                    SettingsPopover(stems: stems)
                 }
             }
             // The header belongs to the window's chrome, not to the face, so it
@@ -159,7 +162,7 @@ struct RecorderView: View {
                 }
 
                 if viewModel.showsRecordingControls {
-                    RecordingControls(compact: false)
+                    RecordingControls(compact: false, stems: stems)
                 }
             }
 

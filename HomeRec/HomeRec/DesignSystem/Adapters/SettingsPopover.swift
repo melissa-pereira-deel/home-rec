@@ -27,7 +27,14 @@ struct SettingsPopover: View {
 
     @EnvironmentObject var viewModel: RecorderViewModel
 
+    /// Nil while stems are off.
+    private let stems: StemsStatusModel?
+
     @State private var isPresented = false
+
+    init(stems: StemsStatusModel? = nil) {
+        self.stems = stems
+    }
 
     var body: some View {
         GlassIconButton(

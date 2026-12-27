@@ -49,8 +49,9 @@ nonisolated enum StemsFeature {
     #endif
 
     /// The user's choice, off until they turn Stems on. Read only when the
-    /// feature is on in this process. Nothing writes it yet; whatever does must
-    /// call `StemsComponents.stemsPreferenceDidChange()` after.
+    /// feature is on in this process. `StemsComponents` writes it, for the
+    /// Settings section and when the model is gone; anything else that does
+    /// must call its `stemsPreferenceDidChange()` after.
     static let enabledPreferenceKey = "stemsEnabled"
 
     /// Whether the feature is on in this process.

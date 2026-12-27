@@ -14,7 +14,7 @@ With all three, the app installs the model if it is not installed yet, turns
 Stems on for that launch, and splits every system-audio or app take of 10 s or
 more after you stop it. The stems go in a folder beside the take.
 
-With only the first, Stems follows the user's preference, which nothing sets
+With only the first, Stems follows the user's preference, which no screen sets
 yet, so no take is split.
 
 ## Run it
