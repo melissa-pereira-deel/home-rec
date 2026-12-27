@@ -208,4 +208,76 @@ struct RecoveredRecordingsTests {
         let recreated = try #require(FileIdentity(atPath: url.path))
         #expect(recreated != original)
     }
+
+    // MARK: - A drive that is away (BL-186a)
+
+    /// What a launch would build, recording to `drive`.
+    private func launch(_ f: Fixture, savingTo drive: FakeDrive) -> RecoveryViewModel {
+        RecoveryViewModel(
+            scanner: RecoveryScanner(saveLocation: MockSaveLocationProviding(directory: drive.volume)),
+            recoveredStore: RecoveredRecordingsStore(defaults: f.defaults, files: drive.files)
+        )
+    }
+
+    private func interrupt(_ name: String, on drive: FakeDrive) throws -> URL {
+        let url = drive.volume.appendingPathComponent(name)
+        try (Data([0, 0, 0, 8]) + Data("moof".utf8)).write(to: url)
+        return url
+    }
+
+    @Test("Recordings recovered on a drive stay recovered after a launch without it")
+    func awayRecoveriesAreKept() throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        let drive = try FakeDrive(in: f.directory)
+        let away = try interrupt("recording_a.m4a", on: drive)
+        let first = launch(f, savingTo: drive)
+        first.refresh()
+        first.recover(try #require(first.recordings.first))
+        #expect(first.recordings.isEmpty)
+
+        // Another recording is recovered meanwhile, which saves the list again.
+        try drive.unplug()
+        try f.makeFile("recording_b.m4a")
+        let meanwhile = RecoveryViewModel(
+            scanner: RecoveryScanner(saveLocation: MockSaveLocationProviding(directory: f.directory)),
+            recoveredStore: RecoveredRecordingsStore(defaults: f.defaults, files: drive.files)
+        )
+        meanwhile.refresh()
+        #expect(names(meanwhile) == ["recording_b.m4a"])
+        meanwhile.recover(try #require(meanwhile.recordings.first))
+        #expect(meanwhile.recordings.isEmpty)
+        #expect(meanwhile.errorMessage == nil)
+        #expect(try f.persistedPaths().contains(away.standardizedFileURL.path))
+        #expect(try f.persistedPaths().count == 2)
+
+        try drive.plugIn()
+        _ = try interrupt("recording_c.m4a", on: drive)
+        let back = launch(f, savingTo: drive)
+        back.refresh()
+        #expect(names(back) == ["recording_c.m4a"], "offered a recording that was already recovered")
+    }
+
+    @Test("With their drive here, recovered recordings that were deleted or replaced are forgotten")
+    func goneRecoveriesOnDriveAreForgotten() throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        let drive = try FakeDrive(in: f.directory)
+        let deleted = try interrupt("recording_a.m4a", on: drive)
+        let replaced = try interrupt("recording_b.m4a", on: drive)
+        let store = RecoveredRecordingsStore(defaults: f.defaults, files: drive.files)
+        store.save([
+            deleted.path: try #require(FileIdentity(atPath: deleted.path)),
+            replaced.path: try #require(FileIdentity(atPath: replaced.path)),
+        ])
+        try drive.unplug()
+        #expect(store.load().count == 2)
+        try drive.plugIn()
+        try FileManager.default.removeItem(at: deleted)
+        try FileManager.default.moveItem(at: replaced, to: drive.volume.appendingPathComponent("moved"))
+        _ = try interrupt("recording_b.m4a", on: drive)
+
+        #expect(store.load().isEmpty)
+        #expect(try f.persistedPaths().isEmpty)
+    }
 }
