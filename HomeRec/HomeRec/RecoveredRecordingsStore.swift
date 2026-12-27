@@ -42,18 +42,21 @@ nonisolated struct FileIdentity: Codable, Equatable, Sendable {
 final class RecoveredRecordingsStore {
     static let defaultsKey = "recoveredRecordings"
     private let defaults: UserDefaults
+    private let files: SavedFileCheck
 
-    init(defaults: UserDefaults) {
+    init(defaults: UserDefaults, files: SavedFileCheck = SavedFileCheck()) {
         self.defaults = defaults
+        self.files = files
     }
 
     /// The recovered files, keyed by path, that are still the file the user
-    /// recovered.
+    /// recovered, or may be once their drive is back (BL-186a).
     ///
-    /// Everything else is forgotten here, and the shorter list written back, so
-    /// the list only ever holds files that exist. A file that has gone cannot
-    /// come back as the same file, and one replaced by a new file at the same
-    /// path never matches again.
+    /// Everything else is forgotten here, and the shorter list written back. A
+    /// file that has gone cannot come back as the same file, and one replaced
+    /// by a new file at the same path never matches again. Files on a drive
+    /// that is away have to be in the result, because the caller saves back
+    /// what it was given.
     func load() -> [String: FileIdentity] {
         guard let data = defaults.data(forKey: Self.defaultsKey) else { return [:] }
         let stored: [String: FileIdentity]
@@ -67,7 +70,9 @@ final class RecoveredRecordingsStore {
             return [:]
         }
 
-        let current = stored.filter { path, identity in FileIdentity(atPath: path) == identity }
+        let current = stored.filter { path, identity in
+            files.find(path) { FileIdentity(atPath: path).map { $0 == identity } } != .gone
+        }
         if current.count != stored.count {
             Log.file.info("Forgetting \(stored.count - current.count) recovered recordings that are no longer there")
             save(current)
