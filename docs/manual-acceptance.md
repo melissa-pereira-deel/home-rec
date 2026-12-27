@@ -237,7 +237,12 @@ below. A Debug build cannot answer it.
       everything — run them if you doubt it.
 - [ ] Selected app quits mid-recording → partial file plays, banner shown
 - [ ] Mic unplugged mid-recording → partial file plays, banner shown
-- [ ] Mic unplugged while idle → menu shows "(not connected)", checked, disabled
+- [ ] **A real USB microphone, unplugged while idle (BL-152)** — choose it, unplug
+      it, open the menu: its submenu shows its own name and "(not connected)",
+      checked and disabled. Quit, reopen with it still unplugged and check
+      again. Record must refuse and say the microphone isn't connected. Plug it
+      back in: the next menu lists it as connected and Record uses it. None of
+      this may show a microphone prompt before Record is pressed
 - [ ] **The last recording survives a relaunch (BL-143)** — record, stop, ⌘Q,
       reopen. In the window and popover, **Show in Finder** selects that
       file. Hover for the open hand and drag from each surface into a different
@@ -294,6 +299,32 @@ below. A Debug build cannot answer it.
       a chat draft. The copy should play and the original should stay in place.
       The file controls should disappear during a take. Move the completed
       file away and check a replacement at its old path cannot be dragged.
+
+## Keyboard, VoiceOver and a second display (BL-142a)
+
+The suite checks where the button *asks* for its menu and what the input level
+element says. It never opens a real menu, which would take over the screen, and
+it can't hear VoiceOver.
+
+- [ ] **The ••• menu opens under its button** — in the menu bar popover, park the
+      pointer in a far corner. Turn on Keyboard navigation in System Settings,
+      Tab to •••, press Space. The menu opens just below the button with left
+      edges aligned, not at the pointer. ↓ reaches the first row. Click ••• with
+      the mouse: same place
+- [ ] **Esc returns to •••** — after Esc the popover is still open and the focus
+      ring is back on •••; Space opens the menu again. After a mouse click and
+      Esc, no focus ring appears
+- [ ] **VoiceOver** — VO-Space on "More options" opens the menu in the same
+      place, and Esc returns the VoiceOver cursor to it. There is no second,
+      unlabelled stop behind the button
+- [ ] **Second display** — with the popover on one display and the pointer on the
+      other, the menu opens on the popover's display. Near the bottom of a
+      screen macOS may move it; every row must still be reachable
+- [ ] **Input level** — record with VoiceOver on, in the window and the popover.
+      Moving to the waveform reads "Input level" and "Receiving sound"; pause the
+      audio and it reads "No sound" a second or so later. With the VoiceOver
+      cursor anywhere else, nothing is announced as the sound comes and goes.
+      Before and after a take the element isn't there
 
 ## Crash durability — one force-quit per format
 
