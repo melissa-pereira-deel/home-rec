@@ -5,6 +5,8 @@ struct RecordedFileView: View {
     let url: URL
     let drag: RecordingDrag?
     let compact: Bool
+    /// Lets the owner give Show in Finder the keyboard. Nil when it never does.
+    var showInFinderFocus: FocusState<Bool>.Binding? = nil
     let reveal: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -16,7 +18,11 @@ struct RecordedFileView: View {
     var body: some View {
         VStack(spacing: GlassSpacing.xs) {
             filename
-            finderButton
+            if let showInFinderFocus {
+                finderButton.focused(showInFinderFocus)
+            } else {
+                finderButton
+            }
         }
     }
 

@@ -8,6 +8,7 @@ struct RecordingControls: View {
     /// Nil while stems are off. Passed on and never read in this body: reading
     /// it would redraw every control here for each percent.
     var stems: StemsStatusModel? = nil
+    @FocusState private var isShowInFinderFocused: Bool
 
     var body: some View {
         VStack(spacing: compact ? 24 : 44) {
@@ -16,12 +17,13 @@ struct RecordingControls: View {
             }
             if let url = model.lastRecordingURL {
                 VStack(spacing: GlassSpacing.xs) {
-                    RecordedFileView(url: url, drag: model.recordingDrag, compact: compact) {
+                    RecordedFileView(url: url, drag: model.recordingDrag, compact: compact,
+                                     showInFinderFocus: stems == nil ? nil : $isShowInFinderFocused) {
                         model.revealInFinder(with: stems?.savedFolder)
                     }
                     // Not under the permission buttons, which it would move.
                     if let stems, model.canRecord {
-                        StemsStatusLine(stems: stems, compact: compact)
+                        StemsStatusLine(stems: stems, compact: compact) { isShowInFinderFocused = true }
                     }
                 }
                 .background {

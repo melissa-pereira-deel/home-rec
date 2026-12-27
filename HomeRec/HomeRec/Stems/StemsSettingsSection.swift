@@ -19,6 +19,9 @@ import SwiftUI
 struct StemsSettingsSection: View {
 
     let stems: StemsStatusModel
+    @FocusState private var focus: StemsFocus.Control?
+    /// Where the keyboard goes once the pressed control is gone.
+    @State private var nextFocus: StemsFocus.Control?
 
     /// The popover's 250 pt minimum less its insets: opening consent wraps its
     /// text, and never makes the popover wider.
@@ -38,12 +41,14 @@ struct StemsSettingsSection: View {
             .accessibilityElement(children: .contain)
             .accessibilityLabel(StemsCopy.spokenLabel)
             .accessibilityValue(status.spokenValue ?? "")
+            .onChange(of: focus) { moveFocusOn() }
         }
     }
 
     private func chips(_ status: StemsSettingsStatus) -> some View {
         HStack(spacing: GlassSpacing.sm) {
             GlassChip(StemsCopy.off, isSelected: status.isOn == false) { stems.chooseOff() }
+                .focused($focus, equals: .off)
             GlassChip(StemsCopy.on, isSelected: status.isOn == true, help: StemsCopy.onTooltip) { stems.chooseOn() }
         }
         // While neither is known to be true, a click could not be honoured.
@@ -71,8 +76,9 @@ struct StemsSettingsSection: View {
                 .padding(.leading, -GlassSpacing.s)
             }
             GlassPillButton(consent.downloadTitle, emphasis: .primaryNeutral, size: .mini) {
-                stems.confirmDownload()
+                press(.download) { stems.confirmDownload() }
             }
+            .focused($focus, equals: .download)
             .accessibilityLabel(consent.spokenDownloadTitle)
         }
         .padding(.top, GlassSpacing.s)
@@ -92,17 +98,38 @@ struct StemsSettingsSection: View {
                 .accessibilityLabel(status.spokenValue ?? text)
             if status.offersCancel {
                 GlassIconButton(systemImage: "xmark", accessibilityLabel: StemsCopy.spokenCancelDownload, symbolSize: 9) {
-                    stems.cancelDownload()
+                    press(.cancelDownload) { stems.cancelDownload() }
                 }
+                .focused($focus, equals: .cancelDownload)
             }
             if status.offersTryAgain {
                 GlassNavLink(StemsCopy.tryAgain, accessibilityHint: StemsCopy.spokenTryDownloadAgainHint) {
-                    stems.tryDownloadAgain()
+                    press(.tryDownloadAgain) { stems.tryDownloadAgain() }
                 }
+                .focused($focus, equals: .tryDownloadAgain)
             }
         }
         // The same with and without a button, so that setting up doesn't make
         // the popover jump after the download.
         .frame(height: 28)
+    }
+
+    /// Runs the action of a control that is gone after it.
+    private func press(_ control: StemsFocus.Control, _ action: () -> Void) {
+        nextFocus = StemsFocus.destination(afterPressing: control, hadKeyboard: focus == control,
+                                           during: NSApp.currentEvent?.type)
+        action()
+    }
+
+    /// Called when the pressed control has lost the keyboard, which is when it
+    /// is gone. Setting the focus any earlier has no effect: SwiftUI gives the
+    /// keyboard to the first control of the popover afterwards.
+    ///
+    /// Any other change of focus uses `nextFocus` up as well, and moves nothing:
+    /// the pressed control was still there, and the user went on from it.
+    private func moveFocusOn() {
+        defer { nextFocus = nil }
+        guard let nextFocus, focus == nil else { return }
+        focus = nextFocus
     }
 }
