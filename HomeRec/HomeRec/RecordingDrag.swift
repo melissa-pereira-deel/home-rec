@@ -1,14 +1,27 @@
 import Foundation
 import Darwin
+import os
 
 /// Identity of the file the encoder created. A path alone can
 /// point to a different recording by the time someone starts a drag.
+///
+/// The identity is the file number and creation time, read when the encoder
+/// creates the file. exFAT and FAT32 have no lasting file numbers: theirs is
+/// the file's position on the disk, so an empty file has a stand-in that
+/// changes when the first bytes arrive. Takes on those volumes are identified
+/// by keeping the file itself open until it closes; see `OpenTake`.
 nonisolated struct RecordingDrag: Codable, Equatable, Sendable {
     let url: URL
     private let device: dev_t
     private let inode: ino_t
     private let birthSeconds: time_t
     private let birthNanoseconds: Int
+    /// Present only while file numbers on this volume cannot be relied on.
+    private var openTake: OpenTake?
+
+    private enum CodingKeys: String, CodingKey {
+        case url, device, inode, birthSeconds, birthNanoseconds
+    }
 
     init?(url: URL) {
         guard url.isFileURL else { return nil }
@@ -22,14 +35,28 @@ nonisolated struct RecordingDrag: Codable, Equatable, Sendable {
         self.init(url: url, info: info)
     }
 
-    /// Bind a WAV take to the open file even if its path has already changed.
-    init?(url: URL, descriptor: Int32) {
-        var info = stat()
-        guard url.isFileURL, fstat(descriptor, &info) == 0 else { return nil }
-        self.init(url: url, info: info)
+    /// The file an encoder has just created at `url`.
+    ///
+    /// - Parameters:
+    ///   - descriptor: the encoder's own open file, if it has one. It binds the
+    ///     take even if its path has already changed.
+    ///   - keepsFileNumbers: whether a file on this volume has one number for
+    ///     life. Asks the volume unless a test says otherwise.
+    init?(createdAt url: URL, descriptor: Int32? = nil, keepsFileNumbers: Bool? = nil) {
+        guard url.isFileURL else { return nil }
+        if let descriptor {
+            var info = stat()
+            guard fstat(descriptor, &info) == 0 else { return nil }
+            self.init(url: url, info: info)
+        } else {
+            self.init(url: url)
+        }
+        if !(keepsFileNumbers ?? Self.volumeKeepsFileNumbers(at: url)) {
+            openTake = OpenTake(at: url, matching: descriptor)
+        }
     }
 
-    private init?(url: URL, info: stat) {
+    init?(url: URL, info: stat) {
         guard info.st_mode & S_IFMT == S_IFREG else { return nil }
         self.url = url
         device = info.st_dev
@@ -38,18 +65,163 @@ nonisolated struct RecordingDrag: Codable, Equatable, Sendable {
         birthNanoseconds = info.st_birthtimespec.tv_nsec
     }
 
+    /// This identity as it stands now, or `nil` if the open file is gone.
+    private var current: RecordingDrag? {
+        guard let openTake else { return self }
+        return openTake.info.flatMap { RecordingDrag(url: url, info: $0) }
+    }
+
+    /// The device number is left out: macOS assigns it when a drive is
+    /// attached, so the same file can have another after it is reconnected.
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        let (left, right) = (lhs.current, rhs.current)
+        return lhs.url == rhs.url && left?.inode == right?.inode
+            && left?.birthSeconds == right?.birthSeconds && left?.birthNanoseconds == right?.birthNanoseconds
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        guard let current else { throw CocoaError(.fileNoSuchFile) }
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(url, forKey: .url)
+        try container.encode(current.device, forKey: .device)
+        try container.encode(current.inode, forKey: .inode)
+        try container.encode(current.birthSeconds, forKey: .birthSeconds)
+        try container.encode(current.birthNanoseconds, forKey: .birthNanoseconds)
+    }
+
     var isAtOriginalPath: Bool { RecordingDrag(url: url) == self }
+
+    /// Call once the encoder has closed the file, away from the main actor.
+    func fileDidClose() { openTake?.settle() }
 
     /// Only clean up our own unfinished file. Never recursively remove a directory.
     func discardUnfinishedFile() {
         url.withUnsafeFileSystemRepresentation { path in
-            guard let path, isAtOriginalPath else { return }
+            guard let path, isCertainlyOurs(at: path) else { return }
             _ = unlink(path)
         }
+    }
+
+    /// Deleting asks more than showing does: the same volume as well, and on a
+    /// volume without lasting file numbers, proof that it is the same file.
+    private func isCertainlyOurs(at path: UnsafePointer<CChar>) -> Bool {
+        if let proof = openTake?.isOpenFile(at: path) { return proof }
+        guard let mine = current, let found = RecordingDrag(url: url) else { return false }
+        return found == mine && found.device == mine.device
     }
 
     /// Never called from SwiftUI body or hover handling.
     func canStartDrag() -> Bool {
         isAtOriginalPath && FileManager.default.isReadableFile(atPath: url.path)
+    }
+
+    /// The kernel answers from what it learned when the volume was mounted, so
+    /// this does not wait for the disk. No answer counts as no.
+    private static func volumeKeepsFileNumbers(at url: URL) -> Bool {
+        var request = attrlist()
+        request.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
+        request.volattr = attrgroup_t(ATTR_VOL_INFO) | attrgroup_t(ATTR_VOL_CAPABILITIES)
+        var reply = (length: UInt32(0), capabilities: vol_capabilities_attr_t())
+        let answered = url.withUnsafeFileSystemRepresentation { path in
+            guard let path else { return false }
+            return getattrlist(path, &request, &reply, MemoryLayout.size(ofValue: reply), 0) == 0
+        }
+        let flag = UInt32(VOL_CAP_FMT_PERSISTENTOBJECTIDS)
+        return answered && reply.capabilities.valid.0 & reply.capabilities.capabilities.0 & flag != 0
+    }
+}
+
+/// A take on a volume whose file numbers change, held open for reading while
+/// the encoder writes it. An open file stays the same file whatever happens to
+/// its number, its name or its path.
+///
+/// Released as soon as the take closes: an open file would stop the user from
+/// ejecting the drive. By then the file has its final number, which it keeps.
+private nonisolated final class OpenTake: Sendable {
+    private enum State {
+        case open(Int32)
+        case closed(stat)
+        /// Never identified, or lost with its drive. Matches nothing.
+        case unknown
+    }
+
+    private let state: OSAllocatedUnfairLock<State>
+
+    /// - Parameter descriptor: the encoder's own open file, which the file
+    ///   found at `url` must then be.
+    init(at url: URL, matching descriptor: Int32?) {
+        let opened = url.withUnsafeFileSystemRepresentation { path in
+            path.map(Self.open) ?? -1
+        }
+        if opened >= 0, let descriptor, !Self.isSameFile(opened, descriptor) {
+            close(opened)
+            state = OSAllocatedUnfairLock(initialState: .unknown)
+        } else {
+            state = OSAllocatedUnfairLock(initialState: opened >= 0 ? .open(opened) : .unknown)
+        }
+    }
+
+    deinit {
+        if case .open(let descriptor) = state.withLock({ $0 }) { close(descriptor) }
+    }
+
+    var info: stat? {
+        state.withLock { state in
+            switch state {
+            case .open(let descriptor): Self.info(of: descriptor)
+            case .closed(let info): info
+            case .unknown: nil
+            }
+        }
+    }
+
+    func settle() {
+        let finished: Int32? = state.withLock { state in
+            guard case .open(let descriptor) = state else { return nil }
+            let info = Self.info(of: descriptor)
+            // Still empty, so still without a number of its own. This is a
+            // start that failed: stay open to recognise the file to clean up.
+            if info?.st_size == 0 { return nil }
+            state = info.map(State.closed) ?? .unknown
+            return descriptor
+        }
+        if let finished { close(finished) }
+    }
+
+    /// Whether the file at `path` is this very file, or `nil` once it has
+    /// closed and only its number can tell.
+    func isOpenFile(at path: UnsafePointer<CChar>) -> Bool? {
+        let found = Self.open(path)
+        defer { if found >= 0 { close(found) } }
+        return state.withLock { state in
+            switch state {
+            case .open(let mine): found >= 0 && Self.isSameFile(mine, found)
+            case .closed: nil
+            case .unknown: false
+            }
+        }
+    }
+
+    private static func open(_ path: UnsafePointer<CChar>) -> Int32 {
+        Darwin.open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+    }
+
+    private static func info(of descriptor: Int32) -> stat? {
+        var info = stat()
+        return fstat(descriptor, &info) == 0 ? info : nil
+    }
+
+    /// Whether two descriptors, opened separately, are one file. Empty files
+    /// can share a number and, on FAT32, a two-second creation time, so ask the
+    /// system instead: a lock held through one refuses the other only if they
+    /// are the same file. Nobody else is affected, as the lock is advisory.
+    private static func isSameFile(_ first: Int32, _ second: Int32) -> Bool {
+        guard flock(first, LOCK_EX | LOCK_NB) == 0 else { return false }
+        defer { flock(first, LOCK_UN) }
+        if flock(second, LOCK_EX | LOCK_NB) == 0 {
+            flock(second, LOCK_UN)
+            return false
+        }
+        return errno == EWOULDBLOCK
     }
 }

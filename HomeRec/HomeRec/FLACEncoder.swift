@@ -89,7 +89,7 @@ nonisolated final class FLACEncoder: AudioFileEncoder {
             throw FLACEncoderError.setupFailed
         }
         self.file = file
-        createdFile = RecordingDrag(url: url)
+        createdFile = RecordingDrag(createdAt: url)
     }
 
     func writeBuffer(_ buffer: AVAudioPCMBuffer) throws {
@@ -114,6 +114,7 @@ nonisolated final class FLACEncoder: AudioFileEncoder {
 
     func finalize() throws {
         guard let file, let url else { throw FLACEncoderError.notOpen }
+        defer { createdFile?.fileDidClose() }
 
         // Never pad a recording that captured *nothing*. Padding exists for a
         // genuinely short take; if not a single buffer was accepted — e.g. the
