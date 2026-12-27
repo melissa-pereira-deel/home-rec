@@ -310,13 +310,17 @@ fi
 if [ -n "$stems_flag" ]; then
   readme_claims_one=0
   readme_has_marker=0
+  readme_stems=$(grep -niwE 'stems?' README.md)
   flat README.md | grep -qF "$stems_old_claim" && readme_claims_one=1
   flat README.md | grep -qF "$stems_marker" && readme_has_marker=1
 
   if [ "$stems_flag" = false ]; then
-    [ "$readme_claims_one" -eq 1 ] \
-      && ok "Stems is dark and README still says \"$stems_old_claim\"" \
-      || bad "Stems is dark, but README no longer says \"$stems_old_claim\"; the docs describe a download this build cannot make"
+    if [ -z "$readme_stems" ]; then
+      ok "Stems is dark and README does not mention it"
+    else
+      bad "Stems is dark, but README mentions it; the docs describe a feature this build does not have:"
+      printf '%s\n' "$readme_stems" | sed 's/^/      /'
+    fi
     note "Stems is dark: NOTICE and Credits need no model line yet"
   else
     [ "$readme_claims_one" -eq 0 ] \

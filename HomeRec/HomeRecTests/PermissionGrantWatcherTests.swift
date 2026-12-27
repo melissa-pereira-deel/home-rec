@@ -2,14 +2,7 @@
 //  PermissionGrantWatcherTests.swift
 //  HomeRecTests
 //
-//  BL-088: the grant watcher's loop lifetime and budget, plus the view-model
-//  probe races it inherits from BL-081. The watcher is the retry mechanism that
-//  used to live behind the guide panel: a single probe on returning to the app
-//  can race the TCC write, and without the loop a missed race strands the app
-//  at "Almost ready" until relaunch — observed live, 2026-07-28.
-//
-//  The permission *copy* tests survive from BL-081 — the navigation hint is
-//  still the feature, it just lives only in the main window and popover now.
+//  A return from Settings authorizes one bounded set of live probes.
 //
 
 import Testing
@@ -18,18 +11,6 @@ import Foundation
 
 @MainActor
 struct PermissionGrantWatcherTests {
-
-    private func makeWatcher(
-        _ permissions: MockPermissionProviding,
-        maxProbes: Int = 600
-    ) -> PermissionGrantWatcher {
-        PermissionGrantWatcher(
-            permissions: permissions,
-            clock: ImmediatePollClock(),
-            interval: 0,
-            maxProbes: maxProbes
-        )
-    }
 
     // MARK: - Copy (BL-081's surviving fix)
 
@@ -53,144 +34,95 @@ struct PermissionGrantWatcherTests {
         #expect(PermissionKind.screenCapture.settingsAnchor == "Privacy_ScreenCapture")
     }
 
-    // MARK: - Grant detection
-
-    @Test("A probe that finds permission granted fires onGranted exactly once")
-    func grantDetectedOnce() async {
-        let permissions = MockPermissionProviding(.denied)
-        let watcher = makeWatcher(permissions)
-        var grantedCallbacks = 0
-        watcher.onGranted = { grantedCallbacks += 1 }
-
-        await watcher.probeOnce()
-        #expect(grantedCallbacks == 0)
-
-        permissions.status = .granted
-        await watcher.probeOnce()
-        #expect(grantedCallbacks == 1)
-
-        // A late probe must not re-announce a grant the app already acted on.
-        await watcher.probeOnce()
-        #expect(grantedCallbacks == 1)
+    @Test("Only Settings activated after an explicit request arms the native prompt return")
+    func nativePrompt() async {
+        let watcher = PermissionGrantWatcher(clock: ImmediatePollClock())
+        var count = 0
+        watcher.applicationActivated("com.apple.systempreferences")
+        watcher.returned { Issue.record("no user intent"); return false }
+        watcher.expectSettings()
+        watcher.applicationActivated("com.apple.finder")
+        watcher.returned { Issue.record("unrelated activation"); return false }
+        watcher.applicationActivated("com.apple.systempreferences")
+        watcher.returned { count += 1; return false }
+        await waitUntil("native Settings return") { count == 1 }
+        watcher.applicationActivated("com.apple.systempreferences")
+        watcher.returned { Issue.record("reused intent"); return false }
+        await settle()
+        #expect(count == 1)
     }
 
-    // MARK: - Loop lifetime
-
-    /// The leaked-loop guard: a watcher that reached the grant looks identical
-    /// from outside whether or not it is still probing forever.
-    @Test("Polling stops once permission is granted")
-    func pollingStopsOnGrant() async {
-        let permissions = MockPermissionProviding(.granted)
-        let watcher = makeWatcher(permissions)
-
-        watcher.startPolling()
-        await waitUntil("the loop to stop on the grant") { !watcher.isPolling }
-
-        let settled = permissions.checkCount
+    @Test("No retry sequence without a Settings visit")
+    func noActivationLoop() async {
+        let watcher = PermissionGrantWatcher(clock: ImmediatePollClock())
+        var count = 0
+        watcher.expectSettings()
+        watcher.returned { count += 1; return true }
         await settle()
-        #expect(permissions.checkCount == settled)
+        #expect(count == 0)
     }
 
-    @Test("Polling stops when told to, while still denied")
-    func pollingStopsOnDemand() async {
-        let permissions = MockPermissionProviding(.denied)
-        let watcher = makeWatcher(permissions)
-
-        watcher.startPolling()
-        await waitUntil("the watcher's third probe") { permissions.checkCount >= 3 }
-        watcher.stopPolling()
-
-        await settle()
-        let settled = permissions.checkCount
-        await settle()
-        #expect(permissions.checkCount == settled)
-    }
-
-    @Test("Starting twice does not run two loops")
-    func startIsIdempotent() async {
-        let permissions = MockPermissionProviding(.denied)
-        let watcher = makeWatcher(permissions)
-
-        watcher.startPolling()
-        watcher.startPolling()
-        await waitUntil("the watcher's fifth probe") { permissions.checkCount >= 5 }
-        watcher.stopPolling()
-        await settle()
-
-        let first = permissions.checkCount
-        await settle()
-        #expect(permissions.checkCount == first)
-    }
-
-    @Test("Releasing the watcher cancels its poll loop")
-    func deinitCancelsPolling() async {
-        let permissions = MockPermissionProviding(.denied)
-        do {
-            let watcher = makeWatcher(permissions)
-            watcher.startPolling()
-            await waitUntil("the watcher's second probe") { permissions.checkCount >= 2 }
+    @Test("A grant on any check ends the visit", arguments: [1, 2, 3])
+    func grantEndsRetries(after: Int) async {
+        let watcher = PermissionGrantWatcher(clock: ImmediatePollClock())
+        var count = 0
+        watcher.settingsOpened()
+        watcher.returned {
+            count += 1
+            return count < after
         }
+        watcher.returned { Issue.record("duplicate return"); return false }
+        await waitUntil("grant") { count >= after }
         await settle()
-        let settled = permissions.checkCount
+        #expect(count == after)
+    }
+
+    @Test("A visit is consumed even when all three checks fail")
+    func budget() async {
+        let clock = ImmediatePollClock()
+        let watcher = PermissionGrantWatcher(clock: clock)
+        var count = 0
+        watcher.settingsOpened()
+        watcher.returned { count += 1; return true }
+        await waitUntil("retry budget") { count == 3 }
         await settle()
-        #expect(permissions.checkCount == settled)
-    }
-
-    /// On budget exhaustion the loop just stops — no "gave up" UI. The activation
-    /// re-probe and the Open System Settings button remain as natural retries.
-    @Test("Polling stops at its budget")
-    func pollingStopsAtBudget() async {
-        let permissions = MockPermissionProviding(.denied)
-        let watcher = makeWatcher(permissions, maxProbes: 5)
-
-        watcher.startPolling()
-        await waitUntil("the loop to stop at its budget") { !watcher.isPolling }
-
-        #expect(permissions.checkCount == 5)
+        watcher.returned { Issue.record("restarted on activation"); return false }
         await settle()
-        #expect(permissions.checkCount == 5, "Exhausting the budget must actually stop the loop")
+        #expect(count == 3)
+        #expect(clock.sleepCount == 2)
     }
 
-    // MARK: - App Nap opt-out
-
-    /// The bug that made BL-088's first cut fail in the real app: with System
-    /// Settings covering the window, macOS App Napped the process and the poll
-    /// stopped firing, so a grant went unnoticed until the user switched back.
-    /// The assertion must be held for exactly as long as the poll runs — held
-    /// too long and a background app is quietly holding power state.
-    @Test("The App Nap opt-out is held while polling and released when it stops")
-    func activityAssertionMatchesPollLifetime() async {
-        let permissions = MockPermissionProviding(.denied)
-        let watcher = makeWatcher(permissions)
-        #expect(watcher.holdsActivityAssertion == false)
-
-        watcher.startPolling()
-        #expect(watcher.holdsActivityAssertion)
-
-        watcher.stopPolling()
-        #expect(watcher.holdsActivityAssertion == false)
+    @Test("A new click cancels delayed retry work")
+    func newRequest() async {
+        let watcher = PermissionGrantWatcher(clock: ImmediatePollClock())
+        var count = 0
+        watcher.settingsOpened()
+        watcher.returned {
+            count += 1
+            watcher.expectSettings()
+            return true
+        }
+        await waitUntil("first check") { count >= 1 }
+        await settle()
+        #expect(count == 1)
     }
 
-    @Test("The opt-out is released when the grant lands")
-    func activityAssertionReleasedOnGrant() async {
-        let permissions = MockPermissionProviding(.granted)
-        let watcher = makeWatcher(permissions)
-
-        watcher.startPolling()
-        await waitUntil("the loop to stop on the grant") { !watcher.isPolling }
-
-        #expect(watcher.holdsActivityAssertion == false)
+    @Test("Cancellation retires a pending Settings return")
+    func cancelledVisit() async {
+        let watcher = PermissionGrantWatcher(clock: ImmediatePollClock())
+        watcher.settingsOpened()
+        watcher.cancel()
+        watcher.returned { Issue.record("checked a cancelled visit"); return false }
+        await settle()
     }
 
-    @Test("The opt-out is released when the budget runs out")
-    func activityAssertionReleasedOnBudget() async {
-        let permissions = MockPermissionProviding(.denied)
-        let watcher = makeWatcher(permissions, maxProbes: 3)
-
-        watcher.startPolling()
-        await waitUntil("the loop to stop at its budget") { !watcher.isPolling }
-
-        #expect(watcher.holdsActivityAssertion == false)
+    @Test("Deallocation cancels a pending check")
+    func releasedWatcher() async {
+        var watcher: PermissionGrantWatcher? = PermissionGrantWatcher(clock: ImmediatePollClock())
+        watcher?.settingsOpened()
+        watcher?.returned { Issue.record("outlived the app"); return false }
+        watcher = nil
+        await settle()
     }
 
     // MARK: - The overlapping-probe race (view model, unchanged from BL-081)

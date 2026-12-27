@@ -49,7 +49,7 @@ class MenuBarController: NSObject {
             viewModel?.setCaptureSource(source)
         }
         OverflowMenu.onRequestPermission = { [weak viewModel] in
-            viewModel?.openSystemSettings()
+            viewModel?.allowAccess()
         }
         // One factory for both surfaces — the popover's "•••" and the status
         // item's right-click render the identical menu, delegate included.
@@ -78,7 +78,7 @@ class MenuBarController: NSObject {
 
         // Configure status bar button
         if let button = statusItem.button {
-            button.image = NSImage(systemSymbolName: "waveform", accessibilityDescription: "Home Rec")
+            button.image = NSImage(systemSymbolName: "waveform", accessibilityDescription: PermissionKind.appName)
             button.image?.isTemplate = true
             button.action = #selector(handleStatusItemClick(_:))
             button.target = self
@@ -227,6 +227,7 @@ class MenuBarController: NSObject {
         if popover.isShown {
             popover.performClose(sender)
         } else if let button = statusItem.button {
+            if viewModel.showsSettingsShelf { viewModel.refreshSaveLocationDisplay() }
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
             // Make the popover window key so it can receive input
             popover.contentViewController?.view.window?.makeKey()

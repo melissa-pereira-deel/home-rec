@@ -239,11 +239,20 @@ struct ReskinSnapshots {
             RecorderView().environmentObject(silent)
         }
 
-        // Permission not granted — the button carries "Open System Settings"
+        // Permission not granted — the button carries "Allow access"
         // and must not wear the record accent.
         let denied = makeViewModel(permission: .denied)
         write("window-05-permission-denied", size: Self.windowSize, contrast: contrast) {
             RecorderView().environmentObject(denied)
+        }
+        await denied.requestPermission()
+        write("window-permission-recovery", size: Self.windowSize, contrast: contrast) {
+            RecorderView().environmentObject(denied)
+        }
+
+        let unavailable = makeViewModel(permission: .checkFailed)
+        write("window-10-check-failed", size: Self.windowSize, contrast: contrast) {
+            RecorderView().environmentObject(unavailable)
         }
 
         let undetermined = makeViewModel(permission: .notDetermined)
@@ -303,6 +312,15 @@ struct ReskinSnapshots {
         write("popover-04-install-blocked", size: Self.popoverSize, contrast: contrast) {
             MenuBarPopoverView().environmentObject(blocked)
         }
+
+        let denied = makeViewModel(permission: .denied)
+        write("popover-05-permission-denied", size: Self.popoverSize, contrast: contrast) {
+            MenuBarPopoverView().environmentObject(denied)
+        }
+        await denied.requestPermission()
+        write("popover-permission-recovery", size: Self.popoverSize, contrast: contrast) {
+            MenuBarPopoverView().environmentObject(denied)
+        }
     }
 
     @Test("Sheets and panels", arguments: [ColorSchemeContrast.standard])
@@ -315,7 +333,7 @@ struct ReskinSnapshots {
         }
 
         let notGranted = makeViewModel(permission: .notDetermined)
-        write("sheet-02-onboarding-ungranted", size: CGSize(width: 420, height: 440), contrast: contrast) {
+        write("sheet-02-onboarding-ungranted", size: CGSize(width: 420, height: 600), contrast: contrast) {
             OnboardingView().environmentObject(notGranted)
         }
 

@@ -156,6 +156,27 @@ toolchain — see above.
 
 ## Permissions and first run
 
+- [ ] With production installed, run `scripts/build-preview.sh`. Open Preview
+      and verify the exact name on onboarding, in the main window and in the
+      menu bar. Launch alone should never prompt.
+- [ ] On a clean test profile, choose **Allow access**. Leave the native
+      prompt up for at least five seconds. Home Rec must not launch Settings
+      independently or keep asking. Dismiss it and switch apps twice. Check
+      there are no new requests. Use the explicit **Open System Settings**
+      fallback and verify the upper list, **Need help?**, manual + route and
+      **Show this app in Finder**. Grant only the named build.
+- [ ] Repeat via the native alert’s Settings button. Return to the window or
+      reopen the menu bar popover. Check for Start recording. A single visit
+      permits one check and at most two retries after completed denials.
+      Check again should work independently, with no automatic Settings launch.
+- [ ] Test with access already denied and a slow system response. Confirm
+      a delayed response cannot undo a newer grant. Verify Debug and Preview
+      identify themselves in the window and menu bar. Leave other grants intact.
+- [ ] With access off, use Quit and reopen. Only Preview should restart.
+      With access granted, make and stop a recording. Quit Preview, build a
+      changed revision with the same identity and record again. Confirm the
+      same row and grant survive. Verify a running Preview blocks replacement.
+
 - [ ] `tccutil reset ScreenCapture com.mdebritto.HomeRec`, then launch:
       **no dialog** on opening the menu, and **none on hovering `App ▶`**
       *(run `tccutil` yourself — it modifies a privacy setting)*
@@ -218,12 +239,54 @@ below. A Debug build cannot answer it.
 - [ ] Mic unplugged mid-recording → partial file plays, banner shown
 - [ ] Mic unplugged while idle → menu shows "(not connected)", checked, disabled
 - [ ] **The last recording survives a relaunch (BL-143)** — record, stop, ⌘Q,
-      reopen. The popover's last-recording row and the window's Reveal in
-      Finder are both there and reveal that file. Then move the file to another
-      folder and press Reveal: the row goes away, and it is still gone after
-      the next relaunch. The unit tests use a mock recorder and their own
-      settings domain, so only this run shows the app's real settings and the
-      real file.
+      reopen. In the window and popover, **Show in Finder** selects that
+      file. Hover for the open hand and drag from each surface into a different
+      folder. Verify both copies match the original. Quit, replace the original
+      with another file at the same path and reopen. The row should be gone.
+      Repeat the replacement while the app is open. Clicking Show in Finder
+      must clear the row without selecting the replacement.
+- [ ] **Rename a WAV during capture** — in a disposable folder, rename the
+      active WAV and put a copy of a different file at the original path.
+      Stop recording. The renamed take should play to the end, the copy must
+      remain byte-for-byte unchanged, and neither view should offer the copy.
+- [ ] **Installation notice** — launch a release build with recording permission
+      from both `/Applications` and `~/Applications`. Neither should show a
+      location notice. Launch from a writable folder such as Downloads and
+      check the compact amber banner above the headline, a 40 pt gap and a
+      centered message. Dismiss it and verify Record stays put. Check that
+      the read-only message wraps and the disk-image block still provides recovery.
+- [ ] **Recording control layout** — compare both sizes with the
+      [action and icon guide](action-buttons.md). Check a long folder name,
+      exactly one folder and chevron, a centered filename above a text-only
+      **Show in Finder** action with no fill or border, and a stable
+      Record position before and after saving. With keyboard navigation on,
+      focus each control. Check the menu opens and Escape cancels. Verify the
+      tooltip on filename focus, full name and drag hint in VoiceOver, and
+      reveal-only behavior for a path saved by an older build. Test a name over 36 characters and
+      a wide name. Each must fit one line and preserve the time and extension.
+- [ ] **Choose the next destination** — open and change the save folder from
+      each view. Both views and Settings reflect the choice. Show in Finder
+      still selects the previous file. Record again, confirm the new folder
+      holds the new take, then reset to Desktop.
+- [ ] **Unavailable folder** — choose an empty temporary folder, rename it in
+      Finder and return to Home Rec. Both views and Settings should show Desktop.
+      The Save to menu should identify the missing folder. Open Folder should
+      open Desktop. Restore the folder name and return to Home Rec. Verify that
+      the next recording goes to the original folder without choosing it again.
+- [ ] **Drag the filename, click Show in Finder** — record and stop. In both
+      views, check that the centered filename sits above the Finder action
+      without a caption. Check the filename is slightly smaller and darker
+      than the Finder action at rest. Hover for a slight lift and an open hand, then press
+      for a closed hand. Check that Reduce Motion suppresses the lift.
+      Cancel a drag or click the filename. Finder should stay closed.
+      Check the 4 pt tooltip gap and duration and size on hover or focus, even near
+      screen edges and with a truncated name. The tooltip should close on exit, mouse down or drag. Click Show
+      in Finder or use ⌘O to select the recording. Drag the filename to a
+      different Finder folder. A second drag should still work. Check that
+      the button stays in place. Try a DAW and
+      a chat draft. The copy should play and the original should stay in place.
+      The file controls should disappear during a take. Move the completed
+      file away and check a replacement at its old path cannot be dragged.
 
 ## Crash durability — one force-quit per format
 
@@ -288,13 +351,18 @@ cannot reach.
 Use a disposable disk image, never a real disk:
 
 ```bash
-hdiutil create -size 60m -fs APFS -volname HRFull /tmp/hrfull.dmg
+hdiutil create -size 256m -fs APFS -volname HRFull /tmp/hrfull.dmg
 hdiutil attach /tmp/hrfull.dmg          # mounts at /Volumes/HRFull
 ```
 
-Set the save folder to `/Volumes/HRFull` and start recording. About 10 s in,
-fill the volume from Terminal with `dd if=/dev/zero of=/Volumes/HRFull/fill bs=1m`;
-it stops by itself when the disk is full. Delete `fill` between takes.
+Confirm the image mounted at `/Volumes/HRFull` with over 100 MiB free so
+the recording passes the free-space check. Set that as the save folder and
+start recording. About 10 s in, run the following on the disposable volume.
+The write is capped at 256 MiB. Delete the test file between takes.
+
+```bash
+cd /Volumes/HRFull && dd if=/dev/zero of=fill bs=1m count=256
+```
 
 - [ ] **WAV** — filled mid-take: **one** visible error, no crash, the take
       stops, and the partial file plays, after Recover Recordings if it is
@@ -303,7 +371,7 @@ it stops by itself when the disk is full. Delete `fill` between takes.
 - [ ] **M4A** — the same
 - [ ] **Unmount mid-take**, any format: `hdiutil detach -force /Volumes/HRFull`
       while recording. One visible error, no crash, and the next take records
-      normally to the usual save folder
+      normally to Desktop while the volume is offline
 - [ ] **No Home Rec crash report** in Console → Crash Reports after the four
       runs above. A crash here is the failure this block exists to catch
 
@@ -541,6 +609,39 @@ SHA-256 of the preserved DMG used for acceptance. Use lowercase hexadecimal.
 - Tested source commit: `FULL_SOURCE_COMMIT`
 - Tested DMG SHA-256: `PRESERVED_DMG_DIGEST`
 ```
+
+## v1.3.0 — signed install, update and recording, 2026-12-20
+
+- Tested source commit: `5efa73254373a0ca54be82de79dc35d38c10edae`
+- Tested DMG SHA-256: `e73fa3eb13b1aedecffe4aa344415ac1fed00fbc9353b0a019360e8bd5d7f8de`
+
+On Apple silicon with macOS 26.6.2, using the same preserved 2,939,572-byte
+DMG for the direct install and Sparkle rehearsal.
+
+- The signed unit suite passed 468/468, including the microphone entitlement.
+  All three UI launch tests passed. Thread Sanitizer ran 468/468 with no
+  reports or host crashes.
+- Apple accepted both notarizations. Both stapled tickets, the canonical
+  checksum, image integrity and Applications link passed. The installed
+  universal app passed strict deep signature validation and Gatekeeper
+  (Notarized Developer ID). Hardened runtime and audio input were enabled.
+- Verified build 10300, minimum macOS 15.0, the pinned enclosure and length.
+  CryptoKit verified the DMG signature with the installed 1.2.0 public key.
+- In an isolated Applications subfolder, a signed 1.2.0 build pointed to a
+  loopback feed downloaded the entire image and updated in place. After quit
+  and reopening, 1.3.0 used the production HTTPS feed. All 71 files and links
+  matched the direct installation. The original 1.2.0 installation stayed intact.
+- With an existing grant, the upgraded app was ready to record. Selected a
+  temporary folder, recorded and stopped. The stereo 48 kHz, 16-bit WAV
+  contained the generated 523 Hz tone in both channels for a 5.68 s take.
+  The direct install restored the folder, filename, drag affordance and
+  Show in Finder action. Reset to Desktop kept the previous take available.
+
+**Coverage limits.** Finder automation timed out, so selection and a physical
+cross-app drop were not confirmed. No fresh privacy reset, Intel hardware,
+external inputs, physical disk removal, forced crashes, full format matrix,
+VoiceOver, invalid staging signature or mid-recording update race in this pass.
+The staging check used an Applications subfolder and an existing grant.
 
 ## v1.2.0 — signed-product pass and first update rehearsal, 2026-11-16
 

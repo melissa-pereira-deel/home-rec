@@ -212,9 +212,10 @@ final class StemJobQueueHarness {
         at url: URL,
         format: AudioFormat = .wav,
         sourceKind: AudioSourceKind = .systemAll,
-        duration: TimeInterval = 12
+        duration: TimeInterval = 12,
+        file: RecordingDrag? = nil
     ) -> FinalizedTake {
-        FinalizedTake(url: url, format: format, sourceKind: sourceKind, duration: duration)
+        FinalizedTake(url: url, file: file, format: format, sourceKind: sourceKind, duration: duration)
     }
 
     /// Creates a take file, hands it to `queue` as a clean stop would, and

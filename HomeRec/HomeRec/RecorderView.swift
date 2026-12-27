@@ -12,14 +12,33 @@ struct RecorderView: View {
     @EnvironmentObject var viewModel: RecorderViewModel
 
     /// Label for the primary button, which carries whichever action stands between
-    /// the user and recording: move the app, grant permission, or record/stop.
+    /// the user and recording outside the separate permission flow.
     private var mainButtonTitle: String {
         if viewModel.installLocationBlocksRecording { return "Reveal in Finder" }
-        if viewModel.permissionStatus != .granted { return "Open System Settings" }
         return viewModel.isRecording ? "Stop recording" : "Start recording"
     }
 
+    private var mainButton: some View {
+        GlassPillButton(
+            mainButtonTitle,
+            systemImage: viewModel.canRecord
+                ? (viewModel.isRecording ? "stop.circle.fill" : "record.circle")
+                : nil,
+            emphasis: viewModel.canRecord ? .primary : .primaryNeutral,
+            size: .large
+        ) {
+            if viewModel.installLocationBlocksRecording {
+                viewModel.revealAppInFinder()
+            } else {
+                Task { await viewModel.toggleRecording() }
+            }
+        }
+        .frame(width: 220)
+        .keyboardShortcut("r", modifiers: .command)
+    }
+
     var body: some View {
+        let ready = viewModel.canRecord && viewModel.showsRecordingControls
         VStack(spacing: 24) {
             // Header, from the Glass v2 concept: brand on the left, the
             // machine-measured facts and settings on the right. The lockup is
@@ -28,6 +47,9 @@ struct RecorderView: View {
             // otherwise state the brand twice on one face.
             HStack(spacing: 10) {
                 GlassBrandLockup(size: .compact)
+                if let channel = PermissionKind.buildChannel {
+                    GlassMetaLabel(channel)
+                }
 
                 Spacer()
 
@@ -51,13 +73,29 @@ struct RecorderView: View {
             .padding(.horizontal, GlassSpacing.xl - 40)
             .padding(.top, GlassSpacing.s)
 
-            Spacer(minLength: 0)
+            if !ready {
+                Spacer(minLength: 0)
+            }
 
-            StatusBar(
-                isRecording: viewModel.isRecording,
-                duration: viewModel.formattedDuration,
-                statusText: viewModel.statusText
-            )
+            VStack(spacing: 40) {
+                if ready {
+                    // Preserve the transport position when the notice is dismissed.
+                    ZStack {
+                        if let notice = viewModel.installNotice {
+                            InstallLocationBanner(message: notice) {
+                                viewModel.dismissInstallLocationNotice()
+                            }
+                        }
+                    }
+                    .frame(minHeight: 36)
+                }
+
+                StatusBar(
+                    isRecording: viewModel.isRecording,
+                    duration: viewModel.formattedDuration,
+                    statusText: viewModel.statusText
+                )
+            }
 
             // Live Waveform
             //
@@ -74,31 +112,6 @@ struct RecorderView: View {
                     )
                 )
                 .frame(height: 60)
-            }
-
-            // Soft install-location note (BL-082): shown only for the dismissible
-            // tier. The hard block takes over the window's content below instead —
-            // it is a block, not a note, and it replaces the permission flow.
-            if viewModel.installLocation.noticeIsDismissible,
-               let notice = viewModel.installNotice {
-                HStack(spacing: 8) {
-                    Text(notice)
-                        .font(.custom("Inter-Regular", size: 11, relativeTo: .caption))
-                        .foregroundColor(.secondary)
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    // The glyph stays 9pt; the *target* grows to the 28pt floor.
-                    // A bare 9pt glyph was a dismiss control roughly the size of
-                    // the text beside it, which is a miss waiting to happen.
-                    GlassIconButton(
-                        systemImage: "xmark",
-                        accessibilityLabel: "Dismiss",
-                        symbolSize: 9
-                    ) {
-                        viewModel.dismissInstallLocationNotice()
-                    }
-                }
             }
 
             // Permission guidance (inline, above button).
@@ -122,65 +135,31 @@ struct RecorderView: View {
                     .fixedSize(horizontal: false, vertical: true)
             } else if viewModel.permissionStatus != .granted {
                 VStack(spacing: 6) {
-                    Text("Grant Screen Recording permission to get started.")
+                    Text(viewModel.permissionGuidance)
                         .font(.custom("Inter-Regular", size: 13, relativeTo: .body))
                         .foregroundColor(.secondary)
                         .multilineTextAlignment(.center)
 
-                    Text(PermissionKind.screenCapture.navigationHint)
-                        .font(.custom("Inter-Regular", size: 11, relativeTo: .caption))
-                        .foregroundColor(.secondary.opacity(0.7))
-                        .multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true)
+                    if viewModel.permissionStatus != .checkFailed {
+                        Text(PermissionKind.screenCapture.navigationHint)
+                            .font(.custom("Inter-Regular", size: 12, relativeTo: .caption))
+                            .foregroundColor(.secondary)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
 
-            // Primary action + contextual Reveal, grouped tighter than the rest.
-            VStack(spacing: 16) {
-                // Main Control Button
-                // `canRecord` is exactly "this button is about to record or stop".
-                // When it is false the same control carries a corrective action
-                // instead — reveal the app, or open Settings — and those have no
-                // business wearing the accent, which in this app means recording
-                // or failure and nothing else. They take the neutral fill rather
-                // than grey: grey is the system's *disabled* costume, and this is
-                // the one thing on the surface the user can actually do.
-                GlassPillButton(
-                    mainButtonTitle,
-                    systemImage: viewModel.canRecord
-                        ? (viewModel.isRecording ? "stop.circle.fill" : "record.circle")
-                        : nil,
-                    emphasis: viewModel.canRecord ? .primary : .primaryNeutral,
-                    size: .large
-                ) {
-                    if viewModel.installLocationBlocksRecording {
-                        viewModel.revealAppInFinder()
-                    } else if viewModel.permissionStatus != .granted {
-                        viewModel.openSystemSettings()
-                    } else {
-                        Task {
-                            await viewModel.toggleRecording()
-                        }
-                    }
+            // Keep the destination close to the transport control.
+            VStack(spacing: 12) {
+                if !viewModel.installLocationBlocksRecording && viewModel.permissionStatus != .granted {
+                    PermissionActions(size: .large)
+                } else {
+                    mainButton
                 }
-                .frame(width: 220)
-                .keyboardShortcut("r", modifiers: .command)
 
-                // Reveal in Finder — contextual action, only after a recording.
-                if viewModel.lastRecordingURL != nil, !viewModel.isRecording {
-                    // The outline this used to draw is gone on purpose: rank is
-                    // carried by fill alone, and the stroke is reserved for the
-                    // focus ring so that keyboard focus has something to say that
-                    // nothing else is already saying.
-                    GlassPillButton(
-                        "Reveal in Finder",
-                        systemImage: "folder",
-                        emphasis: .tertiary,
-                        size: .small
-                    ) {
-                        viewModel.revealInFinder()
-                    }
-                    .keyboardShortcut("o", modifiers: .command)
+                if viewModel.showsRecordingControls {
+                    RecordingControls(compact: false)
                 }
             }
 
@@ -189,7 +168,7 @@ struct RecorderView: View {
         // No top edge in this set: the header now owns the distance to the
         // titlebar band, and a blanket top inset would push it back down.
         .padding(.horizontal, 40)
-        .padding(.bottom, 40)
+        .padding(.bottom, ready ? 0 : 40)
         .frame(width: 450, height: 450)
         .alert("Something went wrong", isPresented: $viewModel.showError) {
             if let recovery = viewModel.recoverySuggestion {
@@ -229,6 +208,41 @@ struct RecorderView: View {
         // panel must stand down, and when it goes away the panel is all that is left.
         .onAppear { viewModel.mainWindowDidAppear() }
         .onDisappear { viewModel.mainWindowDidDisappear() }
+    }
+}
+
+/// A dismissible advisory. Blocking installation errors use their own recovery UI.
+private struct InstallLocationBanner: View {
+    let message: String
+    let dismiss: () -> Void
+
+    @Environment(\.glassTheme) private var theme
+
+    var body: some View {
+        let ink = Color(glassHex: 0xFFCF99)
+        Text(message)
+            .font(.custom("Inter-Regular", size: 11, relativeTo: .caption))
+            .foregroundStyle(ink)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            // Equal insets keep the copy centered independently of the trailing x.
+            .padding(.horizontal, theme.metrics.minimumHitTarget + GlassSpacing.s)
+            .padding(.vertical, GlassSpacing.s)
+            .frame(width: 328)
+            .frame(minHeight: 36)
+            .overlay(alignment: .trailing) {
+                GlassIconButton(
+                    systemImage: "xmark",
+                    accessibilityLabel: "Dismiss installation notice",
+                    symbolSize: 9,
+                    color: .statusWarning,
+                    action: dismiss
+                )
+                .transformEnvironment(\.glassTheme) { $0.colors.statusWarning = ink.opacity(0.8) }
+                .padding(.trailing, GlassSpacing.xs)
+            }
+            .background(Color(glassHex: 0xFF9F36).opacity(0.12),
+                        in: RoundedRectangle(cornerRadius: GlassRadius.inner))
     }
 }
 

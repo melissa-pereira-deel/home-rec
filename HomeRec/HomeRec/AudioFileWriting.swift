@@ -34,6 +34,8 @@ nonisolated protocol AudioFileWriting: AnyObject {
     /// stopped growing cannot keep looking healthy (BL-173).
     var onWriteError: (@MainActor (WriteFailure) -> Void)? { get set }
     var recording: Bool { get }
+    /// Identity established at creation, before any capture suspension.
+    var createdFile: RecordingDrag? { get }
     /// Begin writing to `fileURL`, encoding in `format` (BL-015). The format is
     /// fixed for the lifetime of this recording.
     func startRecording(to fileURL: URL, format: AudioFormat) throws

@@ -137,6 +137,7 @@ nonisolated final class M4AEncoder: AudioFileEncoder {
     /// different count cannot be appended to it (see the guard in `writeBuffer`).
     private var inputChannels: Int = 2
     private var totalInputFrames: Int64 = 0
+    private(set) var createdFile: RecordingDrag?
 
     /// Buffers awaiting append while the input reports not-ready (FIFO).
     private var pending: [CMSampleBuffer] = []
@@ -147,8 +148,8 @@ nonisolated final class M4AEncoder: AudioFileEncoder {
         totalInputFrames = 0
         pending.removeAll()
 
-        // AVAssetWriter refuses to overwrite an existing file.
-        try? FileManager.default.removeItem(at: url)
+        createdFile = nil
+        // Let AVAssetWriter refuse collisions instead of deleting another file.
 
         guard let writer = try? AVAssetWriter(outputURL: url, fileType: .m4a) else {
             throw M4AEncoderError.setupFailed
@@ -172,6 +173,7 @@ nonisolated final class M4AEncoder: AudioFileEncoder {
         guard writer.startWriting() else { throw M4AEncoderError.setupFailed }
         writer.startSession(atSourceTime: .zero)
 
+        createdFile = RecordingDrag(url: url)
         self.writer = writer
         self.input = input
     }

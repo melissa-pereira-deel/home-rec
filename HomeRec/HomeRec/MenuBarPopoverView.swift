@@ -20,6 +20,9 @@ struct MenuBarPopoverView: View {
                     .aspectRatio(contentMode: .fit)
                     .frame(width: 32, height: 32)
 
+                if let channel = PermissionKind.buildChannel {
+                    GlassMetaLabel(channel)
+                }
                 Spacer()
 
                 OverflowMenuButton()
@@ -35,21 +38,9 @@ struct MenuBarPopoverView: View {
                     .font(.custom("Archivo", size: 17, relativeTo: .headline))
                     .fontWeight(.medium)
                     .liveStatusForeground(isLive: viewModel.isRecording)
-                    // Wrap rather than truncate. At 17pt there are 248pt to work
-                    // with here (280 less the 16pt padding), and the idle line
-                    // "Play something, then hit record" is wider than that — it
-                    // shipped reading "…then hit rec…", which looks like a
-                    // rendering bug rather than a sentence.
-                    //
-                    // Not fixed by shortening that one string: `statusText` also
-                    // returns "Recording <source>" and "Ready to record
-                    // <source>", and a source can be any app name the user
-                    // happens to be capturing. Any single-line treatment is one
-                    // long app name away from the same ellipsis, so the row has
-                    // to be able to take a second line.
+                    // Use the full width at rest. Longer source names can wrap.
                     .fixedSize(horizontal: false, vertical: true)
-
-                Spacer()
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
                 if viewModel.isRecording {
                     Text(viewModel.formattedDuration)
@@ -118,6 +109,15 @@ struct MenuBarPopoverView: View {
                 ) {
                     viewModel.revealAppInFinder()
                 }
+            } else if viewModel.permissionStatus != .granted {
+                if viewModel.permissionStatus != .checkFailed {
+                    Text(PermissionKind.screenCapture.navigationHint)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                PermissionActions(size: .medium)
+                    .frame(maxWidth: .infinity)
             } else {
                 GlassPillButton(
                     viewModel.isRecording ? "Stop recording" : "Start recording",
@@ -132,34 +132,9 @@ struct MenuBarPopoverView: View {
                 }
             }
 
-            // Last recording info. Hidden while blocked: its "Reveal" targets the
-            // recording, and the block's "Reveal in Finder" targets the app bundle
-            // — two near-identical affordances with different targets, 40pt apart
-            // on a 280pt surface. The file stays where it is; only the row waits.
-            if let url = viewModel.lastRecordingURL,
-               !viewModel.isRecording,
-               !viewModel.installLocationBlocksRecording {
-                HStack {
-                    Image(systemName: "doc.fill")
-                        .foregroundColor(.secondary)
-                    Text(url.lastPathComponent)
-                        .font(.custom("Archivo", size: 12, relativeTo: .caption))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .foregroundColor(.secondary)
-
-                    Spacer()
-
-                    GlassPillButton(
-                        "Reveal",
-                        emphasis: .tertiary,
-                        size: .mini
-                    ) {
-                        viewModel.revealInFinder()
-                    }
-                }
+            if viewModel.showsRecordingControls {
+                RecordingControls(compact: true)
             }
-
         }
         .padding(16)
         .frame(width: 280)
@@ -168,6 +143,8 @@ struct MenuBarPopoverView: View {
         // and a second material would read as mud. What an opaque fill actually
         // does is *cover* that vibrancy, so the popover came out visibly darker
         // than the window it belongs to — the app looking like two apps.
+        .onAppear { viewModel.returnedFromSettings() }
+        .onDisappear { viewModel.permissionPopoverClosed() }
         .background(GlassWindowGround())
         .homeRecTheme()
     }

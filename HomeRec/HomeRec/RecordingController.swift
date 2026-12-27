@@ -84,8 +84,12 @@ class RecordingController: RecordingControlling {
         // SCStream, and a stale waveform sink — and `deinit` could not rescue any
         // of it, because it was gated on capture having started.
         do {
-            // Creates the file in the chosen format.
-            try audioRecorder.startRecording(to: fileURL, format: format)
+            // Pin the encoder's identity even if setup fails partway through.
+            // A failed open must never claim whatever is now at the requested path.
+            do {
+                defer { self.session?.file = audioRecorder.createdFile }
+                try audioRecorder.startRecording(to: fileURL, format: format)
+            }
 
             // Set up capture with audio callback
             let recorder = audioRecorder  // Keep strong reference
@@ -215,7 +219,9 @@ class RecordingController: RecordingControlling {
         await captureManager.cleanup()
         try? await audioRecorder.stopRecording()
         audioRecorder.onWaveformData = nil
-        try? FileManager.default.removeItem(at: fileURL)
+        if let file = session?.file, file.url == fileURL {
+            file.discardUnfinishedFile()
+        }
         session = nil
         Log.recorder.error("Recording start failed; rolled back")
     }
@@ -247,6 +253,8 @@ class RecordingController: RecordingControlling {
     var recordingURL: URL? {
         return session?.fileURL
     }
+
+    var recordingFile: RecordingDrag? { session?.file }
 
     // MARK: - File path
 

@@ -333,4 +333,71 @@ struct TakeFinalizedHookTests {
 
         #expect(queue.jobs.map(\.takePath) == [takeURL.path])
     }
+
+    // MARK: - A take renamed while it was recorded
+
+    /// What a rename during the take leaves: the recording under another name,
+    /// and, when `replaced`, a different file at the path the app remembers.
+    private func rename(_ url: URL, replaced: Bool) throws {
+        let elsewhere = url.deletingLastPathComponent().appendingPathComponent("renamed by the user.wav", isDirectory: false)
+        try FileManager.default.moveItem(at: url, to: elsewhere)
+        if replaced { try Data("somebody else's file".utf8).write(to: url) }
+    }
+
+    @Test("A take renamed while recording is never handed over, whether or not another file took its name", arguments: [false, true])
+    func renamedTakeIsNotReported(replaced: Bool) async throws {
+        let h = try StemJobQueueHarness()
+        defer { h.cleanUp() }
+        let takeURL = try h.makeTakeFile()
+        let rig = makeRig(fileURL: takeURL)
+        let calls = record(rig)
+        rig.controller.onStop = { try? self.rename(takeURL, replaced: replaced) }
+
+        await rig.viewModel.startRecording()
+        rig.clock.advance(by: 30)
+        await rig.viewModel.stopRecording()
+
+        #expect(rig.viewModel.state == .idle)
+        #expect(FileManager.default.fileExists(atPath: takeURL.path) == replaced)
+        #expect(calls.takes.isEmpty)
+    }
+
+    @Test("The take carries the file the encoder created")
+    func takeCarriesItsFile() async throws {
+        let h = try StemJobQueueHarness()
+        defer { h.cleanUp() }
+        let takeURL = try h.makeTakeFile()
+        let rig = makeRig(fileURL: takeURL)
+        let calls = record(rig)
+
+        await rig.viewModel.startRecording()
+        await rig.viewModel.stopRecording()
+
+        #expect(calls.takes.count == 1)
+        #expect(calls.takes.first?.file == RecordingDrag(url: takeURL))
+        #expect(calls.takes.first?.file != nil)
+    }
+
+    /// The rename can also land after the stop, before the queue has looked.
+    @Test("A file that took the take's name before the queue identified it is dropped, not split")
+    func replacedBeforeIdentificationIsDropped() async throws {
+        let h = try StemJobQueueHarness()
+        defer { h.cleanUp() }
+        let queue = await h.makeLoadedQueue()
+        let kept = try h.makeTakeFile()
+        let replaced = try h.makeTakeFile()
+        let keptFile = try #require(RecordingDrag(url: kept))
+        let replacedFile = try #require(RecordingDrag(url: replaced))
+        try rename(replaced, replaced: true)
+
+        queue.takeDidFinalize(h.take(at: kept, file: keptFile))
+        queue.takeDidFinalize(h.take(at: replaced, file: replacedFile))
+        await queue.waitUntilSettled()
+
+        #expect(queue.jobs.map(\.takePath) == [kept.path])
+        #expect(queue.jobs.first?.identity != nil)
+        #expect(queue.lastOutcome?.reason == "moved")
+        #expect(try h.readQueueFile().jobs.map(\.takePath) == [kept.path])
+        #expect(h.probe.mainThreadCallCount == 0)
+    }
 }
