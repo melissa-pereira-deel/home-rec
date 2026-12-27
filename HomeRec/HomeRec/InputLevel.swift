@@ -18,7 +18,7 @@ import SwiftUI
 /// Whether sound is arriving, changing at most once a second.
 ///
 /// A value rather than a view model so the timing can be tested by passing in
-/// dates. Nothing here reads a clock.
+/// monotonic instants. Nothing here reads a clock.
 nonisolated struct InputLevel: Equatable, Sendable {
 
     enum Reading: Equatable, Sendable {
@@ -35,31 +35,31 @@ nonisolated struct InputLevel: Equatable, Sendable {
 
     /// How long the input stays quiet before that is worth saying. Shorter, and
     /// the gaps between words would read as a fault.
-    static let quietPeriod: TimeInterval = 1
+    static let quietPeriod: Duration = .seconds(1)
 
     /// The least time between two changes, so a sound that comes and goes
     /// can't turn the element into a flicker of words.
-    static let minimumInterval: TimeInterval = 1
+    static let minimumInterval: Duration = .seconds(1)
 
     /// Starts at `.noSound`: until a sound has arrived, claiming one would be
     /// the one lie a recorder must not tell.
     private(set) var reading: Reading = .noSound
-    private var lastSound: Date?
-    private var lastChange: Date?
+    private var lastSound: ContinuousClock.Instant?
+    private var lastChange: ContinuousClock.Instant?
 
     /// Takes in one buffer's worth of samples.
-    mutating func hear(_ samples: [Float], at now: Date) {
+    mutating func hear(_ samples: [Float], at now: ContinuousClock.Instant) {
         if Self.isSound(samples) { lastSound = now }
         update(at: now)
     }
 
     /// Re-reads the level with no new samples. Needed because "nothing has
     /// arrived for a second" is a fact no buffer will come to announce.
-    mutating func update(at now: Date) {
-        let isRecent = lastSound.map { now.timeIntervalSince($0) < Self.quietPeriod } ?? false
+    mutating func update(at now: ContinuousClock.Instant) {
+        let isRecent = lastSound.map { $0.duration(to: now) < Self.quietPeriod } ?? false
         let next: Reading = isRecent ? .receivingSound : .noSound
         guard next != reading else { return }
-        if let lastChange, now.timeIntervalSince(lastChange) < Self.minimumInterval { return }
+        if let lastChange, lastChange.duration(to: now) < Self.minimumInterval { return }
         reading = next
         lastChange = now
     }
@@ -83,13 +83,16 @@ final class InputLevelMonitor: ObservableObject {
 
     private var level = InputLevel()
     private let clock: DurationClock
+    // Wall-clock corrections must never extend the life of a sample.
+    private let now: () -> ContinuousClock.Instant
     private var samples: AnyCancellable?
 
     /// Finer than the one-second rule, so "No sound" isn't said a second late
     /// when buffers stop coming altogether.
     private static let checkInterval: TimeInterval = 0.25
 
-    init(clock: DurationClock? = nil) {
+    init(clock: DurationClock? = nil, now: @escaping () -> ContinuousClock.Instant = { .now }) {
+        self.now = now
         self.clock = clock ?? SystemDurationClock()
         self.reading = level.reading
     }
@@ -97,14 +100,15 @@ final class InputLevelMonitor: ObservableObject {
     /// `samples` must publish on the main actor, as `$waveformSamples` does.
     func start(_ samples: some Publisher<[Float], Never>) {
         level = InputLevel()
+        publish()
         self.samples = samples.sink { [weak self] in
             guard let self else { return }
-            level.hear($0, at: clock.now)
+            level.hear($0, at: now())
             publish()
         }
         clock.startTicking(every: Self.checkInterval) { [weak self] in
             guard let self else { return }
-            level.update(at: clock.now)
+            level.update(at: now())
             publish()
         }
     }
@@ -124,11 +128,8 @@ final class InputLevelMonitor: ObservableObject {
 /// whatever condition shows the waveform.
 struct InputLevelElement: View {
 
-    /// Deliberately not `@ObservedObject`: observing the view model would bring
-    /// the buffer rate straight back.
-    let viewModel: RecorderViewModel
-
-    @StateObject private var monitor = InputLevelMonitor()
+    // Both surfaces observe the same take, even when one opens mid-silence.
+    @ObservedObject var monitor: InputLevelMonitor
 
     var body: some View {
         Color.clear
@@ -140,7 +141,5 @@ struct InputLevelElement: View {
             // an announcement: a voice talking over the take is the last thing
             // a recorder should cause.
             .accessibilityAddTraits([.isStaticText, .updatesFrequently])
-            .onAppear { monitor.start(viewModel.$waveformSamples) }
-            .onDisappear { monitor.stop() }
     }
 }

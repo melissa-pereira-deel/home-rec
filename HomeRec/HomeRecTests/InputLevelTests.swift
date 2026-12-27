@@ -18,8 +18,8 @@ private let silent = [Float](repeating: 0, count: 200)
 
 struct InputLevelRuleTests {
 
-    private let start = Date(timeIntervalSinceReferenceDate: 0)
-    private func at(_ seconds: TimeInterval) -> Date { start.addingTimeInterval(seconds) }
+    private let start = ContinuousClock.now
+    private func at(_ seconds: TimeInterval) -> ContinuousClock.Instant { start.advanced(by: .seconds(seconds)) }
 
     @Test("Nothing heard yet is no sound, and the first sound is reported at once")
     func firstSound() {
@@ -100,7 +100,10 @@ struct InputLevelMonitorTests {
     @Test("A minute of buffers announces one change, not one per buffer")
     func buffersDoNotPublish() {
         let clock = ManualClock()
-        let monitor = InputLevelMonitor(clock: clock)
+        let start = ContinuousClock.now
+        let monitor = InputLevelMonitor(clock: clock) {
+            start.advanced(by: .seconds(clock.now.timeIntervalSinceReferenceDate))
+        }
         let samples = PassthroughSubject<[Float], Never>()
         var announcements = 0
         let observer = monitor.objectWillChange.sink { announcements += 1 }
@@ -118,7 +121,10 @@ struct InputLevelMonitorTests {
     @Test("With no buffers at all the clock alone brings No sound, and stopping ends it")
     func clockAloneReachesNoSound() {
         let clock = ManualClock()
-        let monitor = InputLevelMonitor(clock: clock)
+        let start = ContinuousClock.now
+        let monitor = InputLevelMonitor(clock: clock) {
+            start.advanced(by: .seconds(clock.now.timeIntervalSinceReferenceDate))
+        }
         let samples = PassthroughSubject<[Float], Never>()
         monitor.start(samples)
         samples.send(loud)
@@ -199,10 +205,58 @@ struct InputLevelElementTests {
     /// one allowed.
     @Test("The element observes its monitor and never the view model")
     func elementDoesNotObserveTheViewModel() {
-        let element = InputLevelElement(viewModel: makeViewModel())
+        let element = InputLevelElement(monitor: makeViewModel().inputLevel)
         let observed = Mirror(reflecting: element).children
             .map { String(describing: type(of: $0.value)) }
             .filter { $0.contains("Object<") }
-        #expect(observed == ["StateObject<InputLevelMonitor>"])
+        #expect(observed == ["ObservedObject<InputLevelMonitor>"])
+    }
+
+    @Test func newTakeDoesNotReplayPreviousSound() async {
+        let model = makeViewModel()
+        await model.startRecording()
+        model.waveformSamples = loud
+        #expect(model.inputLevel.reading == .receivingSound)
+        await model.stopRecording()
+        model.waveformSamples = loud
+        await model.startRecording()
+        #expect(model.inputLevel.reading == .noSound)
+        await model.stopRecording()
+    }
+
+    @Test func openPopoverAfterBuffersStop() async {
+        let viewModel = makeViewModel()
+        let window = host(.window, viewModel)
+        defer { window.tearDown() }
+        await viewModel.startRecording()
+        await waitUntil("the first sound") {
+            viewModel.waveformSamples = loud
+            return window.elements(labelled: "Input level").first?.value == "Receiving sound"
+        }
+        // Deliver no more buffers. The most recent published sample stays loud.
+        await waitUntil("the input to go quiet") {
+            window.elements(labelled: "Input level").first?.value == "No sound"
+        }
+        let popover = host(.popover, viewModel)
+        defer { popover.tearDown() }
+        await settle()
+        #expect(popover.elements(labelled: "Input level").first?.value == "No sound")
+        await viewModel.stopRecording()
+    }
+}
+
+extension InputLevelMonitorTests {
+    @Test func wallClockAdjustmentDoesNotExtendSound() {
+        let clock = ManualClock()
+        var instant = ContinuousClock.now
+        let monitor = InputLevelMonitor(clock: clock) { instant }
+        let stream = PassthroughSubject<[Float], Never>()
+        monitor.start(stream)
+        defer { monitor.stop() }
+        stream.send(loud)
+        #expect(monitor.reading == .receivingSound)
+        instant = instant.advanced(by: .seconds(5))
+        clock.advance(by: -3_600)
+        #expect(monitor.reading == .noSound)
     }
 }

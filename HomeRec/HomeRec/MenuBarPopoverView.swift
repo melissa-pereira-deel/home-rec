@@ -79,7 +79,7 @@ struct MenuBarPopoverView: View {
                     )
                 )
                 .frame(height: 36)
-                .overlay(InputLevelElement(viewModel: viewModel))
+                .overlay(InputLevelElement(monitor: viewModel.inputLevel))
             }
 
             // Primary action. A red "Start recording" on an app that cannot record

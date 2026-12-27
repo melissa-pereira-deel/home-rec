@@ -180,7 +180,7 @@ class MenuBarController: NSObject {
         let devices = viewModel.audioSource.availableInputDevices()
         var selectedMicName: String?
         if case .mic(let uid) = selected {
-            selectedMicName = viewModel.audioSource.inputDeviceStatus(forUID: uid).name
+            selectedMicName = devices.first { $0.uid == uid }?.name ?? viewModel.audioSource.knownInputDeviceName(forUID: uid)
         }
 
         return OverflowContext(

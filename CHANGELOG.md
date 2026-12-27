@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Capture menu and accessibility
+
+- The microphone menu remembers a disconnected device’s name. The window tells you when it’s unavailable.
+- The ••• menu opens under its button, including when opened from the keyboard or VoiceOver.
+- During a recording, VoiceOver can read whether sound is reaching the recorder in the window and menu bar popover.
+
 ### Recording fixes
 
 - Home Rec now records to exFAT and FAT32 drives, common on USB sticks. Before, it said there wasn't enough free space, even on an empty drive. The finished recording keeps its filename, drag and **Show in Finder**.

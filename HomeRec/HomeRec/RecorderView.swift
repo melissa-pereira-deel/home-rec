@@ -112,7 +112,7 @@ struct RecorderView: View {
                     )
                 )
                 .frame(height: 60)
-                .overlay(InputLevelElement(viewModel: viewModel))
+                .overlay(InputLevelElement(monitor: viewModel.inputLevel))
             }
 
             // Permission guidance (inline, above button).

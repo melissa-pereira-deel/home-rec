@@ -12,6 +12,8 @@
 //
 
 import Testing
+import AVFoundation
+import Combine
 import Foundation
 @testable import HomeRec
 
@@ -160,4 +162,33 @@ private final class StubInputDevices: InputDeviceEnumerating {
     var devices: [InputDeviceInfo]
     init(_ devices: [InputDeviceInfo]) { self.devices = devices }
     func availableInputDevices() -> [InputDeviceInfo] { devices }
+}
+
+extension DisconnectedMicrophoneTests {
+    @Test func statusFollowsDeviceNotifications() async {
+        await withDefaults { defaults in
+            let devices = StubInputDevices([scarlett])
+            let source = AudioSourceManager(defaults: defaults, deviceEnumerator: devices)
+            source.setSelectedSource(.mic(deviceUID: scarlett.uid))
+            let center = NotificationCenter()
+            let model = RecorderViewModel(
+                controller: MockRecordingControlling(), permissions: MockPermissionProviding(.granted),
+                clock: ManualClock(), saveLocation: MockSaveLocationProviding(directory: URL(filePath: "/tmp")),
+                audioSource: source, installLocation: MockInstallLocationProviding(), defaults: defaults,
+                installNoticePresenter: {}, notificationCenter: center
+            )
+            #expect(model.statusText == "Ready to record Scarlett 2i2 USB")
+            var changes = 0
+            let subscription = model.objectWillChange.sink { changes += 1 }
+            defer { subscription.cancel() }
+            devices.devices = []
+            center.post(name: AVCaptureDevice.wasDisconnectedNotification, object: nil)
+            await waitUntil("the disconnect to redraw the status") { changes == 1 }
+            #expect(model.statusText == "Scarlett 2i2 USB isn’t connected")
+            devices.devices = [scarlett]
+            center.post(name: AVCaptureDevice.wasConnectedNotification, object: nil)
+            await waitUntil("the reconnect to redraw the status") { changes == 2 }
+            #expect(model.statusText == "Ready to record Scarlett 2i2 USB")
+        }
+    }
 }
