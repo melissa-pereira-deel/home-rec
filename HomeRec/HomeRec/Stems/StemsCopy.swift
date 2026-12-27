@@ -1,0 +1,117 @@
+//
+//  StemsCopy.swift
+//  HomeRec
+//
+//  Every word the stems feature shows or speaks, in one place.
+//
+//  Settings writes its status in lowercase, like the rest of that popover; the
+//  line under a recording uses sentence case, like the filename above it.
+//
+//  Numbers. The app is in English whatever the Mac's language is, and a size
+//  formatted for the user's region would put "84,3 MB" in an English sentence.
+//  So sizes and percentages are always written the English way.
+//
+
+import Foundation
+
+nonisolated enum StemsCopy {
+
+    // MARK: Settings
+
+    static let settingsLabel = "stems"
+    static let off = "Off"
+    static let on = "On"
+    static let onTooltip = "Microphone recordings and recordings under 10 seconds aren't split."
+
+    static let consent = "Splits each new recording into vocals, drums, bass and other, on this Mac."
+    static let readTheTerms = "Read the terms"
+    static let settingUp = "setting up…"
+    static let downloadFailed = "download failed"
+    static let noConnection = "no connection"
+    static let notEnoughSpace = "not enough space"
+    static let tryAgain = "Try again"
+
+    static func download(bytes: Int64) -> String { "Download \(size(bytes))" }
+    static func downloading(_ percent: StemsPercent) -> String { "downloading \(percent.value)%" }
+
+    // MARK: The line under a recording
+
+    static let waiting = "Stems waiting"
+    static let waitingTooltip = "Another recording's stems are being made first."
+    static let pausedOnBattery = "Stems paused on battery"
+    static let pausedOnBatteryTooltip = "Stems start again when your Mac is plugged in."
+    static let pausedInLowPowerMode = "Stems paused in Low Power Mode"
+    static let pausedInLowPowerModeTooltip = "Stems start again when Low Power Mode is off."
+    static let paused = "Stems paused"
+    static let pausedTooltip = "Your Mac is busy or hot. Stems start again by themselves."
+    static let failed = "Stems failed"
+    static let noSpace = "No space for stems"
+
+    static func making(_ percent: StemsPercent) -> String { "Stems \(percent.value)%" }
+
+    static func noSpaceTooltip(requiredBytes: Int64) -> String {
+        "Stems for this recording need \(size(requiredBytes)) free, plus room for your next recording."
+    }
+
+    // MARK: VoiceOver
+
+    /// Both parts have this label; what differs is the value.
+    static let spokenLabel = "Stems"
+    static let spokenCancelDownload = "Cancel download"
+    static let spokenCancelStems = "Cancel stems for this recording"
+    static let spokenReadTheTermsHint = "Opens in your browser"
+    static let spokenTryDownloadAgainHint = "Downloads the model again"
+    static let spokenTryStemsAgainHint = "Makes stems for this recording again"
+    static let spokenSaved = "Stems saved"
+
+    static let spokenSettingUp = "Setting up"
+    static let spokenDownloadFailed = "Download failed"
+    static let spokenNoConnection = "No internet connection"
+    static let spokenNotEnoughSpace = "Not enough disk space"
+    static let spokenWaiting = "Waiting"
+    static let spokenPausedOnBattery = "Paused on battery"
+    static let spokenPausedInLowPowerMode = "Paused in Low Power Mode"
+    static let spokenPaused = "Paused"
+    static let spokenFailed = "Failed"
+
+    static func spokenDownload(bytes: Int64) -> String { "Download \(spokenSize(bytes))" }
+    static func spokenDownloadAvailable(bytes: Int64) -> String { "Off. Download available, \(spokenSize(bytes))" }
+    static func spokenDownloading(_ percent: StemsPercent) -> String { "Downloading, \(spokenPercent(percent))" }
+
+    /// In steps of ten, so that VoiceOver doesn't read out every percent.
+    static func spokenPercent(_ percent: StemsPercent) -> String { "\(percent.value / 10 * 10) percent" }
+
+    // MARK: Sizes
+
+    private static let locale = Locale(identifier: "en_US")
+
+    /// Decimal units, as Finder counts.
+    static func size(_ bytes: Int64) -> String {
+        bytes.formatted(.byteCount(style: .file).locale(locale))
+    }
+
+    /// The same number with its unit spelled out.
+    static func spokenSize(_ bytes: Int64) -> String {
+        let units = ["kB": "kilobytes", "MB": "megabytes", "GB": "gigabytes", "TB": "terabytes"]
+        // The formatter may separate the unit with a no-break space.
+        return size(bytes).split(whereSeparator: \.isWhitespace)
+            .map { units[String($0)] ?? String($0) }
+            .joined(separator: " ")
+    }
+}
+
+/// Progress as it is shown: whole percents from 0 to 99.
+///
+/// Rounded down, and never 100: at 100 a user would expect to be finished, and
+/// the last step is still to come.
+nonisolated struct StemsPercent: Equatable, Sendable {
+    let value: Int
+
+    init(fraction: Double) {
+        value = fraction.isFinite ? min(99, Int(min(max(fraction, 0), 1) * 100)) : 0
+    }
+
+    init(received: Int64, total: Int64) {
+        self.init(fraction: total > 0 ? Double(received) / Double(total) : 0)
+    }
+}
