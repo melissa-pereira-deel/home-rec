@@ -112,6 +112,6 @@ nonisolated struct StemsPercent: Equatable, Sendable {
     }
 
     init(received: Int64, total: Int64) {
-        self.init(fraction: total > 0 ? Double(received) / Double(total) : 0)
+        self.init(fraction: Double(received) / Double(total))
     }
 }
