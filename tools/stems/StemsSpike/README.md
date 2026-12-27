@@ -82,8 +82,10 @@ the tool. `./.build/release/stems-spike help` lists every option.
    tools/stems/StemsSpike/make-kit.sh "<repo>/.claude/stems/models/htdemucs-v1.mlpackage" ~/Desktop/stems-spike-kit
    ```
 
-   The kit is about 170 MB: `stems-spike`, `models/htdemucs-v1.mlpackage`, `models/htdemucs-v1.convert.json`
-   (lets the report confirm the package is the one a1 checked) and `RUN.txt`. The model weights are
+   The kit is about 280 MB: `stems-spike`, `models/htdemucs-v1.mlpackage`, `models/htdemucs-v1.convert.json`
+   (lets the report confirm the package is the one a1 checked), `RUN.txt`, and `glitch/`: the glitch detector
+   with its test sound (BL-189a4, `tools/stems/python/README.md`). `make-kit.sh --detector-only [kit folder]`
+   makes `glitch/` alone, with no weights. The model weights are
    research-only: the kit is for the measurement machine only, and should be deleted from it afterwards.
 2. **Copy the kit** with a USB drive or `scp`. Files received through AirDrop, Messages or a browser are
    quarantined, and macOS will refuse to run the tool; if that happens, clear the flag on the kit folder only
