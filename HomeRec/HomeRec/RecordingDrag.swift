@@ -42,7 +42,11 @@ nonisolated struct RecordingDrag: Codable, Equatable, Sendable {
     ///     take even if its path has already changed.
     ///   - keepsFileNumbers: whether a file on this volume has one number for
     ///     life. Asks the volume unless a test says otherwise.
-    init?(createdAt url: URL, descriptor: Int32? = nil, keepsFileNumbers: Bool? = nil) {
+    ///   - lock: `flock`, unless a test stands in for a volume without it.
+    init?(
+        createdAt url: URL, descriptor: Int32? = nil, keepsFileNumbers: Bool? = nil,
+        lock: @escaping FileLock = { flock($0, $1) }
+    ) {
         guard url.isFileURL else { return nil }
         if let descriptor {
             var info = stat()
@@ -52,7 +56,7 @@ nonisolated struct RecordingDrag: Codable, Equatable, Sendable {
             self.init(url: url)
         }
         if !(keepsFileNumbers ?? Self.volumeKeepsFileNumbers(at: url)) {
-            openTake = OpenTake(at: url, matching: descriptor)
+            openTake = OpenTake(at: url, matching: descriptor, lock: lock)
         }
     }
 
@@ -152,6 +156,9 @@ nonisolated struct RecordingDrag: Codable, Equatable, Sendable {
     }
 }
 
+/// `flock`: 0 when it is granted, otherwise -1 with the reason in `errno`.
+typealias FileLock = @Sendable (_ descriptor: Int32, _ operation: Int32) -> Int32
+
 /// A take on a volume whose file numbers change, held open for reading while
 /// the encoder writes it. An open file stays the same file whatever happens to
 /// its number, its name or its path.
@@ -167,15 +174,17 @@ private nonisolated final class OpenTake: Sendable {
     }
 
     private let state: OSAllocatedUnfairLock<State>
+    private let lock: FileLock
 
     /// - Parameter descriptor: the encoder's own open file, which the file
     ///   found at `url` must then be.
-    init(at url: URL, matching descriptor: Int32?) {
+    init(at url: URL, matching descriptor: Int32?, lock: @escaping FileLock) {
+        self.lock = lock
         let opened = url.withUnsafeFileSystemRepresentation { path in
             path.map(Self.open) ?? -1
         }
-        if opened >= 0, let descriptor, !Self.isSameFile(opened, descriptor),
-           !(Self.haveSameNumbers(opened, descriptor) && !Self.locksWork(on: opened, at: url)) {
+        if opened >= 0, let descriptor, !Self.isSameFile(opened, descriptor, lock),
+           !(Self.haveSameNumbers(opened, descriptor) && !Self.locksWork(on: opened, at: url, lock)) {
             close(opened)
             state = OSAllocatedUnfairLock(initialState: .unknown)
         } else {
@@ -217,7 +226,7 @@ private nonisolated final class OpenTake: Sendable {
         defer { if found >= 0 { close(found) } }
         return state.withLock { state in
             switch state {
-            case .open(let mine): found >= 0 && Self.isSameFile(mine, found)
+            case .open(let mine): found >= 0 && Self.isSameFile(mine, found, lock)
             case .closed: nil
             case .unknown: false
             }
@@ -240,13 +249,13 @@ private nonisolated final class OpenTake: Sendable {
     ///
     /// A refusal alone proves nothing, because somebody else may hold a lock on
     /// a different file. So the refusal must also end when ours does.
-    private static func isSameFile(_ first: Int32, _ second: Int32) -> Bool {
-        guard haveSameNumbers(first, second), flock(first, LOCK_EX | LOCK_NB) == 0 else { return false }
-        let refused = flock(second, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK
-        if !refused { flock(second, LOCK_UN) }
-        flock(first, LOCK_UN)
-        guard refused, flock(second, LOCK_EX | LOCK_NB) == 0 else { return false }
-        flock(second, LOCK_UN)
+    private static func isSameFile(_ first: Int32, _ second: Int32, _ lock: FileLock) -> Bool {
+        guard haveSameNumbers(first, second), lock(first, LOCK_EX | LOCK_NB) == 0 else { return false }
+        let refused = lock(second, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK
+        if !refused { _ = lock(second, LOCK_UN) }
+        _ = lock(first, LOCK_UN)
+        guard refused, lock(second, LOCK_EX | LOCK_NB) == 0 else { return false }
+        _ = lock(second, LOCK_UN)
         return true
     }
 
@@ -258,17 +267,18 @@ private nonisolated final class OpenTake: Sendable {
             && a.st_birthtimespec.tv_nsec == b.st_birthtimespec.tv_nsec
     }
 
-    /// False on a volume that grants every lock (some network ones do), where
-    /// `isSameFile` can never say yes. The numbers then decide which file to
+    /// False where a lock can prove nothing, so `isSameFile` can never say yes:
+    /// a volume that grants every lock or none (network ones do either), or a
+    /// file somebody else has locked. The numbers then decide which file to
     /// follow, but never which one to delete: that keeps asking for the lock.
-    private static func locksWork(on descriptor: Int32, at url: URL) -> Bool {
+    private static func locksWork(on descriptor: Int32, at url: URL, _ lock: FileLock) -> Bool {
         let other = url.withUnsafeFileSystemRepresentation { path in path.map(open) ?? -1 }
         guard other >= 0 else { return true }
         defer { close(other) }
-        guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else { return true }
-        defer { flock(descriptor, LOCK_UN) }
-        guard flock(other, LOCK_EX | LOCK_NB) == 0 else { return true }
-        flock(other, LOCK_UN)
+        guard lock(descriptor, LOCK_EX | LOCK_NB) == 0 else { return false }
+        defer { _ = lock(descriptor, LOCK_UN) }
+        guard lock(other, LOCK_EX | LOCK_NB) == 0 else { return true }
+        _ = lock(other, LOCK_UN)
         return false
     }
 }

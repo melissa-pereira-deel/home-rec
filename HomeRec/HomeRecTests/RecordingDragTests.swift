@@ -7,6 +7,7 @@
 //
 
 import Foundation
+import os
 import Testing
 @testable import HomeRec
 
@@ -159,6 +160,67 @@ struct RecordingDragTests {
         try #require(flock(owner, LOCK_EX | LOCK_NB) == 0)
 
         drag.discardUnfinishedFile()
+        #expect(FileManager.default.fileExists(atPath: folder.take.path))
+    }
+
+    /// How a volume, or somebody else's lock, can answer `flock`.
+    enum Locks: CaseIterable {
+        case unsupported, alwaysGranted, heldByAnother
+
+        var lock: FileLock {
+            switch self {
+            case .unsupported:
+                { _, _ in errno = ENOTSUP; return -1 }
+            case .alwaysGranted:
+                { _, _ in 0 }
+            case .heldByAnother:
+                { _, operation in
+                    if operation == LOCK_UN { return 0 }
+                    errno = EWOULDBLOCK
+                    return -1
+                }
+            }
+        }
+    }
+
+    @Test("Where a lock proves nothing, the take is still ours to show, and not to delete", arguments: Locks.allCases)
+    func withoutLocks(_ locks: Locks) throws {
+        let folder = try Folder()
+        defer { folder.remove() }
+        let handle = try WAVWriter.createOutput(folder.take)
+        let drag = try #require(RecordingDrag(
+            createdAt: folder.take, descriptor: handle.fileDescriptor, keepsFileNumbers: false, lock: locks.lock
+        ))
+        #expect(drag.isAtOriginalPath)
+        drag.discardUnfinishedFile()
+        #expect(FileManager.default.fileExists(atPath: folder.take.path))
+
+        try handle.write(contentsOf: Data("take".utf8))
+        try handle.close()
+        drag.fileDidClose()
+        #expect(drag.canStartDrag(), "a good take went missing")
+    }
+
+    /// On FAT32 another empty file can carry the same numbers. Ours stands in
+    /// for it here: the lock on it is refused throughout, not only while we
+    /// hold ours, so it proves nothing and the file must stay.
+    @Test("A refused lock that does not end with ours is somebody else's")
+    func refusalThatStays() throws {
+        let folder = try Folder()
+        defer { folder.remove() }
+        try WAVWriter.createOutput(folder.take).close()
+        let ours = OSAllocatedUnfairLock<Int32?>(initialState: nil)
+        let drag = try #require(RecordingDrag(createdAt: folder.take, keepsFileNumbers: false) { descriptor, operation in
+            let first = ours.withLock { ours in
+                ours = ours ?? descriptor
+                return ours
+            }
+            if descriptor == first || operation == LOCK_UN { return 0 }
+            errno = EWOULDBLOCK
+            return -1
+        })
+        drag.discardUnfinishedFile()
+        #expect(ours.withLock { $0 } != nil, "no lock was asked for")
         #expect(FileManager.default.fileExists(atPath: folder.take.path))
     }
 

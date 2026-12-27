@@ -299,12 +299,13 @@ struct WAVWriterTests {
         #expect(readUInt32LE(bytes, 40) == 2048, "no partial frame was written")
     }
 
-    @Test("The real ceiling is the RIFF field's, block-aligned")
+    @Test("The real ceiling is what the header and FAT32 can hold, block-aligned")
     func realCeilingIsDerivedNotGuessed() {
-        // 36 + dataSize must fit UInt32, so dataSize ≤ 2³² − 37; and dataSize must
-        // be a whole number of frames, so round down to a multiple of the block
-        // align (4 bytes for 16-bit stereo).
-        #expect(WAVWriter.maximumDataBytes == 4_294_967_256)
+        // The whole file, 44 + dataSize, must fit FAT32's largest file, 2³² − 1
+        // bytes; and dataSize must be a whole number of frames, so round down to
+        // a multiple of the block align (4 bytes for 16-bit stereo).
+        #expect(WAVWriter.maximumDataBytes == 4_294_967_248)
+        #expect(UInt64(WAVWriter.headerByteCount) + UInt64(WAVWriter.maximumDataBytes) <= UInt64(UInt32.max))
         #expect(WAVWriter.maximumDataBytes % 4 == 0, "must be a whole number of stereo frames")
 
         // The header arithmetic that used to trap 36 bytes before the counter did.

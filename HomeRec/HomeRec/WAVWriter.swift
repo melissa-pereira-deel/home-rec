@@ -84,22 +84,23 @@ nonisolated class WAVWriter: AudioFileEncoder {
     /// The largest `data` chunk a WAV file can legally hold, for this writer's
     /// block alignment.
     ///
-    /// This is the **format's** limit, not a policy: RIFF stores both the chunk
-    /// size (offset 4) and the data size (offset 40) in `UInt32` fields. The
-    /// binding one is the RIFF field, which holds `36 + dataSize`:
+    /// This is a hard limit, not a policy. RIFF stores both the chunk size
+    /// (offset 4) and the data size (offset 40) in `UInt32` fields, and FAT32
+    /// allows no file over `UInt32.max` bytes. The binding one is the whole
+    /// file, which is `44 + dataSize`:
     ///
-    ///     36 + dataSize ≤ UInt32.max      →  dataSize ≤ 4_294_967_259
+    ///     44 + dataSize ≤ UInt32.max      →  dataSize ≤ 4_294_967_251
     ///
     /// and `dataSize` must be a whole number of frames, so it rounds down to a
     /// multiple of the block align (4 bytes for 16-bit stereo):
     ///
-    ///     4_294_967_256 bytes  =  6 h 12 m 49.6 s at 48 kHz stereo
+    ///     4_294_967_248 bytes  =  6 h 12 m 49.6 s at 48 kHz stereo
     ///
     /// Derived rather than written as a literal so the reasoning survives a
     /// change of format.
     static let maximumDataBytes: UInt32 = {
         let blockAlign: UInt32 = 4          // 2 channels × 16-bit
-        return ((UInt32.max - 36) / blockAlign) * blockAlign
+        return ((UInt32.max - 44) / blockAlign) * blockAlign
     }()
 
     /// The cap this instance enforces. Injectable so the boundary is testable
