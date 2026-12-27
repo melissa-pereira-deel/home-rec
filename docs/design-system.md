@@ -70,6 +70,36 @@ line that also darkens everything SwiftUI cannot reach: the capture-source
 menu-bar icon (follows the menu bar), `NSOpenPanel` and TCC prompts
 (out-of-process, follow the system).
 
+## Stems in Settings
+
+`Stems/StemsSettingsSection.swift`, the second section of the Settings popover.
+It reads `StemsStatusModel` itself, so a download's percent redraws this section
+and not the popover. Every word comes from `StemsCopy`; add none here.
+
+- **Off** and **On** are `GlassChip`s. On is lit from the moment Download is
+  pressed, through the download, the setting up and any failure, and not
+  before. While the app can't tell which is true, neither is lit and both are
+  disabled.
+- **Consent** opens in place, 8 pt under the chips and 214 pt wide, which is the
+  popover's 250 pt minimum less its insets, so the text wraps and the popover
+  never gets wider. The two sentences are `.captionSmall` in `textSecondary`,
+  the link is a `GlassNavLink` pulled 8 pt left so its words line up with them,
+  and the button is a mini `.primaryNeutral` pill that carries the size.
+- **The status row** is 28 pt high with no gap above it. Progress is
+  `textTertiary`; a problem is `textSecondary` and always has a "Try again"
+  link. Only a download has a ✕. No bar, badge, colour or animation.
+- **The popover grows downwards.** Nothing above the row or the consent moves.
+  AppKit animates the new height, and `heldToTop(over:)` keeps the content at
+  the top, at its full height, until the popover gets there.
+- **VoiceOver** gets one group, "Stems", whose value is the state in words.
+  Percentages are spoken in steps of ten.
+- Closing the popover closes consent, except after "Read the terms": the browser
+  closes the popover, and the gear then opens it on consent again. A download
+  goes on either way.
+- On a Mac that can't split stems, "saving to" is there instead of this section.
+
+`StemsSettingsSectionSnapshots` photographs every state; see the note at its top.
+
 ## The background colour
 
 The window, menu bar popover, Settings, onboarding, install notice and
@@ -151,6 +181,9 @@ invalidations.
 - **`SettingsPopover`** — the header's settings control. Composed from
   primitives (`GlassEyebrow` + `GlassChip` row + `GlassNavLink`) because the
   system deliberately ships no picker component. It shares the window ground. Hidden during a take, exactly as the old shelf was.
+  Where this Mac can split stems (they ship switched off), `StemsSettingsSection` takes the
+  place of "saving to", which the recorder's own "Save to" menu already covers.
+  See [Stems in Settings](#stems-in-settings).
 - **`GlassPreviewFixtures`** — `#if DEBUG` sample data so vendored `#Preview`s
   compile without shipping fake data in a release build.
 

@@ -10,6 +10,9 @@ import SwiftUI
 struct MenuBarPopoverView: View {
 
     @EnvironmentObject var viewModel: RecorderViewModel
+    /// Passed on and never read here: reading it would redraw this whole body
+    /// for every percent.
+    var stems: StemsStatusModel? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -133,7 +136,7 @@ struct MenuBarPopoverView: View {
             }
 
             if viewModel.showsRecordingControls {
-                RecordingControls(compact: true)
+                RecordingControls(compact: true, stems: stems)
             }
         }
         .padding(16)

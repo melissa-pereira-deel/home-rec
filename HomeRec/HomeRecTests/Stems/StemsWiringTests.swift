@@ -317,12 +317,12 @@ struct StemsModelWiringTests {
         #expect(rig.queue.lastOutcome?.reason == "model")
         await rig.queue.waitUntilSettled()
         #expect(try rig.readQueueFile().jobs.isEmpty)
-        #expect(rig.defaults.bool(forKey: StemsFeature.enabledPreferenceKey), "the preference is its owner's to write")
+        #expect(!rig.defaults.bool(forKey: StemsFeature.enabledPreferenceKey), "Stems is On with no model")
     }
 
     // MARK: The model coming and going
 
-    enum Arrival: String, CaseIterable, Sendable { case firstDownload, cancelledThenDownloaded, putBack }
+    enum Arrival: String, CaseIterable, Sendable { case firstDownload, cancelledThenDownloaded }
 
     /// No developer session here: the preference alone turns the queue on.
     private func rigWithAnOffer(isOn: Bool) throws -> StemsAppRig {
@@ -333,14 +333,21 @@ struct StemsModelWiringTests {
         return rig
     }
 
+    /// As Settings does it: the preference is stored once a download has begun.
+    private func turnOn(_ rig: StemsAppRig) async throws {
+        rig.components.status.chooseOn()
+        rig.components.status.confirmDownload()
+        await waitUntil("the model", timeout: ModelInstallRig.coreMLTimeout) { rig.models.isModelReady }
+    }
+
     private func download(in rig: StemsAppRig) async throws {
         rig.models.startDownload(try #require(rig.offer).entry)
         await waitUntil("the model", timeout: ModelInstallRig.coreMLTimeout) { rig.models.isModelReady }
     }
 
-    @Test("With the preference on, the queue is on again whenever there is a model again", arguments: Arrival.allCases)
+    @Test("Once a model the user asked for arrives, the queue takes recordings", arguments: Arrival.allCases)
     func aModelThatArrivesTurnsTheQueueOn(_ arrival: Arrival) async throws {
-        let rig = try rigWithAnOffer(isOn: true)
+        let rig = try rigWithAnOffer(isOn: false)
         defer { Task { await rig.tearDown() } }
         let offer = try #require(rig.offer)
         await rig.launch()
@@ -349,7 +356,7 @@ struct StemsModelWiringTests {
 
         switch arrival {
         case .firstDownload:
-            try await download(in: rig)
+            try await turnOn(rig)
         case .cancelledThenDownloaded:
             let payload = offer.payload
             offer.server.setHandler { _, _ in
@@ -357,24 +364,15 @@ struct StemsModelWiringTests {
                 reply.pauseAfter = 1000
                 return reply
             }
-            rig.models.startDownload(offer.entry)
+            rig.components.status.chooseOn()
+            rig.components.status.confirmDownload()
             await waitUntil("the transfer") { offer.server.pauses == 1 }
             rig.models.cancel()
             #expect(rig.models.state == .notInstalled)
             #expect(!rig.queue.isEnabled)
             offer.server.setHandler { _, _ in .ok(payload) }
             offer.server.release()
-            try await download(in: rig)
-        case .putBack:
-            try await download(in: rig)
-            let aside = rig.root.appending(path: "aside", directoryHint: .isDirectory)
-            try FileManager.default.moveItem(at: rig.modelsFolder, to: aside)
-            rig.activate()
-            await waitUntil("the model to be missed") { rig.models.state == .notInstalled }
-            #expect(!rig.queue.isEnabled)
-            try FileManager.default.moveItem(at: aside, to: rig.modelsFolder)
-            rig.activate()
-            await waitUntil("the model to be found") { rig.models.isModelReady }
+            try await turnOn(rig)
         }
 
         #expect(rig.queue.isEnabled)

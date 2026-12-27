@@ -14,6 +14,8 @@ struct HomeRecApp: App {
 
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var viewModel = HomeRecApp.makeViewModel(for: .current)
+    /// Nil until the window has appeared, and for good while stems are off.
+    @State private var stems: StemsStatusModel?
 
     /// The app's one view model, as built at launch. Only tests read this, to
     /// check from inside the test host what that launch did and did not do.
@@ -72,7 +74,7 @@ struct HomeRecApp: App {
             // view that reads it — the whole of RecorderView's body, roughly 47
             // times a second while recording. Out here the ground reads the theme
             // and nothing else, so it stays out of that.
-            RecorderView()
+            RecorderView(stems: stems)
                 .environmentObject(viewModel)
                 .onAppear {
                     // Wire up the menu bar controller with the shared view model
@@ -95,7 +97,10 @@ struct HomeRecApp: App {
                     }
                     // Here, with the menu bar item: until this has run there is
                     // no way to start a take, so there is none to miss.
-                    appDelegate.connectStems(to: viewModel)
+                    appDelegate.connectStems(to: viewModel) { status in
+                        stems = status
+                        appDelegate.menuBarController?.stems = status
+                    }
                 }
                 // `.background` rather than a ZStack sibling, and the distinction
                 // is load-bearing twice over. A background is sized *by* its

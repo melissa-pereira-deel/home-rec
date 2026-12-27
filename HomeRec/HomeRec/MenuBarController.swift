@@ -28,6 +28,13 @@ class MenuBarController: NSObject {
     /// Sparkle (BL-034). Owned here because this is where the overflow menu's
     /// closures are wired, and the updater has to answer "is a take open?".
     private let updater: UpdaterController
+    /// What the popover shows of stems. Nil while they are off, and then the
+    /// popover is built once and never touched again.
+    var stems: StemsStatusModel? {
+        didSet {
+            if stems !== oldValue { fillPopover() }
+        }
+    }
 
     init(viewModel: RecorderViewModel) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -66,10 +73,7 @@ class MenuBarController: NSObject {
         }
 
         // Configure popover
-        let popoverView = MenuBarPopoverView()
-            .environmentObject(viewModel)
-        popover.contentViewController = NSHostingController(rootView: popoverView)
-        popover.contentSize = NSSize(width: 280, height: 240)
+        fillPopover()
         popover.behavior = .transient
         // The popover draws its own chrome and arrow, neither of which SwiftUI can
         // reach. Without this the arrow stays light while the content it points at
@@ -122,6 +126,14 @@ class MenuBarController: NSObject {
                 guard mayInstall else { return }
                 self?.updater.recordingDidEnd()
             }
+    }
+
+    private func fillPopover() {
+        let popoverView = MenuBarPopoverView(stems: stems)
+            .environmentObject(viewModel)
+        popover.contentViewController = NSHostingController(rootView: popoverView)
+        // After the controller, which brings a size of its own.
+        popover.contentSize = NSSize(width: 280, height: 240)
     }
 
     /// Route a status-item click: the overflow menu on right/control-click, the

@@ -13,6 +13,7 @@ to Music, then drag the Desktop take into an editor. Keep the destination, filen
 | Choose a destination for future takes | `RecordingControls` destination menu | Fixed leading `folder` and trailing `chevron.down`. Each conveys a different fact. Hide the duplicate system indicator. | Surface and current folder from the model |
 | Copy the last recording | `RecordedFileView` filename capsule | Text only. The system file icon appears during a drag. Omit handles and folder symbols. | Surface, file URL, optional drag identity |
 | Select the last file in Finder | `RecordedFileView` text button | Text only. No symbol, chevron, ellipsis, background or border. | Same surface and URL, reveal action |
+| See how far the stems of the last recording are, stop them, or try again | `StemsStatusLine` | Text only. A 9 pt `xmark` appears on hover or keyboard focus. | Surface and the stems model |
 | A familiar utility in a tight header | `GlassIconButton` | One required SF Symbol and a required accessible name. Use for Settings or Close. | `systemImage`, `accessibilityLabel`, hint, symbol size, color role, action. Default 12 pt symbol in a 28 pt square. |
 | Quiet text action in Settings | `GlassNavLink` | Text only. | Title, accessibility hint, action. 24 pt plate in a 28 pt target. |
 | Select one recording format | `GlassChip` | Text only. Selection carries the state. | Title, `isSelected`, help, action |
@@ -40,22 +41,23 @@ and `RecorderViewModel` environment object. The caller chooses only the surface.
 ```swift
 // RecorderView
 if viewModel.showsRecordingControls {
-    RecordingControls(compact: false)
+    RecordingControls(compact: false, stems: stems)
 }
 
 // MenuBarPopoverView
 if viewModel.showsRecordingControls {
-    RecordingControls(compact: true)
+    RecordingControls(compact: true, stems: stems)
 }
 ```
 
 | Prop or model input | Contract |
 |---|---|
 | `compact: Bool` | Required on both views. Pass the same value through to the file action. Use true only for the menu bar popover. |
+| `stems: StemsStatusModel?` | Nil while stems are off, and the controls are then as if stems did not exist. Pass it on without reading it: only `StemsStatusLine` may, or every new percent redraws the recording UI. |
 | `saveLocationName`, `hasCustomSaveLocation`, `unavailableFolderName` | Show the effective folder. During fallback, identify the unavailable folder inside the menu and in the help text. Keep Reset to Desktop available while a custom choice is saved. Keep “Save to” fixed. Truncate only the folder name in the middle on one line. |
 | `url: URL` | Pass `lastRecordingURL` when present. It supplies the filename for accessibility and details. |
 | `drag: RecordingDrag?` | Pass `model.recordingDrag` unchanged. A nil value leaves reveal available. Never synthesize eligibility from a remembered path. |
-| `reveal: () -> Void` | Call `model.revealInFinder()` once for the same file. A drag must never invoke it. |
+| `reveal: () -> Void` | Call `model.revealInFinder(with:)` once for the same file, with the finished stems folder if there is one. A drag must never invoke it. |
 
 Keep labels, icons, font, padding, color, shape, gaps and tooltip timing inside
 these components. Avoid per-screen overrides, separate gesture handlers, extra
@@ -80,6 +82,10 @@ between control frames, independent of the visible height of the text.
 | Gap from filename group to Finder target | 4 | 4 |
 | Finder label, Archivo medium | 12 | 11 |
 | Finder hit height / horizontal inset per side | 28 / 8 | 28 / 8 |
+| Gap from Finder target to stems line | 4 | 4 |
+| Stems line height / room for the ✕ on each side | 28 / 28 | 28 / 28 |
+| Stems text, regular Archivo / Try again, medium | 11.5 / 12 | 10.5 / 11 |
+| Gap from stems text to Try again | 8 | 8 |
 | Minimum controls stack height | 132 when recording is available, otherwise content height | Content height |
 
 Center the filename directly above Show in Finder. Keep the space between
@@ -96,6 +102,35 @@ label in type size and uses quieter ink. Keep the full 28 pt hit height even
 for short names. Increase Contrast raises the resting filename and Finder
 opacities to 78% and 90% respectively. Only a draggable file brightens on
 hover. Keep the hover lift independent of tooltip placement.
+
+### Stems line
+
+One line at most, third in the stack, and only while there is something to say.
+Reserve no space for it. The window has room below, and the popover grows by
+32 pt and shrinks back, so Record and everything above the line stay where they
+are. Every word comes from [StemsCopy](../HomeRec/HomeRec/Stems/StemsCopy.swift).
+Letter the text like the filename and **Try again** like Show in Finder, in the
+same inks. Use fixed-width digits so a new percent doesn't shift the text. Add
+no color, bar, badge or animation.
+
+| State | Line | Buttons |
+|---|---|---|
+| Waiting, being made, paused | “Stems waiting”, “Stems 34%”, “Stems paused on battery” | ✕ |
+| Failed, or no space | “Stems failed”, “No space for stems” | Try again, ✕ |
+| Finished, cancelled, or never queued | None | None |
+
+The ✕ drops the stems of this recording only. It appears while the pointer is
+over the line or the keyboard is on one of its buttons, in room that is always
+kept for it, so the text stays centered and still. Keep it in the view at rest,
+only invisible, or the keyboard can't reach it.
+
+Hide the line without recording permission, so that it can't move the
+permission buttons. It goes with the rest of the group during a recording.
+
+When the stems are finished the line goes away, and **Show in Finder** selects
+the recording and its stems folder. If the folder has been moved or deleted,
+select the recording alone and report nothing. Dragging the filename always
+copies the recording alone.
 
 ### Filename length
 
@@ -145,6 +180,13 @@ element. Keep the [AppKit overlay](../HomeRec/HomeRec/RecordedFileView.swift)
 hidden from accessibility. The separate Finder button has the filename as its
 value and a reveal-only hint. The menu's accessible name includes the destination.
 
+The stems line is one element named “Stems”. Its value is the state, with
+progress in steps of 10%, and its hint is the tooltip. It always has a “Cancel
+stems for this recording” action, because VoiceOver can't bring out the ✕. Keep
+the tooltip on the text: on the whole line it would replace the hint of Try
+again. “Stems saved” is spoken once, by the window or the popover, whichever is
+on screen. If neither is, it is not spoken later.
+
 ### File details
 
 The [tooltip](../HomeRec/HomeRec/RecordingTooltip.swift) waits 320 ms after filename hover
@@ -161,5 +203,7 @@ edges. Dismiss on loss of both hover and focus, mouse down or removal.
 
 Check both surfaces against the [manual checklist](manual-acceptance.md) and
 [recording file tests](../HomeRec/HomeRecTests/RecordedFileViewTests.swift).
+For the stems line, look at every state with its
+[snapshots](../HomeRec/HomeRecTests/Stems/StemsStatusLineSnapshots.swift).
 Update this page with any change to the public inputs, appearance, eligibility
 or gesture rules. Keep sample files and demo commands out of release builds.

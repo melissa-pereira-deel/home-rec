@@ -1,0 +1,559 @@
+//
+//  StemsStatusModel.swift
+//  HomeRec
+//
+//  What the two stems surfaces show, and what their controls do. The Settings
+//  section reads `settings`, the line under a recording reads `recording`, and
+//  neither needs any other stems type.
+//
+//  The model manager and the job queue know far more than is on screen, and
+//  report it several times a second while they work. This turns it into two
+//  small values, by two pure functions, and changes one only when what it says
+//  has changed.
+//
+//  `@Observable`, and not an `ObservableObject` like the recorder: a view then
+//  follows only the properties its body reads. The recording UI passes this
+//  object down without reading it, so stems at work never redraw it, and a
+//  percent on the line doesn't redraw Settings.
+//
+//  Nothing here touches a file, a volume or the recorder's work. While a take
+//  is recorded no stems are made. Only a download already under way goes on,
+//  and no view that follows it is on screen then.
+//
+
+import AppKit
+import Combine
+import Foundation
+import Observation
+
+// MARK: - Settings
+
+/// The Settings section.
+nonisolated enum StemsSettingsStatus: Equatable, Sendable {
+    /// No section, and no gap where it would be: this Mac can't split stems, or
+    /// it has not said yet, or there is no model to offer.
+    case hidden
+    /// Whether a model is installed can't be told yet, normally because another
+    /// running copy of the app has the stems folder. Neither chip is lit.
+    case notKnownYet
+    case off
+    /// On was clicked, and there is a model to download first. Off is still lit.
+    case consent(StemsConsent)
+    case on(StemsModelProgress)
+
+    /// The lit chip: On, Off, or neither.
+    var isOn: Bool? {
+        switch self {
+        case .hidden, .notKnownYet: nil
+        case .off, .consent: false
+        case .on: true
+        }
+    }
+
+    /// The status under the chips.
+    var text: String? {
+        guard case .on(let progress) = self else { return nil }
+        switch progress {
+        case .ready: return nil
+        case .downloading(let percent): return StemsCopy.downloading(percent)
+        case .settingUp: return StemsCopy.settingUp
+        case .failed(.download): return StemsCopy.downloadFailed
+        case .failed(.noConnection): return StemsCopy.noConnection
+        case .failed(.notEnoughSpace): return StemsCopy.notEnoughSpace
+        }
+    }
+
+    /// VoiceOver's value for the section, whose label is `StemsCopy.spokenLabel`.
+    var spokenValue: String? {
+        switch self {
+        case .hidden, .notKnownYet: nil
+        case .off: StemsCopy.off
+        case .consent(let consent): consent.spokenValue
+        case .on(.ready): StemsCopy.on
+        case .on(.downloading(let percent)): StemsCopy.spokenDownloading(percent)
+        case .on(.settingUp): StemsCopy.spokenSettingUp
+        case .on(.failed(.download)): StemsCopy.spokenDownloadFailed
+        case .on(.failed(.noConnection)): StemsCopy.spokenNoConnection
+        case .on(.failed(.notEnoughSpace)): StemsCopy.spokenNotEnoughSpace
+        }
+    }
+
+    /// Setting up has no ✕: it takes seconds, and Off stops it.
+    var offersCancel: Bool {
+        if case .on(.downloading) = self { return true }
+        return false
+    }
+
+    var offersTryAgain: Bool {
+        if case .on(.failed) = self { return true }
+        return false
+    }
+}
+
+/// How far the model is, with Stems on.
+nonisolated enum StemsModelProgress: Equatable, Sendable {
+    case ready
+    case downloading(StemsPercent)
+    case settingUp
+    case failed(StemsModelProblem)
+}
+
+nonisolated enum StemsModelProblem: Equatable, Sendable {
+    /// Anything Try again may help with, a damaged archive included.
+    case download
+    case noConnection
+    case notEnoughSpace
+}
+
+/// What the user is asked to agree to before the first download.
+nonisolated struct StemsConsent: Equatable, Sendable {
+    let explanation = StemsCopy.consent
+    /// The model's own sentence. Its link is `StemsCopy.readTheTerms`.
+    let terms: String
+    let downloadTitle: String
+    let spokenDownloadTitle: String
+    let spokenValue: String
+
+    init(_ entry: ModelEntry) {
+        terms = entry.licence.statement
+        downloadTitle = StemsCopy.download(bytes: entry.archiveBytes)
+        spokenDownloadTitle = StemsCopy.spokenDownload(bytes: entry.archiveBytes)
+        spokenValue = StemsCopy.spokenDownloadAvailable(bytes: entry.archiveBytes)
+    }
+}
+
+nonisolated extension StemsSettingsStatus {
+    /// Everything the section depends on.
+    struct Facts: Equatable, Sendable {
+        /// False too while this Mac has not been asked.
+        var canSplitStems: Bool
+        /// Nil until the store has been read.
+        var model: ModelInstallState?
+        var isWanted: Bool
+        var isDownloadOffered: Bool
+        /// The model being asked about, while consent is open.
+        var asking: ModelEntry?
+    }
+
+    init(_ facts: Facts) {
+        guard facts.canSplitStems else { self = .hidden; return }
+        guard let model = facts.model else { self = .notKnownYet; return }
+        switch model {
+        case .unavailable:
+            self = .hidden
+        case .notInstalled:
+            // Off, whatever is wanted: On over a missing model would promise
+            // stems that never come.
+            self = facts.asking.map { .consent(StemsConsent($0)) } ?? .off
+        case .downloading(let received, let total):
+            self = facts.isWanted ? .on(.downloading(StemsPercent(received: received, total: total))) : .off
+        case .preparing:
+            self = facts.isWanted ? .on(.settingUp) : .off
+        case .installed:
+            self = facts.isWanted ? .on(.ready) : .off
+        case .failed(let failure):
+            if let asking = facts.asking {
+                self = .consent(StemsConsent(asking))
+            } else if facts.isWanted {
+                self = .on(.failed(StemsModelProblem(failure)))
+            } else {
+                self = facts.isDownloadOffered ? .off : .hidden
+            }
+        }
+    }
+}
+
+nonisolated extension StemsModelProblem {
+    init(_ failure: ModelInstallFailure) {
+        switch failure {
+        case .offline: self = .noConnection
+        case .noSpace: self = .notEnoughSpace
+        case .integrity, .other: self = .download
+        }
+    }
+}
+
+// MARK: - The last recording
+
+/// The recording shown under the Record button, as far as stems go.
+nonisolated enum StemsRecordingStatus: Equatable, Sendable {
+    case nothing
+    case line(StemsLine)
+    /// Finished. No line; Show in Finder selects this folder too. It is where
+    /// the stems were put, which the recording's name alone doesn't tell.
+    case saved(folder: URL)
+}
+
+/// The line under Show in Finder. It always offers a ✕.
+nonisolated enum StemsLine: Equatable, Sendable {
+    /// Behind another recording, or next and about to start.
+    case waiting(isBehindAnother: Bool)
+    case making(StemsPercent)
+    case paused(StemsLinePause)
+    case failed
+    case noSpace(requiredBytes: Int64)
+
+    var text: String {
+        switch self {
+        case .waiting: StemsCopy.waiting
+        case .making(let percent): StemsCopy.making(percent)
+        case .paused(.battery): StemsCopy.pausedOnBattery
+        case .paused(.lowPowerMode): StemsCopy.pausedInLowPowerMode
+        case .paused(.busyOrHot): StemsCopy.paused
+        case .failed: StemsCopy.failed
+        case .noSpace: StemsCopy.noSpace
+        }
+    }
+
+    var tooltip: String? {
+        switch self {
+        case .waiting(let isBehindAnother): isBehindAnother ? StemsCopy.waitingTooltip : nil
+        case .making, .failed: nil
+        case .paused(.battery): StemsCopy.pausedOnBatteryTooltip
+        case .paused(.lowPowerMode): StemsCopy.pausedInLowPowerModeTooltip
+        case .paused(.busyOrHot): StemsCopy.pausedTooltip
+        case .noSpace(let bytes): StemsCopy.noSpaceTooltip(requiredBytes: bytes)
+        }
+    }
+
+    /// VoiceOver's value for the line, whose label is `StemsCopy.spokenLabel`.
+    var spokenValue: String {
+        switch self {
+        case .waiting: StemsCopy.spokenWaiting
+        case .making(let percent): StemsCopy.spokenPercent(percent)
+        case .paused(.battery): StemsCopy.spokenPausedOnBattery
+        case .paused(.lowPowerMode): StemsCopy.spokenPausedInLowPowerMode
+        case .paused(.busyOrHot): StemsCopy.spokenPaused
+        case .failed: StemsCopy.spokenFailed
+        case .noSpace: StemsCopy.spokenNotEnoughSpace
+        }
+    }
+
+    var offersTryAgain: Bool {
+        switch self {
+        case .failed, .noSpace: true
+        case .waiting, .making, .paused: false
+        }
+    }
+}
+
+/// Why the line says paused. Only what the user can end has a name.
+nonisolated enum StemsLinePause: Equatable, Sendable {
+    case battery, lowPowerMode, busyOrHot
+}
+
+nonisolated extension StemsRecordingStatus {
+    /// - Parameters:
+    ///   - job: the queue's status for the recording on show, and no other.
+    ///   - isBehindAnother: whether another recording's job comes before it.
+    init(job: StemJobStatus, isBehindAnother: Bool, canSplitStems: Bool) {
+        guard canSplitStems else { self = .nothing; return }
+        switch job {
+        case .none: self = .nothing
+        case .queued: self = .line(.waiting(isBehindAnother: isBehindAnother))
+        case .running(let fraction): self = .line(.making(StemsPercent(fraction: fraction)))
+        // Record is on screen then, and nothing else should be.
+        case .paused(.recording): self = .nothing
+        case .paused(.battery): self = .line(.paused(.battery))
+        case .paused(.lowPowerMode): self = .line(.paused(.lowPowerMode))
+        case .paused(.sleep), .paused(.thermal), .paused(.memoryPressure): self = .line(.paused(.busyOrHot))
+        case .failed(.engine), .failed(.writeFailed): self = .line(.failed)
+        case .failed(.insufficientSpace(let bytes)): self = .line(.noSpace(requiredBytes: bytes))
+        case .done(let folder): self = .saved(folder: folder)
+        }
+    }
+}
+
+// MARK: - The model
+
+/// One for the whole app, made by `StemsComponents` and shared by the window
+/// and the menu-bar popover. Where stems don't exist there is none.
+@MainActor
+@Observable
+final class StemsStatusModel {
+
+    /// The user's choice, kept by whoever owns the preference.
+    struct Preference {
+        /// Whether Stems should be on, with or without a model to do it.
+        var isOn: @MainActor () -> Bool
+        /// Stores the choice and applies it.
+        var set: @MainActor (Bool) -> Void
+    }
+
+    private(set) var settings = StemsSettingsStatus.hidden
+    private(set) var recording = StemsRecordingStatus.nothing
+    /// Goes up when the stems of the recording on show are finished, while this
+    /// app watched. The moment to call `claimSavedAnnouncement()`.
+    private(set) var savedCount = 0
+
+    /// The line under Show in Finder, when there is one.
+    var line: StemsLine? {
+        if case .line(let line) = recording { return line }
+        return nil
+    }
+
+    /// What Show in Finder selects beside the recording, when there is one. It
+    /// may have been moved or deleted since.
+    var savedFolder: URL? {
+        if case .saved(let folder) = recording { return folder }
+        return nil
+    }
+
+    @ObservationIgnored private let models: ModelManager
+    @ObservationIgnored private let queue: StemJobQueue
+    @ObservationIgnored private let preference: Preference
+    @ObservationIgnored private let canSplitStems: @MainActor () -> Bool
+    @ObservationIgnored private let openURL: @MainActor (URL) -> Void
+
+    /// The recording on show.
+    @ObservationIgnored private var take: URL?
+    /// The model consent is open for: what is agreed to is what is downloaded.
+    @ObservationIgnored private var asking: ModelEntry? {
+        didSet { if asking != oldValue { isReadingTerms = false } }
+    }
+    /// The terms were opened from consent, which has not been closed since.
+    @ObservationIgnored private var isReadingTerms = false
+    @ObservationIgnored private var settingsCloseCount = 0
+    /// The model the user agreed to since launch. Try again asks no second time
+    /// for it, and never starts any other without asking.
+    @ObservationIgnored private var agreedTo: ModelEntry?
+    /// The job of the recording on show was last seen waiting or running.
+    @ObservationIgnored private var isUnderWay = false
+    @ObservationIgnored private var isSavedUnclaimed = false
+    @ObservationIgnored private var isActing = false
+    @ObservationIgnored private var isRefreshScheduled = false
+    @ObservationIgnored private var subscriptions: Set<AnyCancellable> = []
+
+    init(models: ModelManager, queue: StemJobQueue, preference: Preference,
+         canSplitStems: @escaping @MainActor () -> Bool, openURL: @escaping @MainActor (URL) -> Void) {
+        self.models = models
+        self.queue = queue
+        self.preference = preference
+        self.canSplitStems = canSplitStems
+        self.openURL = openURL
+    }
+
+    /// Starts following the two objects and the recording on show.
+    func follow(lastRecording: some Publisher<URL?, Never>) {
+        guard subscriptions.isEmpty else { return }
+        // Its value is set by the time it is delivered.
+        models.statePublisher.sink { [weak self] _ in
+            MainActor.assumeIsolated { self?.refresh() }
+        }.store(in: &subscriptions)
+        queue.objectWillChange.sink { [weak self] _ in
+            MainActor.assumeIsolated { self?.scheduleRefresh() }
+        }.store(in: &subscriptions)
+        // In the same turn, so that one recording's stems are never shown under
+        // another's name. The publisher speaks before its property changes,
+        // which is why the value is taken from it.
+        lastRecording.sink { [weak self] url in
+            MainActor.assumeIsolated { self?.show(url) }
+        }.store(in: &subscriptions)
+    }
+
+    // MARK: Following
+
+    private func show(_ url: URL?) {
+        if url != take {
+            take = url
+            isUnderWay = false
+            isSavedUnclaimed = false
+        }
+        refresh()
+    }
+
+    /// The queue announces a change before making it, and several may come in
+    /// one turn: it is read once, after the turn.
+    private func scheduleRefresh() {
+        guard !isRefreshScheduled else { return }
+        isRefreshScheduled = true
+        Task { [weak self] in
+            self?.isRefreshScheduled = false
+            self?.refresh()
+        }
+    }
+
+    /// Reads everything again and publishes what is different. For a change
+    /// that neither object announces: this Mac's answer, or the preference.
+    func refresh() {
+        // An action's own steps pass through states that nobody should see.
+        guard !isActing else { return }
+        refreshSettings()
+        refreshRecording()
+    }
+
+    private func refreshSettings() {
+        let state = models.isStateKnown ? models.state : nil
+        switch state {
+        case .notInstalled, .failed: break
+        // Nothing left to ask, and the question must not come back later.
+        case .unavailable, .downloading, .preparing, .installed, nil: asking = nil
+        }
+        let new = StemsSettingsStatus(.init(
+            canSplitStems: canSplitStems(),
+            model: state,
+            isWanted: preference.isOn(),
+            isDownloadOffered: models.offeredEntry != nil,
+            asking: asking
+        ))
+        if new != settings { settings = new }
+    }
+
+    private func refreshRecording() {
+        let job = take.map(queue.status) ?? .none
+        let new = StemsRecordingStatus(job: job, isBehindAnother: isTakeBehindAnother, canSplitStems: canSplitStems())
+        if new != recording { recording = new }
+
+        // Only stems seen being made are news. A finished job is remembered
+        // for the next launch, which has nothing to announce.
+        switch job {
+        case .queued, .running, .paused:
+            isUnderWay = true
+        case .done where isUnderWay:
+            isUnderWay = false
+            isSavedUnclaimed = true
+            savedCount += 1
+        case .none, .failed, .done:
+            isUnderWay = false
+        }
+    }
+
+    private var isTakeBehindAnother: Bool {
+        let next = queue.jobs.first { job in
+            queue.currentAttempt.map { $0.jobID == job.id } ?? (job.phase == .queued)
+        }
+        guard let take, let next else { return false }
+        return next.takePath != StemPath.canonical(take)
+    }
+
+    /// Runs one user action, and shows its result before returning.
+    private func act(_ body: () -> Void) {
+        isActing = true
+        body()
+        isActing = false
+        refresh()
+    }
+
+    // MARK: Settings actions
+
+    /// The On chip. With a model on this Mac Stems is on at once, for new
+    /// recordings; without one this only opens consent.
+    func chooseOn() {
+        guard settings == .off else { return }
+        act {
+            if models.isModelInstalled {
+                preference.set(true)
+            } else {
+                asking = models.offeredEntry
+            }
+        }
+    }
+
+    /// The Off chip. Closes consent, stops a download or the setting up, and
+    /// drops every job. The model and finished stems stay.
+    func chooseOff() {
+        act {
+            asking = nil
+            // First, so that the queue is cleared because of the user's choice
+            // and not because the cancelled model went away.
+            preference.set(false)
+            // With a model installed, what may be in progress is its warm-up,
+            // which the preference has just dealt with.
+            if !models.isModelInstalled { models.cancel() }
+        }
+    }
+
+    /// The Download button in consent. Stems is on from here, through the
+    /// download, the setting up and any failure.
+    func confirmDownload() {
+        guard case .consent = settings, let entry = asking else { return }
+        act { startDownload(of: entry) }
+    }
+
+    /// The ✕ beside the download. The same as Off: nothing would be on.
+    func cancelDownload() {
+        guard settings.offersCancel else { return }
+        chooseOff()
+    }
+
+    /// Try again after a failed download.
+    ///
+    /// Without asking for a model agreed to since launch. A failure left from
+    /// before that may only be a store that could not be read, so that is read
+    /// again first; if a download is what it takes, consent opens, unless
+    /// Settings was closed meanwhile: it would be there, unasked for, next time.
+    ///
+    /// - Returns: that reading, or nil if there was none to do.
+    @discardableResult
+    func tryDownloadAgain() -> Task<Void, Never>? {
+        guard settings.offersTryAgain else { return nil }
+        if let agreedTo, agreedTo == models.offeredEntry {
+            act { startDownload(of: agreedTo) }
+            return nil
+        }
+        let closeCount = settingsCloseCount
+        return Task {
+            await models.refresh()
+            act {
+                if case .failed = models.state, settings.offersTryAgain, closeCount == settingsCloseCount {
+                    asking = models.offeredEntry
+                }
+            }
+        }
+    }
+
+    /// The terms link in consent, in the user's browser. The browser comes
+    /// forward and Settings closes by itself, so consent stays open for the
+    /// user to come back to.
+    func openTerms() {
+        guard case .consent = settings, let asking else { return }
+        isReadingTerms = true
+        openURL(asking.licence.url)
+    }
+
+    /// The Settings popover closed. Consent closes with it, except the first
+    /// time after the terms were opened; a download goes on.
+    func settingsDidClose() {
+        settingsCloseCount += 1
+        guard asking != nil else { return }
+        guard !isReadingTerms else {
+            isReadingTerms = false
+            return
+        }
+        act { asking = nil }
+    }
+
+    /// The preference is stored only once a download has begun: with no model
+    /// and none on its way, On is taken back as soon as it is stored.
+    private func startDownload(of entry: ModelEntry) {
+        models.startDownload(entry)
+        guard case .downloading = models.state else { return }
+        asking = nil
+        agreedTo = entry
+        preference.set(true)
+    }
+
+    // MARK: Line actions
+
+    /// The ✕ on the line: this recording gets no stems. On a failure, takes the
+    /// line away. No other recording is affected.
+    func cancelStems() {
+        guard let take else { return }
+        act { queue.cancel(mix: take) }
+    }
+
+    /// Try again on the line. Only a job that failed is queued again.
+    func tryStemsAgain() {
+        guard let take else { return }
+        act { queue.retry(mix: take) }
+    }
+
+    /// What VoiceOver should say now that the stems are finished: once for each
+    /// `savedCount`, whichever surface asks first, and nil after that. Call it
+    /// when `savedCount` changes, and only from a surface that is on screen.
+    func claimSavedAnnouncement() -> String? {
+        guard isSavedUnclaimed else { return nil }
+        isSavedUnclaimed = false
+        return StemsCopy.spokenSaved
+    }
+}
