@@ -287,8 +287,8 @@ struct StemsStatusWiringTests {
         let rig = try StemsAppRig()
         defer { Task { await rig.tearDown() } }
         await rig.launch()
-        weak var components = rig.components
-        weak var status = rig.components.status
+        weak let components = rig.components
+        weak let status = rig.components.status
         rig.forgetLaunch()
         await waitUntil("the components to go") { components == nil && status == nil }
     }
