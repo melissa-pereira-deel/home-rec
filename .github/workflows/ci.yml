@@ -9,7 +9,7 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# Pin the toolchain; do not inherit it. Both jobs read this, so they cannot
+# Pin the toolchain; do not inherit it. Every Mac job reads this, so they cannot
 # drift apart, and `sudo xcode-select` is no longer needed.
 #
 # The macos-15 image's default `/Applications/Xcode.app` is **16.4 (Swift
@@ -58,10 +58,9 @@ jobs:
     runs-on: macos-26
     # Without this, GitHub's default is SIX HOURS. A single hung test then
     # quietly consumes the runner budget and leaves no log to diagnose from.
-    # Both passes run one test at a time, the sanitizer one several times
-    # slower, so this is headroom over minutes, not a target. A single stuck
-    # test is ended much sooner by the per-test allowance below.
-    timeout-minutes: 45
+    # The pass takes about 10 minutes, so this is headroom, not a target. A
+    # single stuck test is ended much sooner by the per-test allowance below.
+    timeout-minutes: 30
 
     steps:
       - name: Checkout
@@ -101,6 +100,38 @@ jobs:
             -default-test-execution-time-allowance 120 \
             -resultBundlePath TestResults-functional.xcresult \
             CODE_SIGNING_ALLOWED=NO
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: TestResults-functional.xcresult
+          if-no-files-found: ignore
+
+  thread-sanitizer:
+    name: Thread Sanitizer
+    # The same suite, under the sanitizer. A job of its own because it needs a
+    # build of its own anyway, and running it after the functional pass made a
+    # PR wait for the sum of the two (9 and 17 minutes) instead of the longer.
+    # It also runs now when a functional test fails, which it used not to.
+    runs-on: macos-26
+    # About 18 minutes; see `unit-tests` for why there is a limit at all.
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Toolchain
+        # Reports only; the selection is `DEVELOPER_DIR` above. The version
+        # belongs in the log of every run: this job's last failure was a
+        # toolchain mismatch, and it was diagnosable only because the old step
+        # printed one.
+        run: |
+          xcodebuild -version
+          swift --version
+          ls /Applications | grep '^Xcode'
 
       - name: Run unit tests (Thread Sanitizer, advisory)
         # ADVISORY (continue-on-error): a race report must not fail the PR, but
@@ -165,10 +196,8 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: test-results
-          path: |
-            TestResults.xcresult
-            TestResults-functional.xcresult
+          name: thread-sanitizer-results
+          path: TestResults.xcresult
           if-no-files-found: ignore
 
   release-build:
