@@ -280,6 +280,13 @@ below. A Debug build cannot answer it.
       and drag the last filename again. Then start and stop an M4A at once and
       eject again. The suite does this on disk images,
       never on a physical drive.
+- [ ] **The drive pulled out during a take (BL-192)** — on a USB stick with
+      nothing else on it, record an M4A and pull the stick out while sound is
+      playing. One message, no crash, and the next take records. The suite
+      forces the volume off on disk images, never a physical drive.
+- [ ] **A take with the display asleep (BL-196)** — record 3 minutes: a minute
+      of music, a minute of silence, then music, with the display asleep
+      throughout. The length matches the clock and there are no gaps.
 - [ ] **A drive that comes back (BL-186a)** — with the last recording on a USB
       drive and the window and popover open in turn, unplug the drive: the
       filename goes without a click or a message. Plug it in: it comes back
