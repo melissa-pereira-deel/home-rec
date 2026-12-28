@@ -33,6 +33,8 @@ nonisolated final class FileSystemProbe: @unchecked Sendable {
     private var unfinalized: Set<String> = []
     private var mainThreadCalls = 0
     private var time: TimeInterval = 0
+    private var unpluggedDrives: Set<String> = []
+    private var isExternal = false
     private var sweepCalls: [(directories: [URL], excluding: Set<URL>)] = []
     private var listedSweepCalls: [[URL]] = []
     /// Run the real sweeper after recording the call.
@@ -73,6 +75,21 @@ nonisolated final class FileSystemProbe: @unchecked Sendable {
     /// can have taken any time without a test waiting for it.
     func advance(by seconds: TimeInterval) { condition.withLock { time += seconds } }
 
+    /// Takes a folder's drive away, or brings it back. Its files stay on disk,
+    /// unseen.
+    func setUnplugged(_ isUnplugged: Bool, drive: URL) {
+        condition.withLock {
+            if isUnplugged { unpluggedDrives.insert(drive.path) } else { unpluggedDrives.remove(drive.path) }
+        }
+    }
+
+    func isUnplugged(_ path: String) -> Bool {
+        condition.withLock { unpluggedDrives.contains { path.hasPrefix($0 + "/") } }
+    }
+
+    /// Everything is on a drive that could be unplugged.
+    func setExternal() { condition.withLock { isExternal = true } }
+
     var identityReadCount: Int { condition.withLock { identityReads } }
     var headerReadCount: Int { condition.withLock { headerReads } }
     /// Takes whose header says they were never finalized.
@@ -97,7 +114,7 @@ nonisolated final class FileSystemProbe: @unchecked Sendable {
                     identityReads += 1
                     if !noteCall() { while held { condition.wait() } }
                 }
-                return FileIdentity(atPath: path)
+                return isUnplugged(path) ? nil : FileIdentity(atPath: path)
             },
             isUnfinalized: { [self] path, format in
                 let isListed = condition.withLock {
@@ -134,7 +151,9 @@ nonisolated final class FileSystemProbe: @unchecked Sendable {
                 let isHeld = condition.withLock { held || headersHeld } || isHeldElsewhere()
                 return isHeld ? identityTimeout : Self.unhurried
             },
-            uptime: { [self] in condition.withLock { time } }
+            uptime: { [self] in condition.withLock { time } },
+            isUnplugged: { [self] in isUnplugged($0) },
+            isOnExternalDrive: { [self] _ in condition.withLock { isExternal } }
         )
     }
 }

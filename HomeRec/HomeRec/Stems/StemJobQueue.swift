@@ -116,8 +116,11 @@ protocol StemJobRunning: AnyObject {
 /// The result of reading a take's identity off the main actor.
 nonisolated enum StemIdentityRead: Equatable, Sendable {
     case found(FileIdentity)
-    /// No regular file at the path.
+    /// Its drive is here, with no regular file at the path.
     case missing
+    /// Its drive is unplugged, or could not say. The take may well be there
+    /// next time, so nothing is dropped for it.
+    case away
     /// The volume did not answer within `StemQueueFileSystem.identityTimeout`.
     case timedOut
 }
@@ -148,6 +151,24 @@ nonisolated struct StemQueueFileSystem: Sendable {
     /// Seconds on a monotonic clock, read on the thread that makes a call, to
     /// tell how long the volume took to answer.
     var uptime: @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    /// Whether a path is on an external drive that is not connected.
+    var isUnplugged: @Sendable (String) -> Bool = { SavedFileCheck.isOnUnpluggedDrive($0) }
+    /// Whether a path is on a drive that can be unplugged, connected or not.
+    var isOnExternalDrive: @Sendable (String) -> Bool = { $0.hasPrefix("/Volumes/") }
+
+    /// What is at a take's path now. Blocking.
+    func look(atPath path: String) -> StemIdentityRead {
+        var current: FileIdentity?
+        let answer = SavedFileCheck(isUnplugged: isUnplugged).find(path) {
+            current = identity(path)
+            return current == nil ? nil : true
+        }
+        switch answer {
+        case .here: return current.map(StemIdentityRead.found) ?? .missing
+        case .away: return .away
+        case .gone: return .missing
+        }
+    }
 
     static let live = StemQueueFileSystem(
         identity: { FileIdentity(atPath: $0) },
@@ -197,7 +218,7 @@ nonisolated enum StemsBackgroundIO {
             }
             DispatchQueue.global(qos: .utility).async {
                 let started = fileSystem.uptime()
-                let read = fileSystem.identity(path).map(StemIdentityRead.found) ?? .missing
+                let read = fileSystem.look(atPath: path)
                 answer(read, fileSystem.uptime() - started)
             }
             DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout) {
@@ -265,6 +286,14 @@ final class StemJobQueue: ObservableObject {
     /// attempt's, and any finished one held to commit later. A sweep must
     /// spare them.
     private(set) var temporaryDirectoriesInUse: Set<URL> = []
+    /// Volumes macOS is about to unmount. Nothing on them is opened.
+    private var volumesBeingEjected: Set<String> = []
+    /// Folders this process made and could not delete, because their drive was
+    /// gone or going. Also in `pendingCleanup`.
+    private var foldersLeftBehind: Set<String> = []
+    /// Jobs whose drive was away when they were last looked at. For showing
+    /// alone: whether one may run is asked again each time.
+    @Published private(set) var awayJobIDs: Set<UUID> = []
 
     weak var runner: (any StemJobRunning)?
 
@@ -363,12 +392,53 @@ final class StemJobQueue: ObservableObject {
             jobs[index].identity = identity
             persist()
             if isLoaded { runner?.jobsDidBecomeRunnable() }
+        case .away:
+            // Unplugged as the take closed. `drivesDidChange` asks again.
+            break
         case .missing, .timedOut:
             let job = jobs.remove(at: index)
             lastOutcome = StemLastOutcome(.skipped, reason: "ineligible", date: dependencies.now())
             persist()
             StemsLogEvent.skip.log(["job": StemsLogEvent.id(job.id), "reason": "ineligible"])
         }
+    }
+
+    // MARK: - Drives that come and go
+
+    /// A volume was mounted or unmounted: jobs that waited for one may run.
+    /// What an attempt left on it goes first, to make room for the next one.
+    func drivesDidChange() async {
+        await removeFoldersLeftBehind()
+        for job in jobs where job.phase == .queued && job.identity == nil { resolveIdentity(of: job) }
+        if isLoaded { runner?.jobsDidBecomeRunnable() }
+    }
+
+    /// This process's own folders are deleted at once. Listed ones from before
+    /// it may be another running copy's, so they are swept under its rules.
+    private func removeFoldersLeftBehind() async {
+        guard isLoaded, !isLockedByNewerVersion else { return }
+        let inUse = temporaryDirectoriesInUse
+        let ours = foldersLeftBehind
+        let listed = pendingCleanup.map { URL(fileURLWithPath: $0, isDirectory: true) }.filter { !inUse.contains($0) }
+        guard !listed.isEmpty else { return }
+        let fileSystem = dependencies.fileSystem
+        let removed: [URL] = await StemsBackgroundIO.run(timeout: fileSystem.identityTimeout, orElse: []) {
+            let reachable = listed.filter { !fileSystem.isUnplugged($0.path) }
+            for folder in reachable where ours.contains(folder.path) { StemLayout.discardTemporaryDirectory(at: folder) }
+            fileSystem.sweepListed(reachable, inUse)
+            return reachable.filter { StemLayout.isDeleted($0) && !fileSystem.isUnplugged($0.path) }
+        }
+        removed.forEach { clearPendingCleanup($0) }
+    }
+
+    /// Between macOS asking to unmount a volume and its being gone, or staying
+    /// after all, no attempt opens anything on it.
+    func setBeingEjected(_ isBeingEjected: Bool, volume: String) {
+        if isBeingEjected { volumesBeingEjected.insert(volume) } else { volumesBeingEjected.remove(volume) }
+    }
+
+    func isBeingEjected(_ path: String) -> Bool {
+        volumesBeingEjected.contains { StemPath.isPath(path, onVolume: $0) }
     }
 
     // MARK: - Launch
@@ -413,6 +483,8 @@ final class StemJobQueue: ObservableObject {
         var wasOff = false
         /// Jobs still matching their take, identity filled in, in file order.
         var kept: [StemJob] = []
+        /// Those of them whose drive is away.
+        var away: Set<UUID> = []
         /// Waiting jobs whose take moved, was deleted or was replaced.
         var moved: [StemJob] = []
         var pendingCleanup: [String] = []
@@ -452,7 +524,9 @@ final class StemJobQueue: ObservableObject {
         // stays listed for the next launch: another running copy may own it.
         // Anything else still there (a file, a link) is not the queue's to
         // delete, and is forgotten.
-        let remaining = listed.filter { fileSystem.isRealDirectory($0) }
+        // One on a drive that is away stays listed too, or it would be left on
+        // that drive for good.
+        let remaining = listed.filter { fileSystem.isRealDirectory($0) || fileSystem.isUnplugged($0) }
 
         var scan = LaunchScan(result: result, wasOff: saveDirectory == nil, pendingCleanup: remaining,
                               cleanupChanged: remaining != file.pendingCleanup)
@@ -461,9 +535,17 @@ final class StemJobQueue: ObservableObject {
             return scan
         }
         for job in file.jobs {
-            guard let identity = confirmedIdentity(of: job, using: fileSystem) else {
+            let identity: FileIdentity
+            switch confirm(job, using: fileSystem) {
+            case .away:
+                scan.kept.append(job)
+                scan.away.insert(job.id)
+                continue
+            case .moved:
                 if job.phase == .queued { scan.moved.append(job) }
                 continue
+            case .same(let confirmed):
+                identity = confirmed
             }
             if case .done(let folderPath) = job.phase, !fileSystem.directoryExists(folderPath) { continue }
             var confirmed = job
@@ -473,6 +555,10 @@ final class StemJobQueue: ObservableObject {
         return scan
     }
 
+    private nonisolated enum Confirmation {
+        case same(FileIdentity), moved, away
+    }
+
     /// The identity a persisted job may keep. A provisional job (persisted
     /// before its identity read answered) adopts the file's identity only if
     /// that is the file the recorder made for the take.
@@ -480,12 +566,18 @@ final class StemJobQueue: ObservableObject {
     /// A job from a build that didn't say which file that was adopts whatever
     /// was created no later than the job: a file created after it can't be the
     /// take that was enqueued.
-    nonisolated private static func confirmedIdentity(of job: StemJob, using fileSystem: StemQueueFileSystem) -> FileIdentity? {
-        guard job.format != nil, let current = fileSystem.identity(job.takePath) else { return nil }
-        if let stored = job.identity { return stored == current ? stored : nil }
-        if let file = job.file { return file.isSameFile(as: current) ? current : nil }
-        guard let created = current.creationDate, created <= job.enqueuedAt else { return nil }
-        return current
+    nonisolated private static func confirm(_ job: StemJob, using fileSystem: StemQueueFileSystem) -> Confirmation {
+        guard job.format != nil else { return .moved }
+        let current: FileIdentity
+        switch fileSystem.look(atPath: job.takePath) {
+        case .away: return .away
+        case .missing, .timedOut: return .moved
+        case .found(let identity): current = identity
+        }
+        if let stored = job.identity { return current.isSavedFile(stored) ? .same(stored) : .moved }
+        if let file = job.file { return file.isSameFile(as: current) ? .same(current) : .moved }
+        guard let created = current.creationDate, created <= job.enqueuedAt else { return .moved }
+        return .same(current)
     }
 
     private func apply(_ scan: LaunchScan) {
@@ -522,6 +614,7 @@ final class StemJobQueue: ObservableObject {
             dirty = true
         }
         jobs = restored + early
+        awayJobIDs = scan.away
         pendingCleanup = scan.pendingCleanup + pendingCleanup.filter { !scan.pendingCleanup.contains($0) }
 
         if isLockedByNewerVersion {
@@ -638,10 +731,19 @@ final class StemJobQueue: ObservableObject {
     /// Both reads of the take, its identity and then its header, run off the
     /// main actor and are given up on after the same timeout. A timeout says
     /// nothing about the take: the job waits, and is never dropped for it.
+    ///
+    /// A job whose drive is away waits as well, without holding up the ones
+    /// behind it.
     func nextJobForAttempt() async -> StemJob? {
+        var away: Set<UUID> = []
         while true {
-            guard mayReadTakes,
-                  let job = jobs.first(where: Self.isRunnable) else { return nil }
+            guard mayReadTakes else { return nil }
+            guard let job = jobs.first(where: {
+                Self.isRunnable($0) && !away.contains($0.id) && !isBeingEjected($0.takePath)
+            }) else {
+                if awayJobIDs != away { awayJobIDs = away }
+                return nil
+            }
             if job.attempts >= StemsPolicy.maximumAttempts {
                 exhaust(job)
                 continue
@@ -662,6 +764,9 @@ final class StemJobQueue: ObservableObject {
             let current: FileIdentity?
             switch read {
             case .timedOut: return nil
+            case .away:
+                away.insert(job.id)
+                continue
             case .missing: current = nil
             case .found(let identity): current = identity
             }
@@ -671,18 +776,40 @@ final class StemJobQueue: ObservableObject {
                 continue
             }
 
-            let header: Bool? = await StemsBackgroundIO.run(timeout: fileSystem.identityTimeout, orElse: nil) {
-                fileSystem.isUnfinalized(path, format)
+            guard !isBeingEjected(path) else { continue }
+            let header: HeaderRead? = await StemsBackgroundIO.run(timeout: fileSystem.identityTimeout, orElse: nil) {
+                guard fileSystem.isUnfinalized(path, format) else { return .finalized }
+                // A header that can't be read counts as unfinalized.
+                return fileSystem.isUnplugged(path) ? .away : .unfinalized
             }
 
             // As after the first read, and the take may have been claimed too.
             guard mayReadTakes else { return nil }
             guard jobs.first(where: { $0.id == job.id }) == job else { continue }
             guard let header else { return nil }
-            let verdict = attemptVerdict(for: job, currentIdentity: current, isUnfinalized: header)
-            if verdict == .eligible { return job }
+            guard header != .away else {
+                away.insert(job.id)
+                continue
+            }
+            let verdict = attemptVerdict(for: job, currentIdentity: current, isUnfinalized: header == .unfinalized)
+            if verdict == .eligible, let current {
+                if awayJobIDs != away { awayJobIDs = away }
+                return adopt(current, for: job)
+            }
             drop(job, verdict: verdict)
         }
+    }
+
+    private nonisolated enum HeaderRead { case finalized, unfinalized, away }
+
+    /// The job, with its take's identity as it reads today. A FAT32 drive's
+    /// file times move with the time zone it is mounted in; from here to the
+    /// end of the attempt, any difference at all means another file.
+    private func adopt(_ identity: FileIdentity, for job: StemJob) -> StemJob {
+        guard identity != job.identity, let index = jobs.firstIndex(where: { $0.id == job.id }) else { return job }
+        jobs[index].identity = identity
+        persist()
+        return jobs[index]
     }
 
     private func attemptVerdict(for job: StemJob, currentIdentity: FileIdentity?,
@@ -702,7 +829,7 @@ final class StemJobQueue: ObservableObject {
     func beginAttempt(jobID: UUID) -> StemAttempt? {
         guard canStartAttempt,
               let index = jobs.firstIndex(where: { $0.id == jobID }),
-              Self.isRunnable(jobs[index]) else { return nil }
+              Self.isRunnable(jobs[index]), !isBeingEjected(jobs[index].takePath) else { return nil }
         jobs[index].attempts += 1
         let attempt = StemAttempt(id: UUID(), jobID: jobID)
         currentAttempt = attempt
@@ -793,11 +920,17 @@ final class StemJobQueue: ObservableObject {
         return saved
     }
 
-    /// Forgets a temp folder once it has been deleted or committed.
-    func clearPendingCleanup(_ folder: URL) {
+    /// Forgets a temp folder once it has been deleted or committed. One left
+    /// behind on a drive that was unplugged stays listed, for a later launch.
+    func clearPendingCleanup(_ folder: URL, isLeftBehind: Bool = false) {
         let url = StemPath.folderURL(folder)
         temporaryDirectoriesInUse.remove(url)
         guard pendingCleanup.contains(url.path) else { return }
+        guard !isLeftBehind else {
+            foldersLeftBehind.insert(url.path)
+            return
+        }
+        foldersLeftBehind.remove(url.path)
         pendingCleanup.removeAll { $0 == url.path }
         persist()
     }
@@ -829,7 +962,7 @@ final class StemJobQueue: ObservableObject {
 
     /// The job that runs next, or is running.
     private var headJobID: UUID? {
-        currentAttempt?.jobID ?? jobs.first(where: { $0.phase == .queued })?.id
+        currentAttempt?.jobID ?? jobs.first(where: { $0.phase == .queued && !awayJobIDs.contains($0.id) })?.id
     }
 
     private var snapshot: StemQueueFile {

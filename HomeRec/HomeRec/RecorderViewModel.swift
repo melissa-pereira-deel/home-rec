@@ -831,7 +831,8 @@ class RecorderViewModel: ObservableObject {
 
     /// Show and save the take whose file has just closed. It replaces the one
     /// before it even if it has gone, so that one can never come back over it.
-    /// - Returns: false if the file is known not to be at its path now.
+    /// - Returns: false if the take is no longer at its path. One whose drive
+    ///   was unplugged still is, as far as anyone can tell.
     @discardableResult
     private func rememberClosedTake(_ file: RecordingDrag?, mayDrag: Bool) -> Bool {
         var isAtItsPath = true
@@ -842,7 +843,7 @@ class RecorderViewModel: ObservableObject {
             // Its drive was unplugged during the take.
             hideLastRecording()
             lastRecordingStore?.save(file?.url, drag: mayDrag ? file : nil)
-            return false
+            return true
         case .gone?:
             // The take may have been renamed during recording. Do not offer
             // the unrelated file now at its old location, even for Reveal.

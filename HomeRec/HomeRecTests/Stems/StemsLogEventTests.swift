@@ -90,7 +90,7 @@ struct StemsLogEventTests {
 
     @Test("Pause tokens are the six documented reasons")
     func pauseTokens() {
-        #expect(StemsLogEvent.PauseToken.allCases.map(\.rawValue) == ["take", "lowpower", "memory", "battery", "sleep", "thermal"])
+        #expect(StemsLogEvent.PauseToken.allCases.map(\.rawValue) == ["take", "lowpower", "memory", "battery", "sleep", "thermal", "eject"])
         #expect(StemsLogEvent.pause.documentedReasons == StemsLogEvent.PauseToken.allCases.map(\.rawValue))
     }
 

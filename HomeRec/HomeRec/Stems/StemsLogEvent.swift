@@ -52,8 +52,9 @@ nonisolated enum StemsLogEvent: String, CaseIterable, Sendable {
 
     /// Why a job paused. The job queue maps its own pause reason onto these,
     /// one to one, so the log tokens are not spelled at its call sites.
+    /// `eject` has no such reason: it stops one job, and only for its drive.
     nonisolated enum PauseToken: String, CaseIterable, Sendable {
-        case take, lowpower, memory, battery, sleep, thermal
+        case take, lowpower, memory, battery, sleep, thermal, eject
     }
 
     /// The bare tokens this event may carry. Empty means the event takes none;

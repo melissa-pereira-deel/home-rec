@@ -420,7 +420,8 @@ final class StemsStatusModel {
 
     private var isTakeBehindAnother: Bool {
         let next = queue.jobs.first { job in
-            queue.currentAttempt.map { $0.jobID == job.id } ?? (job.phase == .queued)
+            queue.currentAttempt.map { $0.jobID == job.id }
+                ?? (job.phase == .queued && !queue.awayJobIDs.contains(job.id))
         }
         guard let take, let next else { return false }
         return next.takePath != StemPath.canonical(take)

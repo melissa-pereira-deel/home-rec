@@ -106,6 +106,10 @@ final class StemJobRunner: StemJobRunning {
         /// counted `writeFailed`. With the identity timeout this holds them
         /// for a few minutes, longer than a network blip, never forever.
         var maximumSlowCommitReads = 5
+        /// How long after a failure on an external drive to ask whether it has
+        /// gone. When one is pulled out, its files stop answering before macOS
+        /// takes it off the list.
+        var unplugNoticeDelay: TimeInterval = 2
     }
 
     /// When a resume delay is owed.
@@ -199,7 +203,9 @@ final class StemJobRunner: StemJobRunning {
     private(set) var attemptsStarted = 0
     private(set) var liveAttempts = 0
     private(set) var maxConcurrentAttempts = 0
-    private(set) var discardsInFlight = 0
+    var discardsInFlight: Int { foldersBeingDiscarded.count }
+    private var foldersBeingDiscarded: [String] = []
+    private var ejectWaiters: [(volume: String, continuation: CheckedContinuation<Void, Never>)] = []
     /// From the last gate-close or machine pause to the interrupted
     /// attempt's return. What the `StemsPause` signpost measures.
     private(set) var lastPauseLatency: TimeInterval?
@@ -294,6 +300,35 @@ final class StemJobRunner: StemJobRunning {
         wake()
     }
 
+    // MARK: - Drives that go away
+
+    /// Stops an attempt whose take is on `volume`, which macOS is about to
+    /// unmount or has just lost. The job waits for the drive to come back.
+    func stopUsing(volume: String) {
+        if let running, StemPath.isPath(running.takePath, onVolume: volume) {
+            cancel(running, because: .driveLeaving)
+        }
+        wake()
+    }
+
+    /// Returns once nothing of the runner's is open on `volume` and no
+    /// temporary folder is still being deleted from it.
+    func waitUntilUnused(volume: String) async {
+        guard isUsing(volume: volume) else { return }
+        await withCheckedContinuation { ejectWaiters.append((volume, $0)) }
+    }
+
+    private func isUsing(volume: String) -> Bool {
+        let paths = foldersBeingDiscarded + [running?.takePath, held?.takePath].compactMap { $0 }
+        return paths.contains { StemPath.isPath($0, onVolume: volume) }
+    }
+
+    private func resumeEjectWaiters() {
+        let ready = ejectWaiters.filter { !isUsing(volume: $0.volume) }
+        ejectWaiters.removeAll { !isUsing(volume: $0.volume) }
+        ready.forEach { $0.continuation.resume() }
+    }
+
     // MARK: - Quit
 
     /// `NSApplication.willTerminateNotification`. Synchronous by design: the
@@ -341,8 +376,13 @@ final class StemJobRunner: StemJobRunning {
     /// reason): cancels synchronously, awaits nothing.
     private func pause(because reason: StemsPauseReason) {
         resumeDelayTask?.cancel()
-        guard let running, running.cancelReason == nil else { return }
-        running.cancelReason = .pause(reason)
+        if let running { cancel(running, because: .pause(reason)) }
+    }
+
+    /// The first reason stands.
+    private func cancel(_ running: RunningAttempt, because reason: CancelReason) {
+        guard running.cancelReason == nil else { return }
+        running.cancelReason = reason
         running.pauseStartedAt = dependencies.uptime()
         running.pauseSignpost = signposter.beginInterval("StemsPause", id: running.signpostID)
         running.task?.cancel()
@@ -473,13 +513,25 @@ final class StemJobRunner: StemJobRunning {
 
     private enum CancelReason: Equatable {
         case pause(StemsPauseReason)
+        /// The take's drive is being ejected, or has gone.
+        case driveLeaving
         /// The queue no longer has the job.
         case jobGone
         case terminate
+
+        /// How the log names it, for the reasons after which the job waits.
+        var logToken: StemsLogEvent.PauseToken? {
+            switch self {
+            case .pause(let reason): reason.logToken
+            case .driveLeaving: .eject
+            case .jobGone, .terminate: nil
+            }
+        }
     }
 
     private final class RunningAttempt {
         let attempt: StemAttempt
+        let takePath: String
         let model: SeparationModelID
         let startedAt: TimeInterval
         let signpostID: OSSignpostID
@@ -489,8 +541,9 @@ final class StemJobRunner: StemJobRunning {
         var pauseSignpost: OSSignpostIntervalState?
         var throttle: StemProgressThrottle
 
-        init(attempt: StemAttempt, model: SeparationModelID, startedAt: TimeInterval, signpostID: OSSignpostID, throttle: StemProgressThrottle) {
+        init(attempt: StemAttempt, takePath: String, model: SeparationModelID, startedAt: TimeInterval, signpostID: OSSignpostID, throttle: StemProgressThrottle) {
             self.attempt = attempt
+            self.takePath = takePath
             self.model = model
             self.startedAt = startedAt
             self.signpostID = signpostID
@@ -500,6 +553,7 @@ final class StemJobRunner: StemJobRunning {
 
     private struct HeldStems {
         let attempt: StemAttempt
+        let takePath: String
     }
 
     private struct EndedAttempt {
@@ -522,12 +576,14 @@ final class StemJobRunner: StemJobRunning {
         let policy = dependencies.policy
         let context = RunningAttempt(
             attempt: attempt,
+            takePath: job.takePath,
             model: engine.model,
             startedAt: dependencies.uptime(),
             signpostID: signposter.makeSignpostID(),
             throttle: StemProgressThrottle(minimumInterval: policy.progressInterval, minimumStep: policy.progressStep)
         )
         let knownGain = queue.outputGain(forJob: job.id, model: engine.model)
+        defer { resumeEjectWaiters() }
         running = context
         lastEnded = nil
         attemptsStarted += 1
@@ -545,7 +601,8 @@ final class StemJobRunner: StemJobRunning {
         // `.utility` like the driver awaiting it, so the await escalates nothing.
         let task = Task(priority: .utility) { [weak self] () -> AttemptEnd in
             guard let self else { return .ended(.interrupted, reason: "") }
-            return await self.perform(context, job: job, engine: engine, knownGain: knownGain)
+            let end = await self.perform(context, job: job, engine: engine, knownGain: knownGain)
+            return await self.forgivingLostDrive(end, job: job, context: context)
         }
         context.task = task
         let end = await task.value
@@ -557,14 +614,14 @@ final class StemJobRunner: StemJobRunning {
         running = nil
         let gainDropped = context.cancelReason == .jobGone || context.cancelReason == .terminate
         lastEnded = EndedAttempt(attempt: attempt, model: context.model, keepsGain: !gainDropped)
-        if case .pause(let reason) = context.cancelReason, let pausedAt = context.pauseStartedAt {
+        if let token = context.cancelReason?.logToken, let pausedAt = context.pauseStartedAt {
             let latency = dependencies.uptime() - pausedAt
             lastPauseLatency = latency
             if let state = context.pauseSignpost { signposter.endInterval("StemsPause", state) }
             interruptedJobID = job.id
             StemsLogEvent.pause.log([
                 "job": StemsLogEvent.id(job.id),
-                "reason": reason.logToken.rawValue,
+                "reason": token.rawValue,
                 "latency_ms": String(Int((max(latency, 0) * 1000).rounded()))
             ])
         }
@@ -581,9 +638,10 @@ final class StemJobRunner: StemJobRunning {
                 discard(output.prepared.temporaryDirectory)
             case .some(.terminate):
                 return
-            case .some(.pause), .none:
+            case .some(.pause), .some(.driveLeaving), .none:
                 // Finished work is never thrown away because a take started:
-                // the commit holds it until the gate reopens.
+                // the commit holds it until the gate reopens. It does not
+                // hold it on a drive that is leaving.
                 await commitOrHold(output, attempt: attempt, job: job, context: context, mixDuration: mixDuration)
             }
         }
@@ -708,6 +766,23 @@ final class StemJobRunner: StemJobRunning {
         }
     }
 
+    /// A failure on a drive that has gone says nothing about the take or its
+    /// stems: the job waits, and the attempt doesn't count.
+    ///
+    /// Only for one that has really gone. A drive that is here and fails would
+    /// otherwise be tried for ever.
+    private func forgivingLostDrive(_ end: AttemptEnd, job: StemJob, context: RunningAttempt) async -> AttemptEnd {
+        guard case .ended(let result, _) = end, result != .interrupted else { return end }
+        let interrupted = AttemptEnd.ended(.interrupted, reason: "")
+        let fileSystem = dependencies.fileSystem
+        let path = job.takePath
+        if await StemsBackgroundIO.run({ fileSystem.isUnplugged(path) }) { return interrupted }
+        guard fileSystem.isOnExternalDrive(path) else { return end }
+        try? await dependencies.clock.sleep(for: dependencies.policy.unplugNoticeDelay)
+        let hasGone = await StemsBackgroundIO.run { fileSystem.isUnplugged(path) }
+        return hasGone || context.cancelReason == .driveLeaving ? interrupted : end
+    }
+
     /// Reports from an attempt that is no longer the running one, or that has
     /// been asked to stop, are dropped. A gain is kept even after a pause, so
     /// the restart can skip its measuring pass, and even when its hop lands
@@ -765,9 +840,13 @@ final class StemJobRunner: StemJobRunning {
         mixDuration: TimeInterval
     ) async {
         let prepared = output.prepared
-        held = HeldStems(attempt: attempt)
+        held = HeldStems(attempt: attempt, takePath: job.takePath)
         defer { held = nil }
         let stillOurs = { [queue] in queue.currentAttempt == attempt && queue.isActive }
+        let giveBack = { [self] in
+            discard(prepared.temporaryDirectory)
+            queue.finishAttempt(attempt, with: .interrupted)
+        }
         let policy = dependencies.policy
         var slowReads = 0
         var askAgainAt: TimeInterval?
@@ -777,6 +856,10 @@ final class StemJobRunner: StemJobRunning {
             guard !isTerminating else { return }
             guard stillOurs() else {
                 discard(prepared.temporaryDirectory)
+                return
+            }
+            guard !queue.isBeingEjected(job.takePath) else {
+                giveBack()
                 return
             }
             guard isRecordingGateOpen else {
@@ -800,8 +883,8 @@ final class StemJobRunner: StemJobRunning {
                 discard(prepared.temporaryDirectory)
                 return
             }
-            // Closed during the read: hold again.
-            guard isRecordingGateOpen else { continue }
+            // Closed, or asked to leave the drive, during the read.
+            guard isRecordingGateOpen, !queue.isBeingEjected(job.takePath) else { continue }
 
             switch read {
             case .found(let identity) where identity == job.identity:
@@ -820,11 +903,10 @@ final class StemJobRunner: StemJobRunning {
                 }
                 askAgainAt = dependencies.uptime() + policy.slowCommitRetryDelay
                 continue
-            case .found, .missing:
-                // Moved or replaced. The job goes back to the queue, whose next
-                // look drops a moved take.
-                discard(prepared.temporaryDirectory)
-                queue.finishAttempt(attempt, with: .interrupted)
+            case .found, .missing, .away:
+                // Moved, replaced or unplugged. The job goes back to the queue,
+                // whose next look tells which.
+                giveBack()
                 return
             }
 
@@ -844,7 +926,10 @@ final class StemJobRunner: StemJobRunning {
                 }
             } catch {
                 discard(prepared.temporaryDirectory)
-                finish(attempt, with: .failed(.writeFailed), reason: StemsFailure.writeFailed.logToken)
+                let failure = AttemptEnd.ended(.failed(.writeFailed), reason: StemsFailure.writeFailed.logToken)
+                if case .ended(let result, let reason) = await forgivingLostDrive(failure, job: job, context: context) {
+                    finish(attempt, with: result, reason: reason)
+                }
             }
             return
         }
@@ -857,13 +942,19 @@ final class StemJobRunner: StemJobRunning {
     /// at quit, when the next launch's sweep does it instead.
     private func discard(_ folder: URL) {
         guard !isTerminating else { return }
-        discardsInFlight += 1
+        let path = StemPath.canonical(folder)
+        foldersBeingDiscarded.append(path)
         let remove = dependencies.discardTemporaryDirectory
+        let isUnplugged = dependencies.fileSystem.isUnplugged
         Task(priority: .utility) { [weak self] in
-            await StemsBackgroundIO.run { remove(folder) }
+            let isLeftBehind = await StemsBackgroundIO.run {
+                remove(folder)
+                return !StemLayout.isDeleted(folder) || isUnplugged(path)
+            }
             guard let self else { return }
-            queue.clearPendingCleanup(folder)
-            discardsInFlight -= 1
+            queue.clearPendingCleanup(folder, isLeftBehind: isLeftBehind)
+            if let index = foldersBeingDiscarded.firstIndex(of: path) { foldersBeingDiscarded.remove(at: index) }
+            resumeEjectWaiters()
         }
     }
 

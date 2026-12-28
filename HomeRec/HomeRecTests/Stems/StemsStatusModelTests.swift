@@ -187,6 +187,22 @@ struct StemsStatusModelTests {
         #expect(rig.status.line == .waiting(isBehindAnother: false))
     }
 
+    @Test("A recording whose drive is away isn't the one being waited for")
+    func waitingBehindOneThatIsAway() async throws {
+        let rig = try await LineRig()
+        defer { rig.cleanUp() }
+        let stick = rig.harness.root.appendingPathComponent("Stick", isDirectory: true)
+        try FileManager.default.createDirectory(at: stick, withIntermediateDirectories: true)
+        _ = try await rig.harness.finalizeNewTake(into: rig.queue, in: stick)
+        let take = try await rig.finishTake()
+        #expect(rig.status.line == .waiting(isBehindAnother: true))
+
+        rig.harness.probe.setUnplugged(true, drive: stick)
+        #expect(await rig.queue.nextJobForAttempt()?.takePath == StemPath.canonical(take))
+        await settle()
+        #expect(rig.status.line == .waiting(isBehindAnother: false))
+    }
+
     @Test("A Mac that can't split stems shows no line for a job it was given")
     func unsupportedShowsNoLine() async throws {
         let rig = try await LineRig()
