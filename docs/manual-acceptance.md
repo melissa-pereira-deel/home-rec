@@ -131,10 +131,11 @@ toolchain — see above.
 
 - [ ] After committing the run log, `scripts/check-docs.sh --candidate "$VERSION" /path/to/HomeRec.dmg`
       exits 0 for the preserved DMG
-- [ ] **One launch-and-record on macOS 15**, the deployment floor. CI runs on
-      `macos-26` because the pinned Xcode cannot run this suite on an older
-      image (see above), so nothing automated executes the app on the oldest
-      system it claims to support
+- [ ] **One launch-and-record on macOS 15**, the deployment floor. CI opens the
+      app there (`Launch on macOS 15`), which proves that it starts and shows a
+      window. The suite runs on `macos-26`, because the pinned Xcode cannot run
+      it on an older image (see above), and nothing automated can grant the
+      permission to record, so recording on macOS 15 still needs a person
 - [ ] Strict-concurrency warnings **read from CI**, split app-owned vs vendored,
       noted with the Xcode version CI reported them on; the app-owned number has
       not grown
@@ -360,12 +361,14 @@ known deferral rather than a regression in this work.
 
 ## A full or vanished volume — one per format (BL-191)
 
-**A unit test cannot fill a disk.** The suite proves that a refused write is
-reported once (BL-173) and that a failed WAV header write throws instead of
-killing the app (BL-191), using file handles that refuse writes. Only a real
-volume shows what happens when the space runs out or the disk goes away
-mid-take, and FLAC and M4A write through Apple's encoders, which those tests
-cannot reach.
+`DiskImageTakeTests` now fills a disk image, and forces one off, in the middle
+of a take in every format. It checks one message, that the file is let go of,
+that the next take records, and that what fitted can be played. What it cannot
+show is the real app on a real drive, so this pass is still worth doing when
+the recording code changes.
+
+⚠️ Known since v1.3.0: a **FLAC** take cut short by a full drive holds all its
+audio, but shows a length of zero, and Recover Recordings doesn't offer it.
 
 Use a disposable disk image, never a real disk:
 

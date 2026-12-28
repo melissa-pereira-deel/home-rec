@@ -107,6 +107,15 @@ struct DiskImageTakeTests {
                 ) { _, frame in Float(sin(Double(frame) * 0.1)) * 0.25 })
             }
         }
+
+        /// Sound no format can shrink much.
+        func playNoise(buffers: Int = 40) {
+            for _ in 0..<buffers {
+                capture.simulateAudioBuffer(SampleBufferFixtures.makePCMBuffer(
+                    channels: 2, frames: 1_024, interleaved: false
+                ) { _, _ in Float.random(in: -0.5...0.5) })
+            }
+        }
     }
 
     private func withDefaults(_ body: (UserDefaults) async throws -> Void) async throws {
@@ -210,7 +219,8 @@ struct DiskImageTakeTests {
     func pulledOutDuringTake(fileSystem: DiskImage.FileSystem, format: AudioFormat) async throws {
         try await DiskImage.withVolume(fileSystem) { disk in
             try await withDefaults { defaults in
-                let app = App(savingTo: disk.volume, remembering: defaults)
+                // Told where drives mount, so this is a drive that is away, not a lost file.
+                let app = App(savingTo: disk.volume, remembering: defaults, files: checkingMounts(of: disk))
                 var messages: [String] = []
                 let subscription = app.viewModel.$errorMessage.sink { if let message = $0 { messages.append(message) } }
                 defer { subscription.cancel() }
@@ -234,7 +244,7 @@ struct DiskImageTakeTests {
                 }
                 // Required, because starting again waits for this and would hang.
                 try #require(app.viewModel.allowsProcessTermination, "the take never finished closing")
-                #expect(messages.count == 1, "\(messages)")
+                #expect(messages.count == 1 && couldNotSave.contains(messages[0]), "\(messages)")
 
                 // To the Mac's own disk while the drive is away, then to the drive.
                 let elsewhere = FileManager.default.temporaryDirectory
@@ -256,7 +266,61 @@ struct DiskImageTakeTests {
                 await waitUntil("Stop to end", timeout: .seconds(30)) { app.viewModel.allowsProcessTermination }
                 try #require(app.viewModel.allowsProcessTermination, "Stop never ended")
                 await stop.value
-                #expect(messages.count == 1, "after Stop: \(messages)")
+                #expect(messages.count == 1 && couldNotSave.contains(messages[0]), "after Stop: \(messages)")
+            }
+        }
+    }
+
+    /// Small USB sticks fill up. The part of the take that fitted must play once
+    /// there is room again, through Recover Recordings if it is offered there.
+    @Test("A drive that fills up during a take ends it with one message, and what fitted plays",
+          .timeLimit(.minutes(3)),
+          arguments: [DiskImage.FileSystem.exFAT, .fat32, .hfsPlus, .apfs], AudioFormat.available)
+    func fillsUpDuringTake(fileSystem: DiskImage.FileSystem, format: AudioFormat) async throws {
+        try await DiskImage.withVolume(fileSystem, megabytes: 160) { disk in
+            try await withDefaults { defaults in
+                let app = App(savingTo: disk.volume, remembering: defaults)
+                var messages: [String] = []
+                let subscription = app.viewModel.$errorMessage.sink { if let message = $0 { messages.append(message) } }
+                defer { subscription.cancel() }
+
+                let url = try await app.start(format)
+                for _ in 0..<10 {
+                    app.playNoise()
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+                let filler = try disk.fill()
+                await waitUntil("the app to notice the drive is full", timeout: .seconds(30)) {
+                    if app.viewModel.state == .recording { app.playNoise(buffers: 5) }
+                    return app.viewModel.state != .recording
+                }
+                await waitUntil("the file to be let go of", timeout: .seconds(30)) {
+                    app.viewModel.allowsProcessTermination
+                }
+                try #require(app.viewModel.allowsProcessTermination, "the take never finished closing")
+                #expect(messages.count == 1 && couldNotSave.contains(messages[0]), "\(messages)")
+                #expect(!isOpen(url))
+
+                try FileManager.default.removeItem(at: filler)
+                let recovery = RecoveryViewModel(
+                    scanner: RecoveryScanner(saveLocation: MockSaveLocationProviding(directory: disk.volume)),
+                    recoveredStore: RecoveredRecordingsStore(defaults: defaults)
+                )
+                recovery.refresh()
+                let offered = recovery.recordings.first { $0.url.lastPathComponent == url.lastPathComponent }
+                if let offered { recovery.recover(offered) }
+                let audio = try AVAudioFile(forReading: url)
+                let seconds = Double(audio.length) / audio.fileFormat.sampleRate
+                let whatFitted = { #expect(seconds > 6, "only \(seconds) s of the 8.5 s recorded before the drive filled up") }
+                if format == .flac {
+                    // The audio is all there, but the length in the header is zero and
+                    // Recover Recordings doesn't offer to correct it.
+                    withKnownIssue("A FLAC take cut short by a full drive shows a length of zero", whatFitted)
+                } else {
+                    whatFitted()
+                }
+
+                try await finishedTake(format, in: app, remembering: defaults)
             }
         }
     }
@@ -355,6 +419,11 @@ struct DiskImageTakeTests {
 
     /// The app's own rule and the system's own list of drives, for a volume
     /// that is mounted in a test's folder rather than in `/Volumes`.
+    /// The two messages that say a take could not be saved whole.
+    private var couldNotSave: [String?] {
+        [RecorderError.writeFailed("").message, RecorderError.stopFailed("").message]
+    }
+
     private func checkingMounts(of disk: DiskImage) -> SavedFileCheck {
         let volumes = disk.volume.deletingLastPathComponent().path
         return SavedFileCheck { path in
