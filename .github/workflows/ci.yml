@@ -224,6 +224,9 @@ jobs:
     needs: release-build
     runs-on: macos-15
     timeout-minutes: 10
+    env:
+      # The pinned Xcode is not on this image; the check only needs any Swift.
+      DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
 
     steps:
       - uses: actions/checkout@v4
