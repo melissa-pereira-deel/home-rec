@@ -281,6 +281,10 @@ struct StemRunnerDriveTests {
 
     enum LostDuring: CaseIterable { case separation, unnoticed, commitRead, rename }
 
+    private func setWritable(_ isWritable: Bool, _ folder: URL) throws {
+        try FileManager.default.setAttributes([.posixPermissions: isWritable ? 0o755 : 0o555], ofItemAtPath: folder.path)
+    }
+
     /// Pulled out with no eject, so what comes back is an error, or stems that
     /// can't be put anywhere.
     @Test("A drive pulled out in the middle costs the job nothing", arguments: LostDuring.allCases)
@@ -315,6 +319,8 @@ struct StemRunnerDriveTests {
             rig.engine.release()
         case .unnoticed:
             await waitUntil("the attempt to be under way") { rig.engine.isParked }
+            // Nothing on it can be deleted any more, either.
+            try setWritable(false, stick)
             rig.engine.release()
             await waitUntil("the failure") { rig.clock.sleeperCount == 1 }
             #expect(rig.queue.currentAttempt != nil, "it was called a failure too soon")
@@ -336,6 +342,7 @@ struct StemRunnerDriveTests {
         #expect(rig.runner.attemptsStarted == 1)
 
         rig.performer.update { $0.errorAfterRun = nil }
+        try setWritable(true, stick)
         rig.files.probe.setUnplugged(false, drive: stick)
         await rig.queue.drivesDidChange()
         await waitUntil("the stems") { rig.stemsFolders().count == 1 }
