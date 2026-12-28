@@ -419,7 +419,8 @@ final class StemJobQueue: ObservableObject {
         guard isLoaded, !isLockedByNewerVersion else { return }
         let inUse = temporaryDirectoriesInUse
         let ours = foldersLeftBehind
-        let listed = pendingCleanup.map { URL(fileURLWithPath: $0, isDirectory: true) }.filter { !inUse.contains($0) }
+        let listed = pendingCleanup.filter { !isBeingEjected($0) }
+            .map { URL(fileURLWithPath: $0, isDirectory: true) }.filter { !inUse.contains($0) }
         guard !listed.isEmpty else { return }
         let fileSystem = dependencies.fileSystem
         let removed: [URL] = await StemsBackgroundIO.run(timeout: fileSystem.identityTimeout, orElse: []) {
@@ -976,6 +977,11 @@ final class StemJobQueue: ObservableObject {
         guard isLoaded, !isLockedByNewerVersion else { return }
         store.scheduleSave(snapshot)
     }
+
+    /// Keeps what changes from now on out of `queue.json` until
+    /// `releaseWrites()`. In memory, and on screen, it changes at once.
+    func holdWrites() { store.holdWrites() }
+    func releaseWrites() { store.releaseWrites() }
 
     private func resumeSettleWaitersIfIdle() {
         guard identityReadsInFlight == 0, !settleWaiters.isEmpty else { return }

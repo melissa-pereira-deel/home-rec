@@ -47,6 +47,8 @@ nonisolated final class StemJobStore: Sendable {
 
     let fileURL: URL
     private let directory: URL
+    /// `StemWriter.flush`, or a test's.
+    private let flushToDisk: @Sendable (_ item: URL, _ full: Bool) throws -> Void
     private let io = DispatchQueue(label: "com.mdebritto.homerec.stems.queue-file", qos: .utility)
     /// Set once a newer schema is found. From then on this process never
     /// writes the file, whatever changes in memory.
@@ -54,8 +56,10 @@ nonisolated final class StemJobStore: Sendable {
 
     var isReadOnly: Bool { readOnly.withLock { $0 } }
 
-    init(directory: URL) {
+    init(directory: URL,
+         flushToDisk: @escaping @Sendable (_ item: URL, _ full: Bool) throws -> Void = { try StemWriter.flush($0, full: $1) }) {
         self.directory = directory
+        self.flushToDisk = flushToDisk
         self.fileURL = directory.appendingPathComponent(Self.fileName, isDirectory: false)
     }
 
@@ -79,6 +83,14 @@ nonisolated final class StemJobStore: Sendable {
             io.async { [self] in continuation.resume(returning: writeFile(file)) }
         }
     }
+
+    /// Snapshots handed over from now on are written only after a matching
+    /// `releaseWrites()`. Blocks nobody but their writer. For a snapshot that
+    /// says something is on another disk before it is known to be.
+    func holdWrites() { io.suspend() }
+
+    /// Must follow every `holdWrites()`: a queue may not be let go suspended.
+    func releaseWrites() { io.resume() }
 
     /// Returns once every snapshot scheduled before the call is written.
     func flush() async {
@@ -126,7 +138,16 @@ nonisolated final class StemJobStore: Sendable {
             // `FileIdentity`'s creation date needs: rounded to a second, it
             // would no longer equal the file's, and every job would look moved.
             let data = try encoder.encode(file)
-            try data.write(to: fileURL, options: .atomic)
+            // Not `.atomic`: that swaps the files, but doesn't say the new
+            // one's bytes are on the disk first. After a power cut there must
+            // be a whole file here, the old one or the new.
+            let newFile = directory.appendingPathComponent(Self.fileName + ".new", isDirectory: false)
+            try data.write(to: newFile)
+            try flushToDisk(newFile, true)
+            guard rename(newFile.path, fileURL.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+            // Saved already. A volume that can't flush a folder only makes it
+            // a little longer before a power cut can't bring the old file back.
+            try? flushToDisk(directory, true)
             return true
         } catch {
             Log.stems.error("Could not save the stems queue (error \((error as NSError).code, privacy: .public))")

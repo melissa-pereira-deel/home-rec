@@ -131,6 +131,7 @@ final class StemRunnerRig {
         realPerformer: StemRenderPerformer? = nil,
         policy: StemJobRunner.Policy = StemJobRunner.Policy(resumeDelayAfterTake: 5, resumeDelayAtLaunch: 0),
         commit: (@MainActor (PreparedStems) throws -> URL)? = nil,
+        flushSaveFolder: (@Sendable (URL) throws -> Void)? = nil,
         probe: FileSystemProbe = FileSystemProbe(),
         runnerProbe: FileSystemProbe? = nil,
         mixReads: MixReadGate = MixReadGate(),
@@ -175,6 +176,7 @@ final class StemRunnerRig {
             policy: policy
         )
         if let commit { dependencies.commit = commit }
+        if let flushSaveFolder { dependencies.flushSaveFolder = flushSaveFolder }
         dependencies.resumeDelay = resumeDelay
         runner = StemJobRunner(queue: queue, dependencies: dependencies)
         runner.bind(recordingGate: viewModel.allowsProcessTerminationPublisher)

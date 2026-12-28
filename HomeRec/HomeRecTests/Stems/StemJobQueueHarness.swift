@@ -287,9 +287,13 @@ final class StemJobQueueHarness {
 @MainActor
 final class SpyStemJobRunner: StemJobRunning {
     private(set) var runnableCount = 0
+    var onRunnable: (() -> Void)?
     private(set) var cancelled: [StemAttempt] = []
 
-    func jobsDidBecomeRunnable() { runnableCount += 1 }
+    func jobsDidBecomeRunnable() {
+        runnableCount += 1
+        onRunnable?()
+    }
     func cancelAttempt(_ attempt: StemAttempt) { cancelled.append(attempt) }
 }
 

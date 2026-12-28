@@ -110,6 +110,10 @@ final class StemJobRunner: StemJobRunning {
         /// gone. When one is pulled out, its files stop answering before macOS
         /// takes it off the list.
         var unplugNoticeDelay: TimeInterval = 2
+        /// How long `queue.json` may wait for committed stems to be on their
+        /// disk. Everything in them was flushed before, so this is only for a
+        /// volume that stops answering.
+        var commitFlushLimit: TimeInterval = 10
     }
 
     /// When a resume delay is owed.
@@ -144,6 +148,9 @@ final class StemJobRunner: StemJobRunning {
         /// of the take answered within `Policy.commitReadLimit`, so the
         /// volume is known to respond quickly.
         var commit: @MainActor (PreparedStems) throws -> URL = { try StemLayout.commit($0) }
+        /// Puts that rename on the disk, given the folder it was made in.
+        /// Called on a GCD thread.
+        var flushSaveFolder: @Sendable (URL) throws -> Void = { try StemWriter.flush($0, full: true) }
         var clock: any PollClock = SystemPollClock()
         /// Seconds on a monotonic clock, for latency and duration fields and
         /// for the resume delay's deadline. The machine-state policy must be
@@ -205,6 +212,8 @@ final class StemJobRunner: StemJobRunning {
     private(set) var maxConcurrentAttempts = 0
     var discardsInFlight: Int { foldersBeingDiscarded.count }
     private var foldersBeingDiscarded: [String] = []
+    /// Stems whose rename is still being flushed.
+    private var foldersBeingFlushed: [String] = []
     private var ejectWaiters: [(volume: String, continuation: CheckedContinuation<Void, Never>)] = []
     /// From the last gate-close or machine pause to the interrupted
     /// attempt's return. What the `StemsPause` signpost measures.
@@ -319,7 +328,7 @@ final class StemJobRunner: StemJobRunning {
     }
 
     private func isUsing(volume: String) -> Bool {
-        let paths = foldersBeingDiscarded + [running?.takePath, held?.takePath].compactMap { $0 }
+        let paths = foldersBeingDiscarded + foldersBeingFlushed + [running?.takePath, held?.takePath].compactMap { $0 }
         return paths.contains { StemPath.isPath($0, onVolume: volume) }
     }
 
@@ -563,6 +572,8 @@ final class StemJobRunner: StemJobRunning {
         let keepsGain: Bool
     }
 
+    private nonisolated enum EarlierStems: Sendable { case found(URL), none, timedOut }
+
     private nonisolated enum AttemptEnd: Sendable {
         case ended(StemAttemptResult, reason: String)
         case prepared(StemAttemptOutput, mixDuration: TimeInterval)
@@ -628,6 +639,8 @@ final class StemJobRunner: StemJobRunning {
 
         switch end {
         case .ended(let result, let reason):
+            // Found from before the app ended, so perhaps never flushed.
+            if case .done(let folder) = result { flushCommit(of: folder) }
             finish(attempt, with: result, reason: reason)
         case .volumeTimedOut:
             finish(attempt, with: .interrupted, reason: "")
@@ -689,6 +702,24 @@ final class StemJobRunner: StemJobRunning {
         guard !StemWriter.exceedsSizeLimit(frameCount: info.frameCount, channelCount: info.channelCount,
                                            format: layout.fileFormat) else {
             return .ended(.skipped(.ineligible), reason: StemSkipReason.ineligible.rawValue)
+        }
+
+        // An attempt was begun and never ended: the app may have gone after
+        // its stems got their name and before `queue.json` said so. Before
+        // the space check, because those stems may be what filled the disk.
+        if job.attempts > 0 {
+            let earlier: EarlierStems = await StemsBackgroundIO.run(
+                timeout: dependencies.fileSystem.identityTimeout, orElse: .timedOut
+            ) {
+                layout.existingCommittedFolder(mixFrameCount: info.frameCount, sampleRate: info.sampleRate)
+                    .map(EarlierStems.found) ?? .none
+            }
+            guard !Task.isCancelled else { return interrupted }
+            switch earlier {
+            case .found(let folder): return .ended(.done(folder: folder), reason: "")
+            case .timedOut: return .volumeTimedOut
+            case .none: break
+            }
         }
 
         // Asked on every attempt, so a restart after a pause asks again.
@@ -773,14 +804,19 @@ final class StemJobRunner: StemJobRunning {
     /// otherwise be tried for ever.
     private func forgivingLostDrive(_ end: AttemptEnd, job: StemJob, context: RunningAttempt) async -> AttemptEnd {
         guard case .ended(let result, _) = end, result != .interrupted else { return end }
+        if case .done = result { return end }
         let interrupted = AttemptEnd.ended(.interrupted, reason: "")
         let fileSystem = dependencies.fileSystem
         let path = job.takePath
         if await StemsBackgroundIO.run({ fileSystem.isUnplugged(path) }) { return interrupted }
         guard fileSystem.isOnExternalDrive(path) else { return end }
+        let reasonBefore = context.cancelReason
         try? await dependencies.clock.sleep(for: dependencies.policy.unplugNoticeDelay)
         let hasGone = await StemsBackgroundIO.run { fileSystem.isUnplugged(path) }
-        return hasGone || context.cancelReason == .driveLeaving ? interrupted : end
+        // Stopped during the wait, by a take say: the wait was cut short, so
+        // the drive may still be going.
+        let wasStopped = context.cancelReason != reasonBefore || context.cancelReason == .driveLeaving
+        return hasGone || wasStopped ? interrupted : end
     }
 
     /// Reports from an attempt that is no longer the running one, or that has
@@ -913,6 +949,7 @@ final class StemJobRunner: StemJobRunning {
             // Same turn as the checks above: nothing can cancel in between.
             do {
                 let folder = try dependencies.commit(prepared)
+                flushCommit(of: folder)
                 queue.clearPendingCleanup(prepared.temporaryDirectory)
                 queue.finishAttempt(attempt, with: .done(folder: folder))
                 let seconds = max(dependencies.uptime() - context.startedAt, 0)
@@ -932,6 +969,29 @@ final class StemJobRunner: StemJobRunning {
                 }
             }
             return
+        }
+    }
+
+    /// Puts the rename on the disk before `queue.json` says that it happened.
+    /// The other way round, a power cut between the two would leave a job that
+    /// is done with stems still under their temporary name, which nothing
+    /// would look for again. This way round the next launch looks for them,
+    /// and at worst splits the take again.
+    private func flushCommit(of folder: URL) {
+        let path = StemPath.canonical(folder)
+        foldersBeingFlushed.append(path)
+        queue.holdWrites()
+        let flush = dependencies.flushSaveFolder
+        let limit = dependencies.policy.commitFlushLimit
+        // Strong, so that the queue's writes are always released.
+        Task(priority: .utility) { [self, queue] in
+            // Stems that can't be flushed are still there, and still done.
+            await StemsBackgroundIO.run(timeout: limit, orElse: ()) {
+                try? flush(folder.deletingLastPathComponent())
+            }
+            queue.releaseWrites()
+            if let index = foldersBeingFlushed.firstIndex(of: path) { foldersBeingFlushed.remove(at: index) }
+            resumeEjectWaiters()
         }
     }
 
