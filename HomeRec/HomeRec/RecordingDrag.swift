@@ -16,11 +16,12 @@ nonisolated struct RecordingDrag: Codable, Equatable, Sendable {
     private let inode: ino_t
     private let birthSeconds: time_t
     private let birthNanoseconds: Int
+    private let fatStamp: FATFileStamp?
     /// Present only while file numbers on this volume cannot be relied on.
     private var openTake: OpenTake?
 
     private enum CodingKeys: String, CodingKey {
-        case url, device, inode, birthSeconds, birthNanoseconds
+        case url, device, inode, birthSeconds, birthNanoseconds, fatStamp
     }
 
     init?(url: URL) {
@@ -31,8 +32,8 @@ nonisolated struct RecordingDrag: Codable, Equatable, Sendable {
             guard let path else { return false }
             return lstat(path, &info) == 0
         }
-        guard found else { return nil }
-        self.init(url: url, info: info)
+        guard found, info.st_mode & S_IFMT == S_IFREG else { return nil }
+        self.init(url: url, info: info, volumeID: FATFileStamp.volumeID(at: url.path))
     }
 
     /// The file an encoder has just created at `url`.
@@ -51,7 +52,7 @@ nonisolated struct RecordingDrag: Codable, Equatable, Sendable {
         if let descriptor {
             var info = stat()
             guard fstat(descriptor, &info) == 0 else { return nil }
-            self.init(url: url, info: info)
+            self.init(url: url, info: info, volumeID: FATFileStamp.volumeID(at: url.path))
         } else {
             self.init(url: url)
         }
@@ -60,13 +61,17 @@ nonisolated struct RecordingDrag: Codable, Equatable, Sendable {
         }
     }
 
-    init?(url: URL, info: stat) {
+    init?(url: URL, info: stat, volumeID: String? = nil) {
         guard info.st_mode & S_IFMT == S_IFREG else { return nil }
         self.url = url
         device = info.st_dev
         inode = info.st_ino
         birthSeconds = info.st_birthtimespec.tv_sec
         birthNanoseconds = info.st_birthtimespec.tv_nsec
+        fatStamp = volumeID.map {
+            FATFileStamp(volumeID: $0, bytes: info.st_size,
+                         modifiedAfterCreation: info.st_mtimespec.tv_sec &- info.st_birthtimespec.tv_sec)
+        }
     }
 
     /// This identity as it stands now, or `nil` if the open file is gone.
@@ -75,7 +80,8 @@ nonisolated struct RecordingDrag: Codable, Equatable, Sendable {
     /// take: it never keeps the file open, and it can always be saved.
     var current: RecordingDrag? {
         guard let openTake else { return self }
-        return openTake.info.flatMap { RecordingDrag(url: url, info: $0) }
+        // Use the volume we opened, even if another is now at this path.
+        return openTake.info.flatMap { RecordingDrag(url: url, info: $0, volumeID: fatStamp?.volumeID) }
     }
 
     /// The device number is left out: macOS assigns it when a drive is
@@ -94,9 +100,27 @@ nonisolated struct RecordingDrag: Codable, Equatable, Sendable {
         try container.encode(current.inode, forKey: .inode)
         try container.encode(current.birthSeconds, forKey: .birthSeconds)
         try container.encode(current.birthNanoseconds, forKey: .birthNanoseconds)
+        try container.encodeIfPresent(current.fatStamp, forKey: .fatStamp)
     }
 
-    var isAtOriginalPath: Bool { RecordingDrag(url: url) == self }
+    /// Whether this, just read, is the file remembered as `saved`. Looser than
+    /// `==`: a FAT32 drive's creation times move with the time zone, which must
+    /// not make its takes look replaced.
+    ///
+    /// For showing a take, never for deleting one. The saved identity can stay
+    /// as it is: every zone is within reach of it, not only of the last one.
+    ///
+    /// A legacy record without volume evidence needs the original timestamp.
+    func isSavedFile(_ saved: RecordingDrag) -> Bool {
+        guard url == saved.url, let now = current, let then = saved.current,
+              now.inode == then.inode, now.birthNanoseconds == then.birthNanoseconds else { return false }
+        guard let stamp = then.fatStamp else { return now.birthSeconds == then.birthSeconds }
+        guard now.fatStamp == stamp else { return false }
+        return now.birthSeconds == then.birthSeconds ||
+            SavedFileCheck.isZoneChange(now.birthSeconds &- then.birthSeconds)
+    }
+
+    var isAtOriginalPath: Bool { RecordingDrag(url: url)?.isSavedFile(self) ?? false }
 
     /// Whether `identity`, read by someone else, is this file.
     func isSameFile(as identity: FileIdentity) -> Bool {
