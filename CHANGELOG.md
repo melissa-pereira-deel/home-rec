@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Licences
 
-- The app now includes the licences for Sparkle and its fonts.
+- The app now includes the licence texts for its fonts and for Sparkle, which installs updates.
 
 ## [1.3.0] - 2026-12-20
 
