@@ -276,7 +276,8 @@ struct M4AEncoderTests {
         #expect(model.statusText == (failedTake ? "Something went wrong" : "Stopping…"))
         await waitUntil("the close to be timed") { pollClock.pendingWaits == 1 }
         pollClock.advance(by: RecorderViewModel.stillSavingDelay)
-        await waitUntil("the user to be told") { model.statusText == "Still saving…" }
+        await waitUntil("the user to be told") { model.isStillSaving }
+        #expect(model.statusText == (failedTake ? "Something went wrong" : "Still saving…"))
 
         // This deadline is longer than the encoder's synchronous wait. The
         // callback is withheld throughout, exercising the asynchronous handoff.

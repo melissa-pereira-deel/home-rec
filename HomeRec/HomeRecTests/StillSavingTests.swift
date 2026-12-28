@@ -158,7 +158,7 @@ struct StillSavingTests {
         await waitUntil("the retry to stop waiting") { gaveUp }
 
         #expect(model.state == .error(.streamFailed("stream died")))
-        #expect(model.statusText == "Still saving…")
+        #expect(model.statusText == "Something went wrong", "still a failed take")
         #expect(!model.allowsProcessTermination)
         #expect(model.recordingURLProvider() != nil)
         var moves: [RecordingState] = []
@@ -182,6 +182,46 @@ struct StillSavingTests {
         #expect(controller.startCount == 1, "an old Record press must not start a take by itself")
 
         await model.startRecording()
+        #expect(model.state == .recording)
+        #expect(controller.startCount == 2)
+    }
+
+    @Test("A failed take is still announced as failed")
+    func failedTakeIsAnnouncedAsFailed() async {
+        var spoken: [String] = []
+        let model = makeViewModel { spoken.append($0) }
+        let gate = Gate()
+        defer { gate.release() }
+        controller.onFinalizeHold = { await gate.wait() }
+        await model.startRecording()
+        controller.emitStreamError("stream died")
+        await waitUntil("the failed take's close to be held") { gate.isWaiting }
+        await passTheBound(model)
+        #expect(spoken == ["Something went wrong. \(RecorderViewModel.stillSavingMessage)"])
+    }
+
+    /// The message would otherwise stay, with Record off, over a closed take.
+    @Test("A close that ends just as the 30 s do leaves no message behind", arguments: 0..<8)
+    func closeEndsAtTheBound(turnsBetween: Int) async {
+        let model = makeViewModel()
+        let gate = Gate()
+        defer { gate.release() }
+        controller.onFinalizeHold = { await gate.wait() }
+        await model.startRecording()
+        controller.emitStreamError("stream died")
+        await waitUntil("the close to be timed") { gate.isWaiting && pollClock.pendingWaits == 1 }
+        let retry = Task { await model.startRecording() }
+        await waitUntil("the retry to wait for the close") { model.state == .starting }
+
+        gate.release()
+        for _ in 0..<turnsBetween { await Task.yield() }
+        pollClock.advance(by: 30)
+        await retry.value
+        await waitUntil("the failed take to close") { model.allowsProcessTermination || model.state == .recording }
+        await settle()
+
+        #expect(!model.isStillSaving)
+        if model.state != .recording { await model.startRecording() }
         #expect(model.state == .recording)
         #expect(controller.startCount == 2)
     }

@@ -1201,7 +1201,8 @@ class RecorderViewModel: ObservableObject {
             // The close may have ended after the wait did, before this ran.
             guard let self, !Task.isCancelled else { return }
             isStillSaving = true
-            announce("\(statusText) \(Self.stillSavingMessage)")
+            let status = state == .stopping ? statusText : "Something went wrong."
+            announce("\(status) \(Self.stillSavingMessage)")
         }
     }
 
@@ -1334,8 +1335,6 @@ class RecorderViewModel: ObservableObject {
     /// that sentence is itself a source claim, and it is false the moment a
     /// non-system source is selected.
     var statusText: String {
-        // Ahead of the state: a take may be closing in `.stopping` or `.error`.
-        if isStillSaving { return "Still saving…" }
         switch state {
         case .recording:
             if let name = captureSourceName { return "Recording \(name)" }
@@ -1343,7 +1342,7 @@ class RecorderViewModel: ObservableObject {
         case .starting:
             return "Starting…"
         case .stopping:
-            return "Stopping…"
+            return isStillSaving ? "Still saving…" : "Stopping…"
         case .recovering:
             return "Recovering…"
         case .error:
