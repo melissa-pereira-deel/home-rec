@@ -170,6 +170,36 @@ struct AudioFileRecoveryTests {
         #expect(try Data(contentsOf: pair.crashed) == before)
     }
 
+    /// Zero is a legal length: programs that stream a FLAC write it. The repair
+    /// stamps this app's own rate and depth, which would ruin such a file.
+    @Test("A FLAC with no length is offered only when it is one of ours",
+          arguments: [
+            ("ours", 0, [UInt8]()),
+            ("44.1 kHz, 16-bit", 18, [0x0A, 0xC4, 0x42, 0xF0]),
+            ("48 kHz, 16-bit", 18, [0x0B, 0xB8, 0x02, 0xF0]),
+            ("mono", 18, [0x0B, 0xB8, 0x01, 0x70]),
+            ("4096-frame blocks", 8, [0x10, 0x00, 0x10, 0x00])
+          ])
+    func lengthlessFLAC(_ kind: String, offset: Int, bytes: [UInt8]) async throws {
+        let dir = tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = try await makePair(.flac, in: dir).finalized
+        let length = try AVAudioFile(forReading: url).length
+
+        var data = try Data(contentsOf: url)
+        data.replaceSubrange(offset..<offset + bytes.count, with: bytes)
+        data[21] &= 0xF0
+        data.replaceSubrange(22..<26, with: [0, 0, 0, 0])
+        try data.write(to: url)
+
+        #expect(try FLACEncoder.isUnfinalized(at: url) == bytes.isEmpty)
+        if bytes.isEmpty {
+            try FLACEncoder.repair(at: url)
+            #expect(try AVAudioFile(forReading: url).length == length)
+            #expect(try FLACEncoder.isUnfinalized(at: url) == false)
+        }
+    }
+
     // MARK: - Not-repairable edge
 
     /// Measured: `AVAudioFile` buffers the FLAC **header** as well as the audio, so

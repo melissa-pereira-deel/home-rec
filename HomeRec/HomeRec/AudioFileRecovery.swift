@@ -288,10 +288,13 @@ extension FLACEncoder: AudioFileRecovering {
         // correct, which is why patching these 38 bytes is a complete repair.
         if head[streamInfoRange].allSatisfy({ $0 == 0 }) { return true }
 
-        // On a full drive, close() can write everything but the length. The last
-        // 36 bits before the MD5 are then zero, "unknown", and players show 0:00.
-        let hasNoLength = head[21] & 0x0F == 0 && head[22..<26].allSatisfy { $0 == 0 }
-        return try hasNoLength && isRepairable(at: url)
+        // On a full drive, close() can write everything but the length, and
+        // players show 0:00. Other programs write such files on purpose, so the
+        // block size, rate and depth must be the ones the repair would stamp.
+        var ours = head
+        patchStreamInfo(&ours, totalSamples: 0)
+        guard ours[4..<12] == head[4..<12], ours[18..<26] == head[18..<26] else { return false }
+        return try isRepairable(at: url)
     }
 
     /// Audio begins after the metadata blocks. Below that there is no encoded
@@ -387,7 +390,11 @@ extension FLACEncoder: AudioFileRecovering {
             // still valid and playable, so this can degrade without losing audio.
             if let frames = countFrames(at: temp) {
                 patchStreamInfo(&bytes, totalSamples: frames)
-                try bytes.write(to: temp, options: .atomic)
+                // In place: a second copy may not fit on a drive that filled up.
+                let handle = try FileHandle(forWritingTo: temp)
+                defer { try? handle.close() }
+                try handle.write(contentsOf: bytes.prefix(streamInfoRange.upperBound))
+                try handle.synchronize()
             }
         } catch {
             throw AudioFileRecoveryError.repairFailed

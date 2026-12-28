@@ -301,11 +301,34 @@ struct DiskImageTakeTests {
                 #expect(messages.count == 1 && couldNotSave.contains(messages[0]), "\(messages)")
                 #expect(!isOpen(url))
 
-                try FileManager.default.removeItem(at: filler)
                 let recovery = RecoveryViewModel(
                     scanner: RecoveryScanner(saveLocation: MockSaveLocationProviding(directory: disk.volume)),
                     recoveredStore: RecoveredRecordingsStore(defaults: defaults)
                 )
+                recovery.refresh()
+                if format == .flac {
+                    // Its repair needs room for one copy: refused, harmlessly, on
+                    // the full drive, and done with half as much again free.
+                    let take = try #require(recovery.recordings.first { $0.url.lastPathComponent == url.lastPathComponent })
+                    let before = try Data(contentsOf: url)
+                    recovery.recover(take)
+                    #expect(recovery.errorMessage?.contains("free disk space") == true, "\(recovery.errorMessage ?? "no message")")
+                    #expect(try Data(contentsOf: url) == before)
+                    #expect(try FileManager.default.contentsOfDirectory(atPath: disk.volume.path)
+                        .allSatisfy { !$0.hasPrefix(".homerec-repair-") })
+                    recovery.errorMessage = nil
+
+                    // A full APFS drive can't even shorten a file, only delete one.
+                    if fileSystem != .apfs {
+                        let handle = try FileHandle(forWritingTo: filler)
+                        try handle.truncate(atOffset: handle.seekToEnd() - UInt64(before.count * 3 / 2))
+                        try handle.synchronize()
+                        try handle.close()
+                        recovery.recover(take)
+                        #expect(recovery.errorMessage == nil)
+                    }
+                }
+                try FileManager.default.removeItem(at: filler)
                 recovery.refresh()
                 let offered = recovery.recordings.first { $0.url.lastPathComponent == url.lastPathComponent }
                 if let offered { recovery.recover(offered) }

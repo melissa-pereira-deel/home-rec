@@ -77,6 +77,10 @@ final class RecoveryViewModel: ObservableObject {
             reportRecordingChanged()
         } catch {
             errorMessage = error.localizedDescription
+            // A full drive is the likely cause, and only the suggestion says so.
+            if let suggestion = (error as? AudioFileRecoveryError)?.recoverySuggestion {
+                errorMessage = "\(error.localizedDescription). \(suggestion)."
+            }
         }
     }
 
