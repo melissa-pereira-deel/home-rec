@@ -78,6 +78,14 @@ struct DiskImage {
         try await Self.hdiutil("detach", volume.path)
     }
 
+    /// The nearest a test gets to pulling the drive out: the volume goes at
+    /// once, whatever is open on it. The folder it was mounted at stays.
+    func pullOut() async throws {
+        try await Self.hdiutil("detach", "-force", volume.path)
+        guard !isMounted else { throw Failure(description: "the volume is still mounted") }
+        try FileManager.default.createDirectory(at: volume, withIntermediateDirectories: true)
+    }
+
     private var isMounted: Bool {
         var volumeInfo = stat(), parentInfo = stat()
         guard lstat(volume.path, &volumeInfo) == 0,

@@ -10,6 +10,7 @@
 
 import AppKit
 import AVFoundation
+import Combine
 import Foundation
 import Testing
 @testable import HomeRec
@@ -69,12 +70,13 @@ struct DiskImageTakeTests {
     private struct App {
         let viewModel: RecorderViewModel
         let capture = MockAudioCapturing()
+        let location: MockSaveLocationProviding
 
         init(
             savingTo folder: URL, remembering defaults: UserDefaults,
             files: SavedFileCheck = SavedFileCheck(), driveNotifications: NotificationCenter = NotificationCenter()
         ) {
-            let location = MockSaveLocationProviding(directory: folder)
+            location = MockSaveLocationProviding(directory: folder)
             let source = MockAudioSourceProviding()
             viewModel = RecorderViewModel(
                 controller: RecordingController(
@@ -195,6 +197,66 @@ struct DiskImageTakeTests {
                 #expect(launch().viewModel.lastRecordingURL == nil)
                 #expect(LastRecordingStore(defaults: defaults, files: files).saved == nil)
                 #expect(RecoveredRecordingsStore(defaults: defaults, files: files).load().isEmpty)
+            }
+        }
+    }
+
+    /// The likeliest accident with a USB drive. Whatever was saved is on the
+    /// drive; what must survive on the Mac is the app: one message, the file let
+    /// go of, and a next take that records.
+    @Test("Pulling the drive out during a take ends it with one message, and the next take records",
+          .timeLimit(.minutes(3)),
+          arguments: [DiskImage.FileSystem.exFAT, .fat32, .hfsPlus], AudioFormat.available)
+    func pulledOutDuringTake(fileSystem: DiskImage.FileSystem, format: AudioFormat) async throws {
+        try await DiskImage.withVolume(fileSystem) { disk in
+            try await withDefaults { defaults in
+                let app = App(savingTo: disk.volume, remembering: defaults)
+                var messages: [String] = []
+                let subscription = app.viewModel.$errorMessage.sink { if let message = $0 { messages.append(message) } }
+                defer { subscription.cancel() }
+
+                let url = try await app.start(format)
+                // Several seconds, so the M4A writer has saved part of the take.
+                for _ in 0..<10 {
+                    app.play()
+                    try await Task.sleep(for: .milliseconds(20))
+                }
+                try #require(isOpen(url), "not seen open, so nothing was interrupted")
+                try await disk.pullOut()
+
+                // The sound goes on until the app says it can't save it.
+                await waitUntil("the app to notice the drive has gone", timeout: .seconds(30)) {
+                    if app.viewModel.state == .recording { app.play(buffers: 5) }
+                    return app.viewModel.state != .recording
+                }
+                await waitUntil("the file to be let go of", timeout: .seconds(30)) {
+                    app.viewModel.allowsProcessTermination
+                }
+                // Required, because starting again waits for this and would hang.
+                try #require(app.viewModel.allowsProcessTermination, "the take never finished closing")
+                #expect(messages.count == 1, "\(messages)")
+
+                // To the Mac's own disk while the drive is away, then to the drive.
+                let elsewhere = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("PulledOut-\(UUID().uuidString)", isDirectory: true)
+                try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+                defer { try? FileManager.default.removeItem(at: elsewhere) }
+                app.location.resolvedDirectory = elsewhere
+                try await finishedTake(format, in: app, remembering: defaults)
+                try await disk.attach()
+                app.location.resolvedDirectory = disk.volume
+                try await finishedTake(format, in: app, remembering: defaults)
+
+                // Stop, pressed before the app has noticed: only the close can tell.
+                messages = []
+                _ = try await app.start(format)
+                app.play()
+                try await disk.pullOut()
+                let stop = Task { await app.viewModel.stopRecording() }
+                await waitUntil("Stop to end", timeout: .seconds(30)) { app.viewModel.allowsProcessTermination }
+                try #require(app.viewModel.allowsProcessTermination, "Stop never ended")
+                await stop.value
+                #expect(messages.count == 1, "after Stop: \(messages)")
             }
         }
     }
