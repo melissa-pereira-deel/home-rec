@@ -715,8 +715,8 @@ class RecorderViewModel: ObservableObject {
         }
         pendingFailure = nil
         // Persist before announcing the safe transition to Sparkle.
-        rememberClosedTake(file, mayDrag: outcome == .idle)
-        if outcome == .idle, file?.isAtOriginalPath != false {
+        let isAtItsPath = rememberClosedTake(file, mayDrag: outcome == .idle)
+        if outcome == .idle, isAtItsPath {
             reportFinalizedTake(at: takeURL, file: file, traits: traits)
         }
         transition(to: outcome)
@@ -831,7 +831,10 @@ class RecorderViewModel: ObservableObject {
 
     /// Show and save the take whose file has just closed. It replaces the one
     /// before it even if it has gone, so that one can never come back over it.
-    private func rememberClosedTake(_ file: RecordingDrag?, mayDrag: Bool) {
+    /// - Returns: false if the file is known not to be at its path now.
+    @discardableResult
+    private func rememberClosedTake(_ file: RecordingDrag?, mayDrag: Bool) -> Bool {
+        var isAtItsPath = true
         switch file.map(savedFiles.find) {
         case .here?:
             if mayDrag, let file, file.canStartDrag() { completedRecording = file }
@@ -839,15 +842,17 @@ class RecorderViewModel: ObservableObject {
             // Its drive was unplugged during the take.
             hideLastRecording()
             lastRecordingStore?.save(file?.url, drag: mayDrag ? file : nil)
-            return
+            return false
         case .gone?:
             // The take may have been renamed during recording. Do not offer
             // the unrelated file now at its old location, even for Reveal.
             lastRecordingURL = nil
+            isAtItsPath = false
         case nil:
             break
         }
         lastRecordingStore?.save(lastRecordingURL, drag: completedRecording)
+        return isAtItsPath
     }
 
     /// Ask for microphone access, prompting if macOS still will (BL-130).
