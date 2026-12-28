@@ -24,7 +24,7 @@ struct RecorderView: View {
             systemImage: viewModel.canRecord
                 ? (viewModel.isRecording ? "stop.circle.fill" : "record.circle")
                 : nil,
-            emphasis: viewModel.canRecord ? .primary : .primaryNeutral,
+            emphasis: viewModel.isStillSaving ? .blocked : (viewModel.canRecord ? .primary : .primaryNeutral),
             size: .large
         ) {
             if viewModel.installLocationBlocksRecording {
@@ -35,6 +35,7 @@ struct RecorderView: View {
         }
         .frame(width: 220)
         .keyboardShortcut("r", modifiers: .command)
+        .disabled(viewModel.isStillSaving)
     }
 
     var body: some View {
@@ -133,6 +134,12 @@ struct RecorderView: View {
                     .foregroundColor(.secondary)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
+            } else if viewModel.isStillSaving {
+                Text(RecorderViewModel.stillSavingMessage)
+                    .font(.custom("Inter-Regular", size: 13, relativeTo: .body))
+                    .foregroundColor(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
             } else if viewModel.permissionStatus != .granted {
                 VStack(spacing: 6) {
                     Text(viewModel.permissionGuidance)
@@ -152,7 +159,8 @@ struct RecorderView: View {
 
             // Keep the destination close to the transport control.
             VStack(spacing: 12) {
-                if !viewModel.installLocationBlocksRecording && viewModel.permissionStatus != .granted {
+                if !viewModel.installLocationBlocksRecording && viewModel.permissionStatus != .granted
+                    && !viewModel.isStillSaving {
                     PermissionActions(size: .large)
                 } else {
                     mainButton
