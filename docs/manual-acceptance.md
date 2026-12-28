@@ -367,8 +367,8 @@ that the next take records, and that what fitted can be played. What it cannot
 show is the real app on a real drive, so this pass is still worth doing when
 the recording code changes.
 
-⚠️ Known since v1.3.0: a **FLAC** take cut short by a full drive holds all its
-audio, but shows a length of zero, and Recover Recordings doesn't offer it.
+A **FLAC** take cut short this way shows a length of zero until Recover
+Recordings, which offers it, has been run.
 
 Use a disposable disk image, never a real disk:
 
