@@ -208,4 +208,127 @@ struct RecoveredRecordingsTests {
         let recreated = try #require(FileIdentity(atPath: url.path))
         #expect(recreated != original)
     }
+
+    // MARK: - A drive that is away (BL-186a)
+
+    /// What a launch would build, recording to `drive`.
+    private func launch(_ f: Fixture, savingTo drive: FakeDrive) -> RecoveryViewModel {
+        RecoveryViewModel(
+            scanner: RecoveryScanner(saveLocation: MockSaveLocationProviding(directory: drive.volume)),
+            recoveredStore: RecoveredRecordingsStore(defaults: f.defaults, files: drive.files)
+        )
+    }
+
+    private func interrupt(_ name: String, on drive: FakeDrive) throws -> URL {
+        let url = drive.volume.appendingPathComponent(name)
+        try (Data([0, 0, 0, 8]) + Data("moof".utf8)).write(to: url)
+        return url
+    }
+
+    @Test("Recordings recovered on a drive stay recovered after a launch without it")
+    func awayRecoveriesAreKept() throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        let drive = try FakeDrive(in: f.directory)
+        let away = try interrupt("recording_a.m4a", on: drive)
+        let first = launch(f, savingTo: drive)
+        first.refresh()
+        first.recover(try #require(first.recordings.first))
+        #expect(first.recordings.isEmpty)
+
+        // Another recording is recovered meanwhile, which saves the list again.
+        try drive.unplug()
+        try f.makeFile("recording_b.m4a")
+        let meanwhile = RecoveryViewModel(
+            scanner: RecoveryScanner(saveLocation: MockSaveLocationProviding(directory: f.directory)),
+            recoveredStore: RecoveredRecordingsStore(defaults: f.defaults, files: drive.files)
+        )
+        meanwhile.refresh()
+        #expect(names(meanwhile) == ["recording_b.m4a"])
+        meanwhile.recover(try #require(meanwhile.recordings.first))
+        #expect(meanwhile.recordings.isEmpty)
+        #expect(meanwhile.errorMessage == nil)
+        #expect(try f.persistedPaths().contains(away.standardizedFileURL.path))
+        #expect(try f.persistedPaths().count == 2)
+
+        try drive.plugIn()
+        _ = try interrupt("recording_c.m4a", on: drive)
+        let back = launch(f, savingTo: drive)
+        back.refresh()
+        #expect(names(back) == ["recording_c.m4a"], "offered a recording that was already recovered")
+    }
+
+    @Test("With their drive here, recovered recordings that were deleted or replaced are forgotten")
+    func goneRecoveriesOnDriveAreForgotten() throws {
+        let f = try Fixture()
+        defer { f.cleanup() }
+        let drive = try FakeDrive(in: f.directory)
+        let deleted = try interrupt("recording_a.m4a", on: drive)
+        let replaced = try interrupt("recording_b.m4a", on: drive)
+        let store = RecoveredRecordingsStore(defaults: f.defaults, files: drive.files)
+        store.save([
+            deleted.path: try #require(FileIdentity(atPath: deleted.path)),
+            replaced.path: try #require(FileIdentity(atPath: replaced.path)),
+        ])
+        try drive.unplug()
+        #expect(store.load().count == 2)
+        try drive.plugIn()
+        try FileManager.default.removeItem(at: deleted)
+        try FileManager.default.moveItem(at: replaced, to: drive.volume.appendingPathComponent("moved"))
+        _ = try interrupt("recording_b.m4a", on: drive)
+
+        #expect(store.load().isEmpty)
+        #expect(try f.persistedPaths().isEmpty)
+    }
+
+    @Test("A recovered file's creation time may move by a time zone on FAT, and nothing else may")
+    func recoveredFileRule() {
+        // With hundredths of a second, as FAT has.
+        let date = Date(timeIntervalSince1970: 1_798_405_344.37)
+        let stamp = FATFileStamp(volumeID: "disk", bytes: 4096, modifiedAfterCreation: 20)
+        let saved = FileIdentity(fileNumber: 4, creationDate: date, fatStamp: stamp)
+        func isSaved(_ seconds: TimeInterval, number: UInt64? = 4, onFAT: Bool = true) -> Bool {
+            FileIdentity(fileNumber: number, creationDate: date + seconds, fatStamp: stamp)
+                .isSavedFile(onFAT ? saved : FileIdentity(fileNumber: 4, creationDate: date))
+        }
+        for seconds in [0, 900, -900, 1_800, 19_800, 93_600, -93_600] as [TimeInterval] {
+            #expect(isSaved(seconds))
+            #expect(isSaved(seconds, onFAT: false) == (seconds == 0))
+        }
+        for seconds in [1, 899, 3_601, 3_600.01, 94_500, -94_500, 1e300] as [TimeInterval] {
+            #expect(!isSaved(seconds))
+        }
+        #expect(!isSaved(3_600, number: 5))
+        #expect(!isSaved(3_600, number: nil))
+        for other in [
+            FATFileStamp(volumeID: "other", bytes: 4096, modifiedAfterCreation: 20),
+            FATFileStamp(volumeID: "disk", bytes: 8192, modifiedAfterCreation: 20),
+            FATFileStamp(volumeID: "disk", bytes: 4096, modifiedAfterCreation: 19)
+        ] {
+            #expect(!FileIdentity(fileNumber: 4, creationDate: date + 3600, fatStamp: other).isSavedFile(saved))
+        }
+        let undated = FileIdentity(fileNumber: 4, creationDate: nil)
+        #expect(!undated.isSavedFile(saved))
+        #expect(!saved.isSavedFile(undated))
+    }
+
+    @Test("Older Stems readers can read the recovered list, and older entries need an exact timestamp")
+    func compatibleFATRecords() throws {
+        struct Legacy: Codable {
+            let fileNumber: UInt64?
+            let creationDate: Date?
+        }
+        let date = Date(timeIntervalSince1970: 1_798_405_344)
+        let stamp = FATFileStamp(volumeID: "disk", bytes: 4096, modifiedAfterCreation: 20)
+        let identity = FileIdentity(fileNumber: 4, creationDate: date, fatStamp: stamp)
+        let data = try PropertyListEncoder().encode(["take": identity])
+        let old = try PropertyListDecoder().decode([String: Legacy].self, from: data)
+        #expect(old["take"]?.fileNumber == 4)
+        #expect(old["take"]?.creationDate == date)
+        let legacyData = try PropertyListEncoder().encode(old)
+        let decoded = try PropertyListDecoder().decode([String: FileIdentity].self, from: legacyData)
+        let legacy = try #require(decoded["take"])
+        #expect(identity.isSavedFile(legacy))
+        #expect(!FileIdentity(fileNumber: 4, creationDate: date + 3600, fatStamp: stamp).isSavedFile(legacy))
+    }
 }

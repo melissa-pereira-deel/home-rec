@@ -267,6 +267,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: TSan report still tells clean from unread
+        run: scripts/tests/tsan-report.sh
+
       - name: Check documented facts
         run: scripts/check-docs.sh
 

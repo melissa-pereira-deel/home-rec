@@ -287,11 +287,15 @@ class RecorderViewModel: ObservableObject {
     /// window closed. Both answers are wrong at the moment they matter.
     private(set) var visibleWindowCount = 0
     private var launchNoticeObserver: NSObjectProtocol?
+    private var driveObservers: [NSObjectProtocol] = []
     /// Injected so tests get their own activation notifications. `.default` is
     /// process-global, and the suites are unserialized: one suite's synthetic
     /// `didBecomeActive` would otherwise reach every other suite's live view
     /// model, which is both a false pass and a false failure waiting to happen.
     private let notificationCenter: NotificationCenter
+    /// Where macOS announces drives, which is not `.default`. Injected for the
+    /// same reason.
+    private let driveNotifications: NotificationCenter
     /// Clock for the registration deadline. Injected so the bounded wait is
     /// deterministic under test — the suite has a no-sleeps rule.
     private let pollClock: PollClock
@@ -301,6 +305,11 @@ class RecorderViewModel: ObservableObject {
     /// are not about this leave it out, so they never read or write the real
     /// app's settings: the test host is the app, and `.standard` is its domain.
     private let lastRecordingStore: LastRecordingStore?
+    private var savedFiles: SavedFileCheck { lastRecordingStore?.files ?? SavedFileCheck() }
+    /// Looks for the last recording on a drive that is back. See
+    /// `refreshLastRecording()`.
+    private var returnCheck: Task<Void, Never>?
+    private var needsAnotherReturnCheck = false
     private let onboardingCompletedKey = "hasCompletedOnboarding"
     private let selectedFormatKey = "selectedFormat"
 
@@ -316,11 +325,13 @@ class RecorderViewModel: ObservableObject {
         defaults: UserDefaults = .standard,
         installNoticePresenter: (() -> Void)? = nil,
         notificationCenter: NotificationCenter = .default,
+        driveNotifications: NotificationCenter = NSWorkspace.shared.notificationCenter,
         pollClock: PollClock? = nil,
         registrationTimeout: TimeInterval = 2.0,
         lastRecordingStore: LastRecordingStore? = nil
     ) {
         self.notificationCenter = notificationCenter
+        self.driveNotifications = driveNotifications
         let permissionClock = pollClock ?? SystemPollClock()
         self.pollClock = permissionClock
         self.grantWatcher = PermissionGrantWatcher(clock: permissionClock)
@@ -368,6 +379,8 @@ class RecorderViewModel: ObservableObject {
                 guard let self else { return }
                 if self.hasCustomSaveLocation && self.showsSettingsShelf {
                     self.refreshSaveLocationDisplay()
+                } else {
+                    self.refreshLastRecording()
                 }
                 // Only re-probe once the user has actually gone looking for the
                 // permission. Launch, and any idle activation before then, stays
@@ -380,6 +393,14 @@ class RecorderViewModel: ObservableObject {
             forName: NSApplication.willResignActiveNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.grantWatcher.stopRetries() }
+        }
+        // `RecordingControls` listens for these too, but only while it shows
+        // Save to: not without Screen Recording access, and not at all once
+        // the row it would bring back was the only thing on it.
+        driveObservers = [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification].map { name in
+            driveNotifications.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshLastRecording() }
+            }
         }
         // Launch uses the *silent* read (BL-085). The authoritative probe can raise
         // the system prompt, and firing it here throws a permission dialog at
@@ -423,6 +444,7 @@ class RecorderViewModel: ObservableObject {
         if let launchNoticeObserver {
             notificationCenter.removeObserver(launchNoticeObserver)
         }
+        driveObservers.forEach(driveNotifications.removeObserver)
     }
 
     // MARK: - Public Methods
@@ -692,17 +714,11 @@ class RecorderViewModel: ObservableObject {
             outcome = .error(Self.recordingCloseError(error))
         }
         pendingFailure = nil
-        let hasMoved = file.map { !$0.isAtOriginalPath } ?? false
-        if hasMoved {
-            // The take may have been renamed during recording. Do not offer
-            // the unrelated file now at its old location, even for Reveal.
-            lastRecordingURL = nil
-        } else if outcome == .idle, let file, file.canStartDrag() {
-            completedRecording = file
-        }
         // Persist before announcing the safe transition to Sparkle.
-        lastRecordingStore?.save(lastRecordingURL, drag: completedRecording)
-        if outcome == .idle, !hasMoved { reportFinalizedTake(at: takeURL, file: file, traits: traits) }
+        rememberClosedTake(file, mayDrag: outcome == .idle)
+        if outcome == .idle, file?.isAtOriginalPath != false {
+            reportFinalizedTake(at: takeURL, file: file, traits: traits)
+        }
         transition(to: outcome)
     }
 
@@ -745,21 +761,93 @@ class RecorderViewModel: ObservableObject {
         // The row can now outlive the launch that made it, so the file has had
         // days to be moved. Finder cannot select a file that is not there; take
         // the row away rather than keep offering a Reveal that cannot work.
-        guard FileManager.default.fileExists(atPath: url.path),
-              completedRecording?.isAtOriginalPath != false else {
+        switch completedRecording.map(savedFiles.find) ?? savedFiles.find(url.path) {
+        case .here:
+            var selection = [url]
+            var isFolder: ObjCBool = false
+            if let stemsFolder, FileManager.default.fileExists(atPath: stemsFolder.path, isDirectory: &isFolder),
+               isFolder.boolValue {
+                selection.append(stemsFolder)
+            }
+            NSWorkspace.shared.activateFileViewerSelecting(selection)
+        case .away:
+            Log.recorder.info("Reveal: the last recording's drive is not available")
+            hideLastRecording()
+        case .gone:
             Log.recorder.info("Reveal: the last recording is no longer where it was saved")
-            completedRecording = nil
-            lastRecordingURL = nil
+            hideLastRecording()
             lastRecordingStore?.save(nil)
+        }
+    }
+
+    /// Take the row away without forgetting the recording.
+    private func hideLastRecording() {
+        completedRecording = nil
+        lastRecordingURL = nil
+    }
+
+    /// Follow the drive the last recording is on (BL-186a): take the row away
+    /// when it goes, and bring the same row back when it returns.
+    ///
+    /// Does nothing while a take is open or closing, and runs again when that
+    /// ends. A row on a drive that is here stays until it is clicked, even if
+    /// its file has gone: finding out would mean waiting for the drive.
+    private func refreshLastRecording() {
+        guard let lastRecordingStore, mayChangeLastRecording else { return }
+        if let url = lastRecordingURL {
+            // Looks at the path as well, which is quick with no drive there: the
+            // Mac's own disk has a name in /Volumes too, but is not mounted at it.
+            if savedFiles.isUnplugged(url.path),
+               (completedRecording.map(savedFiles.find) ?? savedFiles.find(url.path)) == .away {
+                hideLastRecording()
+            }
             return
         }
-        var selection = [url]
-        var isFolder: ObjCBool = false
-        if let stemsFolder, FileManager.default.fileExists(atPath: stemsFolder.path, isDirectory: &isFolder),
-           isFolder.boolValue {
-            selection.append(stemsFolder)
+        // One at a time: a drive that never answers must not collect them.
+        guard returnCheck == nil else {
+            needsAnotherReturnCheck = true
+            return
         }
-        NSWorkspace.shared.activateFileViewerSelecting(selection)
+        guard let saved = lastRecordingStore.saved, !savedFiles.isUnplugged(saved.path) else { return }
+        returnCheck = Task { [weak self] in
+            let found = await lastRecordingStore.loadInBackground()
+            guard let self else { return }
+            returnCheck = nil
+            // A take may have started meanwhile. If it leaves no row of its own,
+            // its end runs this again. One that has ended was saved, and then
+            // nothing is found here.
+            if let found, mayChangeLastRecording {
+                completedRecording = found.drag
+                lastRecordingURL = found.url
+            }
+            if needsAnotherReturnCheck {
+                needsAnotherReturnCheck = false
+                refreshLastRecording()
+            }
+        }
+    }
+
+    private var mayChangeLastRecording: Bool { state.allowsCaptureSourceChange && !isFinishingFailedTake }
+
+    /// Show and save the take whose file has just closed. It replaces the one
+    /// before it even if it has gone, so that one can never come back over it.
+    private func rememberClosedTake(_ file: RecordingDrag?, mayDrag: Bool) {
+        switch file.map(savedFiles.find) {
+        case .here?:
+            if mayDrag, let file, file.canStartDrag() { completedRecording = file }
+        case .away?:
+            // Its drive was unplugged during the take.
+            hideLastRecording()
+            lastRecordingStore?.save(file?.url, drag: mayDrag ? file : nil)
+            return
+        case .gone?:
+            // The take may have been renamed during recording. Do not offer
+            // the unrelated file now at its old location, even for Reveal.
+            lastRecordingURL = nil
+        case nil:
+            break
+        }
+        lastRecordingStore?.save(lastRecordingURL, drag: completedRecording)
     }
 
     /// Ask for microphone access, prompting if macOS still will (BL-130).
@@ -1098,8 +1186,7 @@ class RecorderViewModel: ObservableObject {
                 Log.recorder.error("Could not finalize the failed take: \(error.localizedDescription, privacy: .public)")
                 outcome = Self.recordingCloseError(error)
             }
-            if let file, !file.isAtOriginalPath { lastRecordingURL = nil }
-            lastRecordingStore?.save(lastRecordingURL)
+            rememberClosedTake(file, mayDrag: false)
             // A user retry may already be waiting in .starting. Its state
             // belongs to the next take, so only update the error still shown.
             if case .error = state {
@@ -1112,6 +1199,7 @@ class RecorderViewModel: ObservableObject {
                 presentError(outcome.message, recovery: nil)
             }
             isFinishingFailedTake = false
+            refreshLastRecording()
         }
     }
 
@@ -1136,6 +1224,7 @@ class RecorderViewModel: ObservableObject {
             return
         }
         state = next
+        refreshLastRecording()
         if presentingError, case .error(let recorderError) = next {
             presentError(recorderError.message, recovery: recorderError.recovery)
         }
@@ -1191,12 +1280,14 @@ class RecorderViewModel: ObservableObject {
         }
     }
 
-    /// Refresh the published save-location display from the provider.
+    /// Refresh the published save-location display from the provider, and the
+    /// last recording with it: both follow drives.
     /// Resolve on lifecycle events, never while drawing a waveform or menu.
     func refreshSaveLocationDisplay() {
         let next = Destination(configured: saveLocation.configuredDirectory,
                                resolved: saveLocation.resolvedDirectory)
         if next != destination { destination = next }
+        refreshLastRecording()
     }
 
     /// Read the persisted format, falling back to `.wav` when the stored value is

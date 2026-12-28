@@ -109,3 +109,12 @@ struct DiskImage {
         }
     }
 }
+
+extension DiskImage {
+    @MainActor func swapForNewFAT32() async throws {
+        try await eject()
+        let other = DiskImage(volume: volume, image: image.deletingLastPathComponent().appendingPathComponent("other.sparseimage"))
+        try await Self.hdiutil("create", "-size", "600m", "-type", "SPARSE", "-fs", "MS-DOS FAT32", "-volname", "HomeRecTest", other.image.path)
+        try await other.attach()
+    }
+}
