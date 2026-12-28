@@ -153,6 +153,8 @@ nonisolated struct StemQueueFileSystem: Sendable {
     var uptime: @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     /// Whether a path is on an external drive that is not connected.
     var isUnplugged: @Sendable (String) -> Bool = { SavedFileCheck.isOnUnpluggedDrive($0) }
+    /// Whether a path is on a drive that can be unplugged, connected or not.
+    var isOnExternalDrive: @Sendable (String) -> Bool = { $0.hasPrefix("/Volumes/") }
 
     /// What is at a take's path now. Blocking.
     func look(atPath path: String) -> StemIdentityRead {
@@ -286,6 +288,9 @@ final class StemJobQueue: ObservableObject {
     private(set) var temporaryDirectoriesInUse: Set<URL> = []
     /// Volumes macOS is about to unmount. Nothing on them is opened.
     private var volumesBeingEjected: Set<String> = []
+    /// Folders this process made and could not delete, because their drive was
+    /// gone or going. Also in `pendingCleanup`.
+    private var foldersLeftBehind: Set<String> = []
     /// Jobs whose drive was away when they were last looked at. For showing
     /// alone: whether one may run is asked again each time.
     @Published private(set) var awayJobIDs: Set<UUID> = []
@@ -401,9 +406,29 @@ final class StemJobQueue: ObservableObject {
     // MARK: - Drives that come and go
 
     /// A volume was mounted or unmounted: jobs that waited for one may run.
-    func drivesDidChange() {
+    /// What an attempt left on it goes first, to make room for the next one.
+    func drivesDidChange() async {
+        await removeFoldersLeftBehind()
         for job in jobs where job.phase == .queued && job.identity == nil { resolveIdentity(of: job) }
         if isLoaded { runner?.jobsDidBecomeRunnable() }
+    }
+
+    /// This process's own folders are deleted at once. Listed ones from before
+    /// it may be another running copy's, so they are swept under its rules.
+    private func removeFoldersLeftBehind() async {
+        guard isLoaded, !isLockedByNewerVersion else { return }
+        let inUse = temporaryDirectoriesInUse
+        let ours = foldersLeftBehind
+        let listed = pendingCleanup.map { URL(fileURLWithPath: $0, isDirectory: true) }.filter { !inUse.contains($0) }
+        guard !listed.isEmpty else { return }
+        let fileSystem = dependencies.fileSystem
+        let removed: [URL] = await StemsBackgroundIO.run(timeout: fileSystem.identityTimeout, orElse: []) {
+            let reachable = listed.filter { !fileSystem.isUnplugged($0.path) }
+            for folder in reachable where ours.contains(folder.path) { StemLayout.discardTemporaryDirectory(at: folder) }
+            fileSystem.sweepListed(reachable, inUse)
+            return reachable.filter { StemLayout.isDeleted($0) && !fileSystem.isUnplugged($0.path) }
+        }
+        removed.forEach { clearPendingCleanup($0) }
     }
 
     /// Between macOS asking to unmount a volume and its being gone, or staying
@@ -458,6 +483,8 @@ final class StemJobQueue: ObservableObject {
         var wasOff = false
         /// Jobs still matching their take, identity filled in, in file order.
         var kept: [StemJob] = []
+        /// Those of them whose drive is away.
+        var away: Set<UUID> = []
         /// Waiting jobs whose take moved, was deleted or was replaced.
         var moved: [StemJob] = []
         var pendingCleanup: [String] = []
@@ -512,6 +539,7 @@ final class StemJobQueue: ObservableObject {
             switch confirm(job, using: fileSystem) {
             case .away:
                 scan.kept.append(job)
+                scan.away.insert(job.id)
                 continue
             case .moved:
                 if job.phase == .queued { scan.moved.append(job) }
@@ -586,6 +614,7 @@ final class StemJobQueue: ObservableObject {
             dirty = true
         }
         jobs = restored + early
+        awayJobIDs = scan.away
         pendingCleanup = scan.pendingCleanup + pendingCleanup.filter { !scan.pendingCleanup.contains($0) }
 
         if isLockedByNewerVersion {
@@ -896,7 +925,12 @@ final class StemJobQueue: ObservableObject {
     func clearPendingCleanup(_ folder: URL, isLeftBehind: Bool = false) {
         let url = StemPath.folderURL(folder)
         temporaryDirectoriesInUse.remove(url)
-        guard !isLeftBehind, pendingCleanup.contains(url.path) else { return }
+        guard pendingCleanup.contains(url.path) else { return }
+        guard !isLeftBehind else {
+            foldersLeftBehind.insert(url.path)
+            return
+        }
+        foldersLeftBehind.remove(url.path)
         pendingCleanup.removeAll { $0 == url.path }
         persist()
     }

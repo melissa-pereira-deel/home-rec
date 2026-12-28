@@ -106,6 +106,10 @@ final class StemJobRunner: StemJobRunning {
         /// counted `writeFailed`. With the identity timeout this holds them
         /// for a few minutes, longer than a network blip, never forever.
         var maximumSlowCommitReads = 5
+        /// How long after a failure on an external drive to ask whether it has
+        /// gone. When one is pulled out, its files stop answering before macOS
+        /// takes it off the list.
+        var unplugNoticeDelay: TimeInterval = 2
     }
 
     /// When a resume delay is owed.
@@ -598,7 +602,7 @@ final class StemJobRunner: StemJobRunning {
         let task = Task(priority: .utility) { [weak self] () -> AttemptEnd in
             guard let self else { return .ended(.interrupted, reason: "") }
             let end = await self.perform(context, job: job, engine: engine, knownGain: knownGain)
-            return await self.forgivingLostDrive(end, job: job)
+            return await self.forgivingLostDrive(end, job: job, context: context)
         }
         context.task = task
         let end = await task.value
@@ -764,11 +768,19 @@ final class StemJobRunner: StemJobRunning {
 
     /// A failure on a drive that has gone says nothing about the take or its
     /// stems: the job waits, and the attempt doesn't count.
-    private func forgivingLostDrive(_ end: AttemptEnd, job: StemJob) async -> AttemptEnd {
-        guard case .ended(let result, _) = end, result != .interrupted,
-              await StemsBackgroundIO.readIdentity(atPath: job.takePath, using: dependencies.fileSystem) == .away
-        else { return end }
-        return .ended(.interrupted, reason: "")
+    ///
+    /// Only for one that has really gone. A drive that is here and fails would
+    /// otherwise be tried for ever.
+    private func forgivingLostDrive(_ end: AttemptEnd, job: StemJob, context: RunningAttempt) async -> AttemptEnd {
+        guard case .ended(let result, _) = end, result != .interrupted else { return end }
+        let interrupted = AttemptEnd.ended(.interrupted, reason: "")
+        let fileSystem = dependencies.fileSystem
+        let path = job.takePath
+        if await StemsBackgroundIO.run({ fileSystem.isUnplugged(path) }) { return interrupted }
+        guard fileSystem.isOnExternalDrive(path) else { return end }
+        try? await dependencies.clock.sleep(for: dependencies.policy.unplugNoticeDelay)
+        let hasGone = await StemsBackgroundIO.run { fileSystem.isUnplugged(path) }
+        return hasGone || context.cancelReason == .driveLeaving ? interrupted : end
     }
 
     /// Reports from an attempt that is no longer the running one, or that has
@@ -915,7 +927,7 @@ final class StemJobRunner: StemJobRunning {
             } catch {
                 discard(prepared.temporaryDirectory)
                 let failure = AttemptEnd.ended(.failed(.writeFailed), reason: StemsFailure.writeFailed.logToken)
-                if case .ended(let result, let reason) = await forgivingLostDrive(failure, job: job) {
+                if case .ended(let result, let reason) = await forgivingLostDrive(failure, job: job, context: context) {
                     finish(attempt, with: result, reason: reason)
                 }
             }
@@ -937,7 +949,7 @@ final class StemJobRunner: StemJobRunning {
         Task(priority: .utility) { [weak self] in
             let isLeftBehind = await StemsBackgroundIO.run {
                 remove(folder)
-                return isUnplugged(path)
+                return !StemLayout.isDeleted(folder) || isUnplugged(path)
             }
             guard let self else { return }
             queue.clearPendingCleanup(folder, isLeftBehind: isLeftBehind)

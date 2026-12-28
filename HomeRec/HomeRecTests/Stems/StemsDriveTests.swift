@@ -44,7 +44,7 @@ struct StemQueueDriveTests {
         h.probe.setUnplugged(false, drive: stick)
         let runner = SpyStemJobRunner()
         queue.runner = runner
-        queue.drivesDidChange()
+        await queue.drivesDidChange()
         #expect(runner.runnableCount == 1)
         #expect(await queue.nextJobForAttempt()?.takePath == onStick.path)
         #expect(queue.awayJobIDs.isEmpty)
@@ -86,7 +86,7 @@ struct StemQueueDriveTests {
         #expect(queue.jobs.first?.identity == nil)
 
         h.probe.setUnplugged(false, drive: stick)
-        queue.drivesDidChange()
+        await queue.drivesDidChange()
         await queue.waitUntilSettled()
         #expect(queue.jobs.first?.identity == FileIdentity(atPath: url.path))
         #expect(await queue.nextJobForAttempt()?.takePath == url.path)
@@ -114,6 +114,7 @@ struct StemQueueDriveTests {
         let second = await h.makeLoadedQueue()
         #expect(second.jobs == first.jobs)
         #expect(second.pendingCleanup == [leftover.path])
+        #expect(second.awayJobIDs == Set(second.jobs.map(\.id)))
         #expect(await second.nextJobForAttempt() == nil)
         #expect(second.status(for: split) == .done(folder: folder))
 
@@ -278,7 +279,7 @@ struct StemRunnerDriveTests {
         await waitUntil("the drive to be used again") { rig.stemsFolders().count == 2 }
     }
 
-    enum LostDuring: CaseIterable { case separation, commitRead, rename }
+    enum LostDuring: CaseIterable { case separation, unnoticed, commitRead, rename }
 
     /// Pulled out with no eject, so what comes back is an error, or stems that
     /// can't be put anywhere.
@@ -297,7 +298,8 @@ struct StemRunnerDriveTests {
         let stick = rig.files.saveDirectory
         let take = try await rig.recordTake()
         switch moment {
-        case .separation:
+        case .separation, .unnoticed:
+            rig.files.probe.setExternal()
             rig.performer.update { $0.errorAfterRun = SeparationError.inputUnreadable }
             rig.engine.park(beforeBlock: 2)
         case .commitRead:
@@ -311,6 +313,13 @@ struct StemRunnerDriveTests {
             await waitUntil("the attempt to be under way") { rig.engine.isParked }
             rig.files.probe.setUnplugged(true, drive: stick)
             rig.engine.release()
+        case .unnoticed:
+            await waitUntil("the attempt to be under way") { rig.engine.isParked }
+            rig.engine.release()
+            await waitUntil("the failure") { rig.clock.sleeperCount == 1 }
+            #expect(rig.queue.currentAttempt != nil, "it was called a failure too soon")
+            rig.files.probe.setUnplugged(true, drive: stick)
+            rig.clock.advance(by: 2)
         case .commitRead:
             await waitUntil("the stems to be done") { rig.performer.isHolding }
             rig.files.probe.setUnplugged(true, drive: stick)
@@ -328,8 +337,48 @@ struct StemRunnerDriveTests {
 
         rig.performer.update { $0.errorAfterRun = nil }
         rig.files.probe.setUnplugged(false, drive: stick)
-        rig.queue.drivesDidChange()
+        await rig.queue.drivesDidChange()
         await waitUntil("the stems") { rig.stemsFolders().count == 1 }
+        await rig.waitForRunnerIdle()
+        #expect(rig.queue.pendingCleanup.isEmpty)
+        #expect(rig.temporaryFolders().isEmpty)
+    }
+
+    @Test("A failure on a drive that is still here after a moment is a failure")
+    func failureOnAConnectedDrive() async throws {
+        let rig = try await StemRunnerRig()
+        defer { Task { await rig.tearDown() } }
+        rig.files.probe.setExternal()
+        rig.performer.update { $0.errorAfterRun = StemWriterError.writeFailed }
+        let take = try await rig.recordTake()
+        await rig.passResumeDelay()
+        await waitUntil("the failure") { rig.runner.attemptsStarted == 1 && rig.clock.sleeperCount == 1 }
+        rig.clock.advance(by: 2)
+        await waitUntil("the job to have failed") { rig.queue.status(for: take) == .failed(.writeFailed) }
+        #expect(rig.runner.attemptsStarted == 1)
+    }
+
+    /// The folder can't be deleted while the drive is away, and its space may
+    /// be needed for the next attempt.
+    @Test("What an attempt left on a drive is gone before the next attempt there starts")
+    func leftoversGoFirst() async throws {
+        let h = try StemJobQueueHarness()
+        defer { h.cleanUp() }
+        let stick = h.root.appendingPathComponent("Stick", isDirectory: true)
+        try FileManager.default.createDirectory(at: stick, withIntermediateDirectories: true)
+        let queue = await h.makeLoadedQueue()
+        let leftover = try h.makeTempFolder(in: stick)
+        #expect(await queue.recordPendingCleanup(leftover))
+        h.probe.setUnplugged(true, drive: stick)
+        queue.clearPendingCleanup(leftover, isLeftBehind: true)
+        await queue.drivesDidChange()
+        #expect(queue.pendingCleanup == [leftover.path])
+        #expect(FileManager.default.fileExists(atPath: leftover.path))
+
+        h.probe.setUnplugged(false, drive: stick)
+        await queue.drivesDidChange()
+        #expect(queue.pendingCleanup.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: leftover.path))
     }
 }
 
@@ -363,7 +412,7 @@ struct StemsRealDriveTests {
                 await waitUntil("the job to be mid-segment", timeout: StemsAppRig.splitTimeout) { predictions.isHolding }
                 #expect(rig.temporaryFolders.count == 1)
 
-                let eject = Task { try await disk.eject() }
+                let eject = Task { try await disk.ejectAtFirstTry() }
                 await waitUntil("macOS to ask the app", timeout: .seconds(20)) { rig.runner.isCurrentAttemptCancelled == true }
                 predictions.release()
                 try await eject.value

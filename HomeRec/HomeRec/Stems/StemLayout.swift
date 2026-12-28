@@ -452,6 +452,14 @@ nonisolated struct StemLayout: Sendable, Equatable {
         return true
     }
 
+    /// Whether nothing is there any more. A disk that can't say doesn't count.
+    static func isDeleted(_ url: URL) -> Bool {
+        var info = stat()
+        return url.withUnsafeFileSystemRepresentation { path in
+            path.map { lstat($0, &info) != 0 && errno == ENOENT } ?? false
+        }
+    }
+
     /// The stems folder an earlier attempt already committed for this mix, if
     /// there is one. I/O: lists and opens files.
     ///

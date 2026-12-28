@@ -79,6 +79,9 @@ struct DiskImage {
         try await Self.hdiutil("detach", volume.path)
     }
 
+    /// One try, for a test of what the app does when macOS asks.
+    func ejectAtFirstTry() async throws { try await Self.hdiutil("detach", volume.path) }
+
     private var isMounted: Bool {
         var volumeInfo = stat(), parentInfo = stat()
         guard lstat(volume.path, &volumeInfo) == 0,

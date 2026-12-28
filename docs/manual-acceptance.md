@@ -603,6 +603,13 @@ drive it — measured).
       on the question again · a click outside and Escape close it · VoiceOver
       reads the section and the line · the menu bar popover, open while stems
       start and finish, does not slide
+- [ ] **Stems on a USB stick, by hand:** record at least a minute to the stick.
+      While its stems are being made, eject it in the Finder: it ejects, without
+      a message that it is in use. Plug it in again: the stems are made, and no
+      hidden `.homerec-stems-…` folder is left beside them. Do it again and
+      **pull the stick out** instead (nothing else on it): no failure is shown,
+      and the stems are made when it returns. Disk images cover the eject in
+      the suite, but not a real stick being pulled
 - [ ] **Stems, by keyboard:** with Keyboard navigation on (System Settings →
       Keyboard), Tab reaches every button. Pressed with Space, **Download** and
       **Try again** hand the focus ring to the ✕, the ✕ of the line hands it to

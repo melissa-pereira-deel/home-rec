@@ -73,6 +73,6 @@ final class StemsDriveWatcher {
             // Pulled out without an eject: the attempt can only fail now.
             if isGone { runner.stopUsing(volume: volume) }
         }
-        queue.drivesDidChange()
+        Task { [queue] in await queue.drivesDidChange() }
     }
 }

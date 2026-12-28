@@ -34,6 +34,7 @@ nonisolated final class FileSystemProbe: @unchecked Sendable {
     private var mainThreadCalls = 0
     private var time: TimeInterval = 0
     private var unpluggedDrives: Set<String> = []
+    private var isExternal = false
     private var sweepCalls: [(directories: [URL], excluding: Set<URL>)] = []
     private var listedSweepCalls: [[URL]] = []
     /// Run the real sweeper after recording the call.
@@ -85,6 +86,9 @@ nonisolated final class FileSystemProbe: @unchecked Sendable {
     func isUnplugged(_ path: String) -> Bool {
         condition.withLock { unpluggedDrives.contains { path.hasPrefix($0 + "/") } }
     }
+
+    /// Everything is on a drive that could be unplugged.
+    func setExternal() { condition.withLock { isExternal = true } }
 
     var identityReadCount: Int { condition.withLock { identityReads } }
     var headerReadCount: Int { condition.withLock { headerReads } }
@@ -148,7 +152,8 @@ nonisolated final class FileSystemProbe: @unchecked Sendable {
                 return isHeld ? identityTimeout : Self.unhurried
             },
             uptime: { [self] in condition.withLock { time } },
-            isUnplugged: { [self] in isUnplugged($0) }
+            isUnplugged: { [self] in isUnplugged($0) },
+            isOnExternalDrive: { [self] _ in condition.withLock { isExternal } }
         )
     }
 }
