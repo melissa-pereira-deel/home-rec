@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-28
+
 ### Recording fixes
 
 - Home Rec now records to exFAT and FAT32 drives, common on USB sticks. Before, it said there wasn't enough free space, even on an empty drive. The finished recording keeps its filename, drag and **Show in Finder**.
