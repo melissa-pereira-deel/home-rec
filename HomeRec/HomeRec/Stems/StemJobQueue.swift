@@ -977,6 +977,11 @@ final class StemJobQueue: ObservableObject {
         store.scheduleSave(snapshot)
     }
 
+    /// Keeps what changes from now on out of `queue.json` until
+    /// `releaseWrites()`. In memory, and on screen, it changes at once.
+    func holdWrites() { store.holdWrites() }
+    func releaseWrites() { store.releaseWrites() }
+
     private func resumeSettleWaitersIfIdle() {
         guard identityReadsInFlight == 0, !settleWaiters.isEmpty else { return }
         let waiters = settleWaiters

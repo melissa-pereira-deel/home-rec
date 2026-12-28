@@ -110,6 +110,10 @@ final class StemJobRunner: StemJobRunning {
         /// gone. When one is pulled out, its files stop answering before macOS
         /// takes it off the list.
         var unplugNoticeDelay: TimeInterval = 2
+        /// How long `queue.json` may wait for committed stems to be on their
+        /// disk. Everything in them was flushed before, so this is only for a
+        /// volume that stops answering.
+        var commitFlushLimit: TimeInterval = 10
     }
 
     /// When a resume delay is owed.
@@ -144,6 +148,9 @@ final class StemJobRunner: StemJobRunning {
         /// of the take answered within `Policy.commitReadLimit`, so the
         /// volume is known to respond quickly.
         var commit: @MainActor (PreparedStems) throws -> URL = { try StemLayout.commit($0) }
+        /// Puts that rename on the disk, given the folder it was made in.
+        /// Called on a GCD thread.
+        var flushSaveFolder: @Sendable (URL) throws -> Void = { try StemWriter.flush($0, full: true) }
         var clock: any PollClock = SystemPollClock()
         /// Seconds on a monotonic clock, for latency and duration fields and
         /// for the resume delay's deadline. The machine-state policy must be
@@ -205,6 +212,8 @@ final class StemJobRunner: StemJobRunning {
     private(set) var maxConcurrentAttempts = 0
     var discardsInFlight: Int { foldersBeingDiscarded.count }
     private var foldersBeingDiscarded: [String] = []
+    /// Stems whose rename is still being flushed.
+    private var foldersBeingFlushed: [String] = []
     private var ejectWaiters: [(volume: String, continuation: CheckedContinuation<Void, Never>)] = []
     /// From the last gate-close or machine pause to the interrupted
     /// attempt's return. What the `StemsPause` signpost measures.
@@ -319,7 +328,7 @@ final class StemJobRunner: StemJobRunning {
     }
 
     private func isUsing(volume: String) -> Bool {
-        let paths = foldersBeingDiscarded + [running?.takePath, held?.takePath].compactMap { $0 }
+        let paths = foldersBeingDiscarded + foldersBeingFlushed + [running?.takePath, held?.takePath].compactMap { $0 }
         return paths.contains { StemPath.isPath($0, onVolume: volume) }
     }
 
@@ -913,6 +922,7 @@ final class StemJobRunner: StemJobRunning {
             // Same turn as the checks above: nothing can cancel in between.
             do {
                 let folder = try dependencies.commit(prepared)
+                flushCommit(of: folder)
                 queue.clearPendingCleanup(prepared.temporaryDirectory)
                 queue.finishAttempt(attempt, with: .done(folder: folder))
                 let seconds = max(dependencies.uptime() - context.startedAt, 0)
@@ -932,6 +942,28 @@ final class StemJobRunner: StemJobRunning {
                 }
             }
             return
+        }
+    }
+
+    /// Puts the rename on the disk before `queue.json` says that it happened.
+    /// The other way round, a power cut between the two would leave a job that
+    /// is done with stems still under their temporary name, which nothing
+    /// would look for again. This way round the job is at worst split again.
+    private func flushCommit(of folder: URL) {
+        let path = StemPath.canonical(folder)
+        foldersBeingFlushed.append(path)
+        queue.holdWrites()
+        let flush = dependencies.flushSaveFolder
+        let limit = dependencies.policy.commitFlushLimit
+        // Strong, so that the queue's writes are always released.
+        Task(priority: .utility) { [self, queue] in
+            // Stems that can't be flushed are still there, and still done.
+            await StemsBackgroundIO.run(timeout: limit, orElse: ()) {
+                try? flush(folder.deletingLastPathComponent())
+            }
+            queue.releaseWrites()
+            if let index = foldersBeingFlushed.firstIndex(of: path) { foldersBeingFlushed.remove(at: index) }
+            resumeEjectWaiters()
         }
     }
 

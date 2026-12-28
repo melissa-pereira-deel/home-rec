@@ -136,6 +136,108 @@ struct StemFlushTests {
         #expect(recorder.steps.last == .committed)
     }
 
+    /// Stands in for a drive that takes its time over a flush.
+    private nonisolated final class SlowFlush: @unchecked Sendable {
+        private let condition = NSCondition()
+        private var isHeld = true
+        private var flushed: [String] = []
+
+        var folders: [String] { condition.withLock { flushed } }
+        func release() { condition.withLock { isHeld = false; condition.broadcast() } }
+
+        func callAsFunction(_ url: URL) {
+            condition.withLock {
+                flushed.append(url.path)
+                while isHeld { condition.wait() }
+            }
+        }
+    }
+
+    @Test("queue.json calls a job done only once its stems' new name is on the disk, and an eject waits for that too")
+    func doneIsWrittenAfterTheRename() async throws {
+        let flush = SlowFlush()
+        let rig = try await StemRunnerRig(flushSaveFolder: { flush($0) })
+        defer { Task { flush.release(); await rig.tearDown() } }
+        let take = try await rig.recordTake()
+        await rig.passResumeDelay()
+        await waitUntil("the save folder to be flushed") { !flush.folders.isEmpty }
+        await settle()
+
+        // The app and the Finder have them; the file waits.
+        let folder = try #require(rig.stemsFolders().first)
+        #expect(flush.folders == [rig.files.saveDirectory.path])
+        #expect(rig.queue.status(for: take) == .done(folder: folder))
+        var written = try rig.files.readQueueFile()
+        #expect(written.jobs.map(\.phase) == [.queued])
+        #expect(written.pendingCleanup.count == 1)
+
+        var mayGo = false
+        let eject = Task {
+            await rig.runner.waitUntilUnused(volume: rig.files.saveDirectory.path)
+            mayGo = true
+        }
+        await settle()
+        #expect(!mayGo)
+
+        flush.release()
+        await eject.value
+        await rig.queue.waitUntilSettled()
+        written = try rig.files.readQueueFile()
+        #expect(written.jobs.map(\.phase) == [.done(folderPath: folder.path)])
+        #expect(written.pendingCleanup.isEmpty)
+    }
+
+    enum Trouble: CaseIterable { case refuses, neverAnswers }
+
+    @Test("Stems whose drive can't flush their new name are still done, and the queue goes on", arguments: Trouble.allCases)
+    func flushInTrouble(_ trouble: Trouble) async throws {
+        let flush = SlowFlush()
+        let rig = try await StemRunnerRig(
+            policy: StemJobRunner.Policy(resumeDelayAfterTake: 5, resumeDelayAtLaunch: 0, commitFlushLimit: 0.05),
+            flushSaveFolder: { url in
+                if trouble == .refuses { throw StemWriterError.writeFailed }
+                flush(url)
+            })
+        defer { Task { flush.release(); await rig.tearDown() } }
+        for count in 1...2 {
+            let take = try await rig.recordTake()
+            await rig.passResumeDelay()
+            await waitUntil("the stems") { rig.stemsFolders().count == count }
+            await rig.queue.waitUntilSettled()
+            #expect(try rig.files.readQueueFile().jobs.last?.takePath == take.path)
+            #expect(try rig.files.readQueueFile().pendingCleanup.isEmpty)
+        }
+    }
+
+    @Test("queue.json is replaced only by a file that is already on the disk, and one that can't be is left as it was")
+    func queueFileIsFlushedFirst() async throws {
+        let directory = try StemLayoutFixtures.makeDirectory("queue-flush")
+        defer { StemLayoutFixtures.remove(directory) }
+        let old = StemQueueFile(jobs: [], pendingCleanup: ["/old"])
+        let new = StemQueueFile(jobs: [], pendingCleanup: ["/new"])
+        #expect(await StemJobStore(directory: directory).save(old))
+
+        // What each step found: the item, and what a power cut would leave.
+        let steps = OSAllocatedUnfairLock(initialState: [String]())
+        let refuses = OSAllocatedUnfairLock(initialState: true)
+        let store = StemJobStore(directory: directory) { item, full in
+            let current = try JSONDecoder().decode(
+                StemQueueFile.self, from: Data(contentsOf: directory.appendingPathComponent(StemJobStore.fileName)))
+            steps.withLock { $0.append("\(item.lastPathComponent) \(full) \(current.pendingCleanup[0])") }
+            if refuses.withLock({ $0 }) { throw StemWriterError.writeFailed }
+        }
+        #expect(await store.save(new) == false)
+        #expect(steps.withLock { $0 } == ["queue.json.new true /old"])
+        #expect(await StemsBackgroundIO.run { store.load() } == .loaded(old))
+
+        refuses.withLock { $0 = false }
+        steps.withLock { $0 = [] }
+        #expect(await store.save(new))
+        #expect(steps.withLock { $0 } == ["queue.json.new true /old", "\(directory.lastPathComponent) true /new"])
+        #expect(await StemsBackgroundIO.run { store.load() } == .loaded(new))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == [StemJobStore.fileName])
+    }
+
     @Test("A flush of something that isn't there fails, and of a file or a folder that is doesn't")
     func theFlushItself() throws {
         let directory = try StemLayoutFixtures.makeDirectory("flush")
