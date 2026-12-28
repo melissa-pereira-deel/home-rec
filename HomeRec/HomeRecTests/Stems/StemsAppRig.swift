@@ -48,6 +48,11 @@ final class StemsAppRig {
     /// Holds the hardware read, and so everything after `connect`.
     var hardwareGate: DispatchSemaphore?
     var predictions: GatedPrediction?
+    /// Where the Mac says that a drive came or went.
+    let drives = NotificationCenter()
+    /// The Mac's real ejects are left alone unless a test asks for them.
+    var watchEjects: StemsDriveWatcher.WatchEjects = { _ in nil }
+    var isUnplugged: (@Sendable (String) -> Bool)?
     /// Compile and load as the app does, on the GPU, instead of through `spy`.
     var usesTheAppsCoreML = false
     /// A server with a model to download, and the catalog that offers it.
@@ -65,16 +70,18 @@ final class StemsAppRig {
     private(set) var delegate = AppDelegate()
     private(set) var diagnostics: (@MainActor () -> StemsDiagnosticsSnapshot)?
 
-    init(identityTimeout: TimeInterval = StemsPolicy.identityTimeout) throws {
+    /// - Parameter saveDirectory: a folder of the test's own, such as a mounted
+    ///   volume; by default one beside everything else.
+    init(identityTimeout: TimeInterval = StemsPolicy.identityTimeout, saveDirectory: URL? = nil) throws {
         files = FileSystemProbe(usesLiveSweep: true, usesLiveHeaders: true, identityTimeout: identityTimeout)
         root = FileManager.default.temporaryDirectory
             .appendingPathComponent("stems-app-\(UUID().uuidString)", isDirectory: true).standardizedFileURL
-        saveDirectory = root.appendingPathComponent("Save", isDirectory: true)
+        self.saveDirectory = saveDirectory ?? root.appendingPathComponent("Save", isDirectory: true)
         appDataFolder = root.appendingPathComponent("Home Rec Debug", isDirectory: true)
-        try FileManager.default.createDirectory(at: saveDirectory, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: self.saveDirectory, withIntermediateDirectories: true)
         defaultsDomain = "stems-app-\(UUID().uuidString)"
         defaults = try #require(UserDefaults(suiteName: defaultsDomain))
-        defaults.set(saveDirectory.path, forKey: "saveLocationPath")
+        defaults.set(self.saveDirectory.path, forKey: "saveLocationPath")
         recorder = Self.makeRecorder(controller, durationClock, defaults)
     }
 
@@ -89,7 +96,8 @@ final class StemsAppRig {
         environment.clock = clock
         environment.uptime = { [clock] in clock.now }
         environment.notificationCenter = center
-        environment.workspaceCenter = NotificationCenter()
+        environment.workspaceCenter = drives
+        environment.watchEjects = watchEjects
         environment.defaults = defaults
         let (hardware, gate) = (hardware, hardwareGate)
         environment.readHardware = {
@@ -105,6 +113,7 @@ final class StemsAppRig {
         environment.performer = performer
         environment.availableBytes = StemRenderFixtures.plentyOfSpace
         environment.fileSystem = files.seam()
+        if let isUnplugged { environment.fileSystem.isUnplugged = isUnplugged }
         environment.predictionCall = predictions?.call
         environment.registerDiagnostics = { [weak self] in self?.diagnostics = $0 }
         environment.openURL = { [weak self] in self?.openedURLs.append($0) }

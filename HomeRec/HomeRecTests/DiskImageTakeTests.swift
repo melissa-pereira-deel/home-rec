@@ -169,7 +169,7 @@ struct DiskImageTakeTests {
     func outlastsEject(on fileSystem: DiskImage.FileSystem) async throws {
         try await DiskImage.withVolume(fileSystem) { disk in
             try await withDefaults { defaults in
-                let files = checkingMounts(of: disk)
+                let files = SavedFileCheck.checkingMounts(of: disk)
                 let drives = NotificationCenter()
                 @MainActor func launch() -> App {
                     App(savingTo: disk.volume, remembering: defaults, files: files, driveNotifications: drives)
@@ -218,7 +218,7 @@ struct DiskImageTakeTests {
     func otherTimeZone() async throws {
         try await DiskImage.withVolume(.fat32) { disk in
             try await withDefaults { defaults in
-                let files = checkingMounts(of: disk)
+                let files = SavedFileCheck.checkingMounts(of: disk)
                 let store = LastRecordingStore(defaults: defaults, files: files)
                 let recoveredStore = RecoveredRecordingsStore(defaults: defaults, files: files)
                 let recovered = try recoverTake(on: disk)
@@ -299,20 +299,6 @@ struct DiskImageTakeTests {
             } catch {
                 process.terminationHandler = nil
                 continuation.resume(throwing: error)
-            }
-        }
-    }
-
-    /// The app's own rule and the system's own list of drives, for a volume
-    /// that is mounted in a test's folder rather than in `/Volumes`.
-    private func checkingMounts(of disk: DiskImage) -> SavedFileCheck {
-        let volumes = disk.volume.deletingLastPathComponent().path
-        return SavedFileCheck { path in
-            SavedFileCheck.isOnUnpluggedDrive(path, volumes: volumes) {
-                // The temporary folder is behind a link, which the list doesn't show.
-                Set(SavedFileCheck.mountPoints().map {
-                    $0.hasPrefix("/private/var/") ? String($0.dropFirst("/private".count)) : $0
-                })
             }
         }
     }

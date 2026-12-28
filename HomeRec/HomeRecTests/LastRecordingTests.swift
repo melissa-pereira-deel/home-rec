@@ -706,10 +706,13 @@ struct LastRecordingTests {
         let drag = try #require(RecordingDrag(url: controller.fileURL))
         controller.onStop = { try? f.drive.unplug() }
         let viewModel = f.launch(controller)
+        var reported: [URL] = []
+        viewModel.onTakeFinalized = { reported.append($0.url) }
         await viewModel.startRecording()
         await viewModel.stopRecording()
         #expect(viewModel.state == .idle)
         #expect(viewModel.lastRecordingURL == nil)
+        #expect(reported == [controller.fileURL], "its stems would never be made")
 
         try f.plugIn()
         await waitUntil("the row to come back") { viewModel.recordingDrag == drag }

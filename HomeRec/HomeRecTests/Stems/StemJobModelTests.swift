@@ -174,11 +174,12 @@ struct StemJobModelTests {
         #expect(status == row.expected)
     }
 
-    @Test("Pause reasons map one to one onto the log tokens")
+    @Test("Pause reasons map one to one onto the log tokens, all but the eject")
     func pauseReasonTokens() {
         let tokens = StemsPauseReason.allCases.map(\.logToken)
         #expect(tokens == [.take, .sleep, .thermal, .memory, .lowpower, .battery])
-        #expect(Set(tokens).count == StemsLogEvent.PauseToken.allCases.count)
+        // An eject stops one job and is not a pause of the queue.
+        #expect(Set(tokens) == Set(StemsLogEvent.PauseToken.allCases).subtracting([.eject]))
     }
 
     @Test("Failure tokens pass the log alphabet")

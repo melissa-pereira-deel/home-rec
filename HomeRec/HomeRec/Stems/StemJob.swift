@@ -382,7 +382,7 @@ nonisolated enum StemsEligibility {
         recoveredPaths: Set<String>,
         isUnfinalized: Bool?
     ) -> AttemptVerdict {
-        guard let currentIdentity, currentIdentity == job.identity else { return .moved }
+        guard let currentIdentity, let saved = job.identity, currentIdentity.isSavedFile(saved) else { return .moved }
         if let sessionURL, StemPath.canonical(sessionURL) == job.takePath { return .ownedBySession }
         if recoveredPaths.contains(where: { StemPath.canonical($0) == job.takePath }) { return .recovered }
         if isUnfinalized == true { return .unfinalized }

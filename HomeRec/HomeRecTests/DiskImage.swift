@@ -9,6 +9,7 @@
 
 import Foundation
 import Testing
+@testable import HomeRec
 
 /// A mounted disk image, hidden from Finder and backed by a growing file that
 /// takes a few megabytes. Use `withVolume`, which always unmounts and deletes.
@@ -116,5 +117,21 @@ extension DiskImage {
         let other = DiskImage(volume: volume, image: image.deletingLastPathComponent().appendingPathComponent("other.sparseimage"))
         try await Self.hdiutil("create", "-size", "600m", "-type", "SPARSE", "-fs", "MS-DOS FAT32", "-volname", "HomeRecTest", other.image.path)
         try await other.attach()
+    }
+}
+
+extension SavedFileCheck {
+    /// The app's own rule and the system's own list of drives, for a volume
+    /// that is mounted in a test's folder rather than in `/Volumes`.
+    static func checkingMounts(of disk: DiskImage) -> SavedFileCheck {
+        let volumes = disk.volume.deletingLastPathComponent().path
+        return SavedFileCheck { path in
+            SavedFileCheck.isOnUnpluggedDrive(path, volumes: volumes) {
+                // The temporary folder is behind a link, which the list doesn't show.
+                Set(SavedFileCheck.mountPoints().map {
+                    $0.hasPrefix("/private/var/") ? String($0.dropFirst("/private".count)) : $0
+                })
+            }
+        }
     }
 }

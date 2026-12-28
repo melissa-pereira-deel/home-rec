@@ -60,7 +60,8 @@ struct StemsEnvironment {
     var uptime: @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     /// Where the app's activation and termination are posted.
     var notificationCenter: NotificationCenter = .default
-    /// Where the Mac's sleep and wake are posted.
+    /// Where the Mac's sleep and wake, and its drives' comings and goings, are
+    /// posted.
     var workspaceCenter: NotificationCenter = NSWorkspace.shared.notificationCenter
     var defaults: UserDefaults = .standard
     /// Called once, on a utility thread.
@@ -75,6 +76,7 @@ struct StemsEnvironment {
     /// Free space, for the check before each attempt.
     var availableBytes: @Sendable (URL) -> Int64? = { DiskSpace.availableBytes(at: $0) }
     var fileSystem: StemQueueFileSystem = .live
+    var watchEjects: StemsDriveWatcher.WatchEjects = { DriveEjectApproval(prepare: $0) }
     /// The engine's prediction. Nil calls Core ML directly, as the app does.
     var predictionCall: CoreMLSeparationEngine.PredictionCall?
     var registerDiagnostics: @MainActor (@escaping @MainActor () -> StemsDiagnosticsSnapshot) -> Void = {
@@ -104,6 +106,7 @@ final class StemsComponents {
     private(set) var capability: StemsCapability?
     /// Nil until then, and for good on a Mac that can't split stems.
     private(set) var machinePolicy: StemsMachineStatePolicy?
+    private(set) var driveWatcher: StemsDriveWatcher?
 
     /// What the window and the menu-bar popover show of all this.
     private(set) lazy var status = StemsStatusModel(
@@ -271,6 +274,9 @@ final class StemsComponents {
         )
         self.machinePolicy = machinePolicy
         machinePolicy.start()
+        driveWatcher = StemsDriveWatcher(queue: queue, runner: runner, clock: environment.clock,
+                                         workspaceCenter: environment.workspaceCenter,
+                                         watchEjects: environment.watchEjects)
 
         modelStates = models.statePublisher.sink { [weak self] _ in
             MainActor.assumeIsolated { self?.applyModelState() }

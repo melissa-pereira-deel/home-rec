@@ -45,6 +45,12 @@ nonisolated enum StemPath {
 
     static func canonical(_ url: URL) -> String { canonical(url.path) }
 
+    /// Whether `path` is somewhere on the volume mounted at `volume`. Both
+    /// canonical.
+    static func isPath(_ path: String, onVolume volume: String) -> Bool {
+        !volume.isEmpty && path.hasPrefix(volume + "/")
+    }
+
     static func fileURL(_ url: URL) -> URL { URL(fileURLWithPath: canonical(url), isDirectory: false) }
 
     static func folderURL(_ url: URL) -> URL { URL(fileURLWithPath: canonical(url), isDirectory: true) }
