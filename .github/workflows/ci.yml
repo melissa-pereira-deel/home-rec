@@ -200,7 +200,52 @@ jobs:
             -scheme HomeRec \
             -configuration Release \
             -destination 'platform=macOS' \
+            -derivedDataPath "$RUNNER_TEMP/release" \
             CODE_SIGNING_ALLOWED=NO
+
+      - name: Keep the app for the macOS 15 launch
+        # Zipped by ditto, because the upload drops links and permissions.
+        run: |
+          app="$(find "$RUNNER_TEMP/release/Build/Products/Release" -maxdepth 1 -name '*.app')"
+          codesign --force --deep --sign - "$app"
+          ditto -c -k --keepParent "$app" "$RUNNER_TEMP/app.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-app
+          path: ${{ runner.temp }}/app.zip
+          retention-days: 3
+
+  launch-on-oldest-macos:
+    name: Launch on macOS 15
+    # The app says it runs on macOS 15, and the suite can only run on 26. This
+    # proves that it opens there, stays open and shows a window. It cannot
+    # record: that needs a permission only a person can give.
+    needs: release-build
+    runs-on: macos-15
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-app
+          path: ${{ runner.temp }}/app
+
+      - name: Launch
+        run: |
+          sw_vers
+          ditto -x -k "$RUNNER_TEMP/app/app.zip" "$RUNNER_TEMP/app"
+          scripts/check-launch.sh "$(find "$RUNNER_TEMP/app" -maxdepth 1 -name '*.app')" "$RUNNER_TEMP/screen.png"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-15-screen
+          path: ${{ runner.temp }}/screen.png
+          if-no-files-found: ignore
+          retention-days: 7
 
   docs-check:
     name: Docs check
