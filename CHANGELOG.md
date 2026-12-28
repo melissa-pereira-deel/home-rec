@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Home Rec now records to exFAT and FAT32 drives, common on USB sticks. Before, it said there wasn't enough free space, even on an empty drive. The finished recording keeps its filename, drag and **Show in Finder**.
 - Home Rec remembers your last recording after you unplug its drive and plug it back in, even if you reopened the app in between.
+- If a drive fills up during a FLAC recording, **Recover Recordings** now offers the part that was saved. Before, the file showed a length of 0:00.
 
 ### Licences
 

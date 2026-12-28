@@ -286,7 +286,12 @@ extension FLACEncoder: AudioFileRecovering {
         // AVAudioFile reserves the STREAMINFO region up front and fills it only in
         // close(). Everything after it — including VORBIS_COMMENT — is already
         // correct, which is why patching these 38 bytes is a complete repair.
-        return head[streamInfoRange].allSatisfy { $0 == 0 }
+        if head[streamInfoRange].allSatisfy({ $0 == 0 }) { return true }
+
+        // On a full drive, close() can write everything but the length. The last
+        // 36 bits before the MD5 are then zero, "unknown", and players show 0:00.
+        let hasNoLength = head[21] & 0x0F == 0 && head[22..<26].allSatisfy { $0 == 0 }
+        return try hasNoLength && isRepairable(at: url)
     }
 
     /// Audio begins after the metadata blocks. Below that there is no encoded

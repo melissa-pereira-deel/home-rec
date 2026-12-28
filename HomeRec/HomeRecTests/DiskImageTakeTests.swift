@@ -311,14 +311,7 @@ struct DiskImageTakeTests {
                 if let offered { recovery.recover(offered) }
                 let audio = try AVAudioFile(forReading: url)
                 let seconds = Double(audio.length) / audio.fileFormat.sampleRate
-                let whatFitted = { #expect(seconds > 6, "only \(seconds) s of the 8.5 s recorded before the drive filled up") }
-                if format == .flac {
-                    // The audio is all there, but the length in the header is zero and
-                    // Recover Recordings doesn't offer to correct it.
-                    withKnownIssue("A FLAC take cut short by a full drive shows a length of zero", whatFitted)
-                } else {
-                    whatFitted()
-                }
+                #expect(seconds > 6, "only \(seconds) s of the 8.5 s recorded before the drive filled up")
 
                 try await finishedTake(format, in: app, remembering: defaults)
             }
