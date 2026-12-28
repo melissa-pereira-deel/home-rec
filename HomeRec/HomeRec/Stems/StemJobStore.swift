@@ -145,7 +145,9 @@ nonisolated final class StemJobStore: Sendable {
             try data.write(to: newFile)
             try flushToDisk(newFile, true)
             guard rename(newFile.path, fileURL.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-            try flushToDisk(directory, true)
+            // Saved already. A volume that can't flush a folder only makes it
+            // a little longer before a power cut can't bring the old file back.
+            try? flushToDisk(directory, true)
             return true
         } catch {
             Log.stems.error("Could not save the stems queue (error \((error as NSError).code, privacy: .public))")

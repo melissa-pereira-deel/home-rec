@@ -185,6 +185,41 @@ struct StemsEndToEndTests {
         #expect(try sumBack(of: take, in: rig.stemsFolder(of: take), format: .wav) >= 46)
     }
 
+    /// The stems get their name before `queue.json` says so, and the app can
+    /// end in between: a crash, a power cut, or a quit during the flush.
+    /// `attempts` tells that from a folder this job had no part in.
+    @Test("Stems finished as the app ended are found at the next launch, not made again", arguments: [1, 0])
+    func endedBetweenTheRenameAndTheQueue(attempts: Int) async throws {
+        let rig = try StemsAppRig()
+        defer { Task { await rig.tearDown() } }
+        try await rig.launch(installing: "gains")
+        let take = try await rig.recordTake()
+        await rig.passDelaysAfterTake()
+        await rig.waitForOutcome(.done)
+        await rig.startNextLaunch()
+
+        var file = try rig.readQueueFile()
+        #expect(file.jobs.count == 1)
+        file.jobs[0].phase = .queued
+        file.jobs[0].attempts = attempts
+        file.lastOutcome = nil
+        try JSONEncoder().encode(file).write(to: rig.queueFile)
+
+        await rig.launch()
+        await waitUntil("the model to be ready") { rig.models.isModelReady }
+        await rig.passLaunchDelay()
+        await rig.waitForOutcome(.done)
+
+        let folder = rig.stemsFolder(of: take)
+        let second = folder.lastPathComponent + " (1)"
+        let names = try #require(rig.names(in: rig.saveDirectory))
+        #expect(names.contains(second) == (attempts == 0))
+        #expect(rig.queue.status(for: take) == .done(folder: attempts == 0
+            ? rig.saveDirectory.appendingPathComponent(second, isDirectory: true) : folder))
+        #expect(rig.temporaryFolders.isEmpty)
+        #expect(try sumBack(of: take, in: folder, format: .wav) >= 46)
+    }
+
     /// Noticed when the app comes forward. The job can't ever run, so it goes,
     /// with the reason a support report needs; the take is not touched.
     @Test("A model deleted by hand mid-job ends the job and turns the queue off")

@@ -238,6 +238,19 @@ struct StemFlushTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path) == [StemJobStore.fileName])
     }
 
+    /// Some network home folders can't. The new file is in place by then.
+    @Test("A disk that can't flush a folder still keeps the queue")
+    func queueFolderCannotBeFlushed() async throws {
+        let directory = try StemLayoutFixtures.makeDirectory("queue-folder-flush")
+        defer { StemLayoutFixtures.remove(directory) }
+        let file = StemQueueFile(jobs: [], pendingCleanup: ["/new"])
+        let store = StemJobStore(directory: directory) { item, _ in
+            if item.lastPathComponent == directory.lastPathComponent { throw StemWriterError.writeFailed }
+        }
+        #expect(await store.save(file))
+        #expect(await StemsBackgroundIO.run { store.load() } == .loaded(file))
+    }
+
     @Test("A flush of something that isn't there fails, and of a file or a folder that is doesn't")
     func theFlushItself() throws {
         let directory = try StemLayoutFixtures.makeDirectory("flush")

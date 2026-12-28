@@ -365,6 +365,28 @@ struct StemRunnerDriveTests {
         #expect(rig.runner.attemptsStarted == 1)
     }
 
+    @Test("A take that starts while a lost drive is being noticed doesn't make it a failure")
+    func takeStartsBeforeTheDriveIsMissed() async throws {
+        let rig = try await StemRunnerRig()
+        defer { Task { await rig.tearDown() } }
+        rig.files.probe.setExternal()
+        rig.performer.update { $0.errorAfterRun = SeparationError.inputUnreadable }
+        let take = try await rig.recordTake()
+        await rig.passResumeDelay()
+        await waitUntil("the failure") { rig.runner.attemptsStarted == 1 && rig.clock.sleeperCount == 1 }
+
+        try await rig.startTake()
+        await rig.waitForRunnerIdle()
+        #expect(rig.queue.jobs.map(\.takePath) == [take.path])
+        #expect(rig.queue.jobs.first?.phase == .queued)
+        #expect(rig.queue.jobs.first?.attempts == 0)
+
+        rig.performer.update { $0.errorAfterRun = nil }
+        await rig.stopTake()
+        await rig.passResumeDelay()
+        await waitUntil("the stems of both") { rig.stemsFolders().count == 2 }
+    }
+
     /// The folder can't be deleted while the drive is away, and its space may
     /// be needed for the next attempt.
     @Test("What an attempt left on a drive is gone before the next attempt there starts")
@@ -375,6 +397,10 @@ struct StemRunnerDriveTests {
         try FileManager.default.createDirectory(at: stick, withIntermediateDirectories: true)
         let queue = await h.makeLoadedQueue()
         let leftover = try h.makeTempFolder(in: stick)
+        let runner = SpyStemJobRunner()
+        queue.runner = runner
+        var wasThereAtWake: [Bool] = []
+        runner.onRunnable = { wasThereAtWake.append(FileManager.default.fileExists(atPath: leftover.path)) }
         #expect(await queue.recordPendingCleanup(leftover))
         h.probe.setUnplugged(true, drive: stick)
         queue.clearPendingCleanup(leftover, isLeftBehind: true)
@@ -385,6 +411,24 @@ struct StemRunnerDriveTests {
         h.probe.setUnplugged(false, drive: stick)
         await queue.drivesDidChange()
         #expect(queue.pendingCleanup.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: leftover.path))
+        #expect(wasThereAtWake == [true, false], "the next attempt was let in before the old folder went")
+    }
+
+    @Test("Nothing is opened on a drive that is being ejected, not even to tidy it")
+    func leftoversWaitForAnEject() async throws {
+        let h = try StemJobQueueHarness()
+        defer { h.cleanUp() }
+        let queue = await h.makeLoadedQueue()
+        let leftover = try h.makeTempFolder(in: h.saveDirectory)
+        #expect(await queue.recordPendingCleanup(leftover))
+        queue.clearPendingCleanup(leftover, isLeftBehind: true)
+
+        queue.setBeingEjected(true, volume: h.saveDirectory.path)
+        await queue.drivesDidChange()
+        #expect(FileManager.default.fileExists(atPath: leftover.path))
+        queue.setBeingEjected(false, volume: h.saveDirectory.path)
+        await queue.drivesDidChange()
         #expect(!FileManager.default.fileExists(atPath: leftover.path))
     }
 }

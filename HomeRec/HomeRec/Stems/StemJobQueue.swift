@@ -419,7 +419,8 @@ final class StemJobQueue: ObservableObject {
         guard isLoaded, !isLockedByNewerVersion else { return }
         let inUse = temporaryDirectoriesInUse
         let ours = foldersLeftBehind
-        let listed = pendingCleanup.map { URL(fileURLWithPath: $0, isDirectory: true) }.filter { !inUse.contains($0) }
+        let listed = pendingCleanup.filter { !isBeingEjected($0) }
+            .map { URL(fileURLWithPath: $0, isDirectory: true) }.filter { !inUse.contains($0) }
         guard !listed.isEmpty else { return }
         let fileSystem = dependencies.fileSystem
         let removed: [URL] = await StemsBackgroundIO.run(timeout: fileSystem.identityTimeout, orElse: []) {

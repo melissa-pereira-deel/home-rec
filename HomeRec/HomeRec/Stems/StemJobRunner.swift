@@ -572,6 +572,8 @@ final class StemJobRunner: StemJobRunning {
         let keepsGain: Bool
     }
 
+    private nonisolated enum EarlierStems: Sendable { case found(URL), none, timedOut }
+
     private nonisolated enum AttemptEnd: Sendable {
         case ended(StemAttemptResult, reason: String)
         case prepared(StemAttemptOutput, mixDuration: TimeInterval)
@@ -637,6 +639,8 @@ final class StemJobRunner: StemJobRunning {
 
         switch end {
         case .ended(let result, let reason):
+            // Found from before the app ended, so perhaps never flushed.
+            if case .done(let folder) = result { flushCommit(of: folder) }
             finish(attempt, with: result, reason: reason)
         case .volumeTimedOut:
             finish(attempt, with: .interrupted, reason: "")
@@ -698,6 +702,24 @@ final class StemJobRunner: StemJobRunning {
         guard !StemWriter.exceedsSizeLimit(frameCount: info.frameCount, channelCount: info.channelCount,
                                            format: layout.fileFormat) else {
             return .ended(.skipped(.ineligible), reason: StemSkipReason.ineligible.rawValue)
+        }
+
+        // An attempt was begun and never ended: the app may have gone after
+        // its stems got their name and before `queue.json` said so. Before
+        // the space check, because those stems may be what filled the disk.
+        if job.attempts > 0 {
+            let earlier: EarlierStems = await StemsBackgroundIO.run(
+                timeout: dependencies.fileSystem.identityTimeout, orElse: .timedOut
+            ) {
+                layout.existingCommittedFolder(mixFrameCount: info.frameCount, sampleRate: info.sampleRate)
+                    .map(EarlierStems.found) ?? .none
+            }
+            guard !Task.isCancelled else { return interrupted }
+            switch earlier {
+            case .found(let folder): return .ended(.done(folder: folder), reason: "")
+            case .timedOut: return .volumeTimedOut
+            case .none: break
+            }
         }
 
         // Asked on every attempt, so a restart after a pause asks again.
@@ -782,14 +804,19 @@ final class StemJobRunner: StemJobRunning {
     /// otherwise be tried for ever.
     private func forgivingLostDrive(_ end: AttemptEnd, job: StemJob, context: RunningAttempt) async -> AttemptEnd {
         guard case .ended(let result, _) = end, result != .interrupted else { return end }
+        if case .done = result { return end }
         let interrupted = AttemptEnd.ended(.interrupted, reason: "")
         let fileSystem = dependencies.fileSystem
         let path = job.takePath
         if await StemsBackgroundIO.run({ fileSystem.isUnplugged(path) }) { return interrupted }
         guard fileSystem.isOnExternalDrive(path) else { return end }
+        let reasonBefore = context.cancelReason
         try? await dependencies.clock.sleep(for: dependencies.policy.unplugNoticeDelay)
         let hasGone = await StemsBackgroundIO.run { fileSystem.isUnplugged(path) }
-        return hasGone || context.cancelReason == .driveLeaving ? interrupted : end
+        // Stopped during the wait, by a take say: the wait was cut short, so
+        // the drive may still be going.
+        let wasStopped = context.cancelReason != reasonBefore || context.cancelReason == .driveLeaving
+        return hasGone || wasStopped ? interrupted : end
     }
 
     /// Reports from an attempt that is no longer the running one, or that has
@@ -948,7 +975,8 @@ final class StemJobRunner: StemJobRunning {
     /// Puts the rename on the disk before `queue.json` says that it happened.
     /// The other way round, a power cut between the two would leave a job that
     /// is done with stems still under their temporary name, which nothing
-    /// would look for again. This way round the job is at worst split again.
+    /// would look for again. This way round the next launch looks for them,
+    /// and at worst splits the take again.
     private func flushCommit(of folder: URL) {
         let path = StemPath.canonical(folder)
         foldersBeingFlushed.append(path)
