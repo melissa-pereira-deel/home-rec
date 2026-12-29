@@ -614,8 +614,8 @@ final class StemJobQueue: ObservableObject {
             restored.removeAll { $0.phase != .queued || earlyPaths.contains($0.takePath) }
             dirty = true
         }
-        // Assigned even if nothing changes: it is what tells Settings that the
-        // file has been read.
+        // Assigned even if nothing changes: that is what tells Settings that
+        // the file has been read.
         jobs = restored + early
         awayJobIDs = scan.away
         pendingCleanup = scan.pendingCleanup + pendingCleanup.filter { !scan.pendingCleanup.contains($0) }
