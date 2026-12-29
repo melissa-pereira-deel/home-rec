@@ -150,9 +150,9 @@ nonisolated final class StemsExampleDownloader: ModelDownloading {
         let staging: URL? = await StemsBackgroundIO.run {
             guard let staging = try? store.makeStaging() else { return nil }
             do {
-                // The file itself, not a link to it.
-                try FileManager.default.copyItem(at: archive.resolvingSymlinksInPath(),
-                                                 to: staging.appending(path: ModelDownloader.archiveName))
+                // Read and written, so that a link delivers the file it names.
+                try Data(contentsOf: archive, options: .mappedIfSafe)
+                    .write(to: staging.appending(path: ModelDownloader.archiveName))
                 return staging
             } catch {
                 try? FileManager.default.removeItem(at: staging)
