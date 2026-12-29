@@ -41,6 +41,7 @@ final class StemsAppRig {
     let appDataFolder: URL
     let defaults: UserDefaults
     private let defaultsDomain: String
+    private let lastRecordingFiles: SavedFileCheck?
 
     let spy = InstallSpy()
     let monitor = ScriptedConditionsMonitor([StemsAppRig.calm])
@@ -78,7 +79,11 @@ final class StemsAppRig {
 
     /// - Parameter saveDirectory: a folder of the test's own, such as a mounted
     ///   volume; by default one beside everything else.
-    init(identityTimeout: TimeInterval = StemsPolicy.identityTimeout, saveDirectory: URL? = nil) throws {
+    /// - Parameter lastRecordingFiles: has the recorder remember its last
+    ///   recording, and says whether its drive is here.
+    init(identityTimeout: TimeInterval = StemsPolicy.identityTimeout, saveDirectory: URL? = nil,
+         lastRecordingFiles: SavedFileCheck? = nil) throws {
+        self.lastRecordingFiles = lastRecordingFiles
         files = FileSystemProbe(usesLiveSweep: true, usesLiveHeaders: true, identityTimeout: identityTimeout)
         root = FileManager.default.temporaryDirectory
             .appendingPathComponent("stems-app-\(UUID().uuidString)", isDirectory: true).standardizedFileURL
@@ -88,13 +93,14 @@ final class StemsAppRig {
         defaultsDomain = "stems-app-\(UUID().uuidString)"
         defaults = try #require(UserDefaults(suiteName: defaultsDomain))
         defaults.set(self.saveDirectory.path, forKey: "saveLocationPath")
-        recorder = Self.makeRecorder(controller, durationClock, defaults)
+        recorder = Self.makeRecorder(controller, durationClock, defaults, lastRecordingFiles)
     }
 
     private static func makeRecorder(_ controller: MockRecordingControlling, _ clock: ManualClock,
-                                     _ defaults: UserDefaults) -> RecorderViewModel {
+                                     _ defaults: UserDefaults, _ files: SavedFileCheck?) -> RecorderViewModel {
         RecorderViewModel(controller: controller, permissions: MockPermissionProviding(.granted), clock: clock,
-                          audioSource: MockAudioSourceProviding(), defaults: defaults)
+                          audioSource: MockAudioSourceProviding(), defaults: defaults,
+                          lastRecordingStore: files.map { LastRecordingStore(defaults: defaults, files: $0) })
     }
 
     var environment: StemsEnvironment {
@@ -187,7 +193,7 @@ final class StemsAppRig {
         center = NotificationCenter()
         controller = MockRecordingControlling()
         durationClock = ManualClock()
-        recorder = Self.makeRecorder(controller, durationClock, defaults)
+        recorder = Self.makeRecorder(controller, durationClock, defaults, lastRecordingFiles)
     }
 
     /// Drops everything that lived for the last launch, as its end does.

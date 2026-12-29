@@ -14,6 +14,7 @@
 
 import Combine
 import Foundation
+import os
 import Testing
 @testable import HomeRec
 
@@ -34,8 +35,8 @@ struct StemsHeldAnnouncementTests {
         let app: StemsAppRig
         private let compile = HoldPoint()
 
-        init() async throws {
-            app = try StemsAppRig()
+        init(lastRecordingFiles: SavedFileCheck? = nil) async throws {
+            app = try StemsAppRig(lastRecordingFiles: lastRecordingFiles)
             app.offer = DownloadHarness(payload: try Data(contentsOf: StemFixtures.url(of: "standin-gains.aar")))
             app.spy.set { [compile] in
                 $0.beforeCompile = {
@@ -120,6 +121,70 @@ struct StemsHeldAnnouncementTests {
         #expect(rig.announced.isEmpty, "said inside the recorder's own turn")
         await settle()
         #expect(rig.announced == ["Stems download failed. No internet connection."])
+    }
+
+    /// The recorder hides the row of the recording before in the turn that the
+    /// gate opens in, and that has the panel look at everything again.
+    @Test("With the drive of the recording before gone, it is still told a turn later", arguments: Ending.allCases)
+    func earlierRecordingGone(ending: Ending) async throws {
+        let isGone = OSAllocatedUnfairLock(initialState: false)
+        let setup = try await Setup(lastRecordingFiles: SavedFileCheck { _ in isGone.withLock { $0 } })
+        defer { setup.tearDown() }
+        let app = setup.app
+        await setup.startRecording()
+        await app.recorder.stopRecording()
+        await settle()
+        let earlier = try #require(app.recorder.lastRecordingURL)
+        #expect(app.announced.isEmpty)
+
+        let start = HoldPoint()
+        app.controller.onStart = { await start.pass() }
+        app.controller.startError = CocoaError(.fileNoSuchFile)
+        let starting = Task { await app.recorder.startRecording() }
+        await waitUntil("the start") { start.arrivals == 1 }
+        try await setup.end(as: ending)
+        try FileManager.default.removeItem(at: earlier)
+        isGone.withLock { $0 = true }
+        #expect(app.announced.isEmpty && app.recorder.lastRecordingURL == earlier)
+
+        // Hears of the error after the row has gone, in the same turn.
+        var announcedByThen: [String]?
+        let error = app.recorder.$errorMessage.dropFirst().sink { _ in
+            #expect(app.recorder.lastRecordingURL == nil)
+            announcedByThen = app.announced
+        }
+        start.open()
+        await starting.value
+        error.cancel()
+        #expect(announcedByThen == [], "said inside the recorder's own turn")
+        await settle()
+        #expect(app.announced == [ending.words])
+    }
+
+    @Test("A recording that fails is silent until its file is closed, and then it is said once", arguments: Ending.allCases)
+    func failedRecording(ending: Ending) async throws {
+        let setup = try await Setup()
+        defer { setup.tearDown() }
+        let app = setup.app
+        let closing = HoldPoint()
+        defer { closing.open() }
+        app.controller.onFinalizeHold = { await closing.pass() }
+        await setup.startRecording()
+        try await setup.end(as: ending)
+        app.controller.emitStreamError("the stream ended")
+        await waitUntil("the closing of the file") { closing.arrivals == 1 }
+        #expect(app.recorder.state == .error(.streamFailed("the stream ended")))
+        app.status.refresh()
+        app.activate()
+        await settle()
+        #expect(app.announced.isEmpty, "VoiceOver is in the recording")
+
+        closing.open()
+        await waitUntil("the announcement") { !app.announced.isEmpty }
+        #expect(app.recorder.allowsProcessTermination)
+        app.status.refresh()
+        await settle()
+        #expect(app.announced == [ending.words])
     }
 
     /// The transfer itself, which no gate holds once it has begun.
