@@ -63,6 +63,8 @@ final class StemsStatusLineRig {
         queue = harness.makeQueue()
         queue.runner = runner
         defaults = try #require(UserDefaults(suiteName: defaultsDomain))
+        // Else the main window opens with the first-run sheet.
+        defaults.set(true, forKey: "hasCompletedOnboarding")
         let location = MockSaveLocationProviding(directory: URL(fileURLWithPath: "/Users/me/\(folder)", isDirectory: true))
         if folder == "Desktop" { location.configuredDirectory = nil }
         if isFolderUnavailable {
@@ -350,6 +352,13 @@ final class UnseenWindow: NSWindow {
     @objc(_allowsAnyValidResponder) private func buttonsTakeTheKeyboard() -> Bool { hasKeyboardNavigation }
     override var mouseLocationOutsideOfEventStream: NSPoint { pointer }
 
+    /// AppKit orders a window in, for anyone to see, to show a sheet on it. So
+    /// it gets none, and closing the surface says so: here is outside any test.
+    private(set) var refusedSheets = 0
+    override func beginSheet(_ sheet: NSWindow, completionHandler: ((NSApplication.ModalResponse) -> Void)? = nil) {
+        refusedSheets += 1
+    }
+
     /// AppKit can keep a window longer than its test does, and the app's other
     /// tests ask for the windows on screen.
     override func close() {
@@ -393,6 +402,7 @@ final class UnseenSurface {
     }
 
     func close() {
+        #expect(window.refusedSheets == 0, "a sheet would have put this window on the screen")
         window.close()
         Self.setAccessibility(on: false)
     }

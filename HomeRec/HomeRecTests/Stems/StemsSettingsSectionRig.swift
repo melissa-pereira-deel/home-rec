@@ -213,6 +213,8 @@ final class StemsSettingsRig {
         queue = harness.makeQueue(isEnabled: false)
         status = Self.makeStatus(models, queue, answers, stripClock)
         let defaults = try #require(UserDefaults(suiteName: defaultsDomain))
+        // Else the main window opens with the first-run sheet.
+        defaults.set(true, forKey: "hasCompletedOnboarding")
         saveLocation.configuredDirectory = nil
         recorder = RecorderViewModel(
             controller: MockRecordingControlling(), permissions: MockPermissionProviding(.granted), clock: ManualClock(),
