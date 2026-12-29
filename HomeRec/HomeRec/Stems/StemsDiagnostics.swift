@@ -123,6 +123,8 @@ nonisolated enum StemsDiagnostics {
         return Set(StemsLogEvent.cancel.documentedReasons ?? [])
             .union(StemsLogEvent.skip.documentedReasons ?? [])
             .union(failures.map(\.logToken))
+            // Instead of "engine", for a job that memory pressure ended.
+            .union([StemsLogEvent.PauseToken.memory.rawValue])
     }()
 
     /// Extensions of files the app writes or reads. A model id or version

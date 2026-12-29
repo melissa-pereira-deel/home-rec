@@ -961,7 +961,9 @@ final class StemJobQueue: ObservableObject {
             jobs[index].attempts = max(0, jobs[index].attempts - 1)
         case .retryableFailure, .stoppedByMemoryPressure:
             if jobs[index].attempts >= StemsPolicy.maximumAttempts {
-                settle(index, as: .failed(.engine), now: now)
+                // The same to the user. The support report tells them apart.
+                let reason = result == .stoppedByMemoryPressure ? StemAttemptEnding.reason(for: result) : nil
+                settle(index, as: .failed(.engine), reason: reason, now: now)
             }
         case .done(let folder):
             lastOutcome = StemLastOutcome(.done, date: now)
@@ -1094,9 +1096,12 @@ final class StemJobQueue: ObservableObject {
 
     /// Ends a job as failed: kept for the newest take's "Try again",
     /// otherwise dropped.
-    private func settle(_ index: Int, as phase: StemJob.Phase, now: Date) {
+    ///
+    /// - Parameter reason: for the support report, if the failure's own token
+    ///   says too little.
+    private func settle(_ index: Int, as phase: StemJob.Phase, reason: String? = nil, now: Date) {
         if case .failed(let failure) = phase {
-            lastOutcome = StemLastOutcome(.failed, reason: failure.logToken, date: now)
+            lastOutcome = StemLastOutcome(.failed, reason: reason ?? failure.logToken, date: now)
         }
         if index == jobs.indices.last {
             jobs[index].phase = phase

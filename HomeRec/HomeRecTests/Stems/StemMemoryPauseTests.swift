@@ -49,6 +49,8 @@ struct StemMemoryPauseTests {
         }
         #expect(rig.queue.status(for: take) == .failed(.engine), "a job that can't be split says so at once")
         #expect(rig.queue.lastOutcome?.outcome == .failed)
+        #expect(rig.queue.lastOutcome?.reason == "memory")
+        #expect(StemsDiagnostics.safeReason("memory") == "memory", "the support report withholds it")
         #expect(rig.temporaryFolders().isEmpty)
 
         // Not by itself, whatever the memory does; and not at the next launch.
@@ -60,6 +62,7 @@ struct StemMemoryPauseTests {
             await rig.relaunch()
             await settle()
             #expect(rig.queue.status(for: take) == .failed(.engine))
+            #expect(rig.queue.lastOutcome?.reason == "memory")
             #expect(rig.performer.performs == StemsPolicy.maximumAttempts)
         }
 
