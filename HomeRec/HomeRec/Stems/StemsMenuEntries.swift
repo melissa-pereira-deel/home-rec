@@ -72,7 +72,6 @@ extension OverflowMenu {
             .submenu(OverflowSubmenu(
                 id: "stems",
                 title: stems.title,
-                toolTip: StemsCopy.addsFiles,
                 isChecked: isOn,
                 isSourceRow: false,
                 entries: stemsRows(stems, onClick)
@@ -84,10 +83,12 @@ extension OverflowMenu {
     /// A title ends in "…" where the click will open the window.
     private static func stemsRows(_ stems: StemsMenuSnapshot,
                                   _ onClick: @escaping @MainActor (StemsMenuClick) -> Void) -> [OverflowEntry] {
+        // What Stems adds is the tooltip of New Recordings. On the row that opens
+        // this submenu, macOS would draw it over Off.
         func row(_ click: StemsMenuClick, _ title: String, isChecked: Bool = false, isEnabled: Bool = true)
             -> OverflowEntry {
-            .action(OverflowAction(id: click.rowID, title: title, isChecked: isChecked, isEnabled: isEnabled,
-                                   perform: { onClick(click) }))
+            .action(OverflowAction(id: click.rowID, title: title, toolTip: click == .on ? StemsCopy.addsFiles : nil,
+                                   isChecked: isChecked, isEnabled: isEnabled, perform: { onClick(click) }))
         }
 
         switch stems {

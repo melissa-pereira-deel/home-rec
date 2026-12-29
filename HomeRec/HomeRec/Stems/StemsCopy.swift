@@ -22,7 +22,7 @@ nonisolated enum StemsCopy {
 
     /// Also the switch's spoken name.
     static let panelLabel = "Split new recordings into stems"
-    /// Also the tooltip of the menu's row.
+    /// Also the tooltip of New Recordings in the menu.
     static let addsFiles = "Adds 4 files: vocals, drums, bass, other."
     /// Before the first download only. Afterwards it is in the switch's tooltip.
     static let noMicrophoneRecordings = "Microphone recordings aren't split."
@@ -59,7 +59,9 @@ nonisolated enum StemsCopy {
     }
     /// Shown and spoken.
     static let downloadNotAvailable = "Download not available"
-    static let downloadNotAvailableTooltip = "Check for an update to Home Rec."
+    /// On a line of its own, always. "Try again" says what to do after the other
+    /// failures; here there is no button.
+    static let downloadNotAvailableAdvice = "Check for an update to Home Rec."
     /// Also on the line under a recording.
     static let tryAgain = "Try again"
 
@@ -121,7 +123,7 @@ nonisolated enum StemsCopy {
     static let announcedDownloadFailed = "Stems download failed."
     static let announcedNoConnection = "\(announcedDownloadFailed) \(spokenNoConnection)."
     static let announcedNotEnoughSpace = "\(announcedDownloadFailed) \(spokenNotEnoughSpace)."
-    static let announcedDownloadNotAvailable = "Stems download not available. \(downloadNotAvailableTooltip)"
+    static let announcedDownloadNotAvailable = "Stems download not available. \(downloadNotAvailableAdvice)"
     static let announcedSetupFinished = "Stems setup is finished."
     static let announcedTermsWaiting = "The stems terms are waiting in Settings, in the Home Rec window."
     /// The Off question as it is shown.

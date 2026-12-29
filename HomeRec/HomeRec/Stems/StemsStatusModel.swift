@@ -90,9 +90,14 @@ nonisolated enum StemsSettingsStatus: Equatable, Sendable {
     var tooltip: String? {
         switch self {
         case .on(.failed(.notEnoughSpace(let bytes))): StemsCopy.notEnoughSpaceTooltip(requiredBytes: bytes)
-        case .on(.failed(.downloadNotAvailable)): StemsCopy.downloadNotAvailableTooltip
         case .on, .off, .notKnownYet, .hidden: nil
         }
+    }
+
+    /// The line under `text`, where there is no button that helps. Not a
+    /// tooltip: that is there only for a pointer that rests on the words.
+    var advice: String? {
+        self == .on(.failed(.downloadNotAvailable)) ? StemsCopy.downloadNotAvailableAdvice : nil
     }
 
     /// The switch's.

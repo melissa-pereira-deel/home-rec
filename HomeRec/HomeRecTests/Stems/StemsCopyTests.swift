@@ -51,7 +51,7 @@ struct StemsCopyTests {
         (StemsCopy.spokenTurnOffHint(2), "2 recordings won't be split, now or later."),
         (StemsCopy.switchTooltip, "Microphone recordings and recordings under 10 seconds aren't split."),
         (StemsCopy.stopsDownloadTooltip, "Turning this off stops the download."),
-        (StemsCopy.downloadNotAvailableTooltip, "Check for an update to Home Rec."),
+        (StemsCopy.downloadNotAvailableAdvice, "Check for an update to Home Rec."),
         (StemsCopy.notEnoughSpaceTooltip(requiredBytes: 224_000_000),
          "Stems need 224 MB free, plus room for your next recording."),
         (StemsCopy.spokenLabel, "Stems"),
@@ -134,6 +134,7 @@ struct StemsCopyTests {
         /// As the text, where nothing else is said.
         var spoken: String?
         var tooltip: String?
+        var advice: String?
         var retries = false
         var stopsDownload = false
         var testDescription: String { text ?? "\(status)" }
@@ -155,7 +156,7 @@ struct StemsCopyTests {
                     tooltip: "Stems need 224 MB free, plus room for your next recording.", retries: true),
         // Only an update can bring the file back.
         SettingsRow(status: .on(.failed(.downloadNotAvailable)), text: "Download not available",
-                    tooltip: "Check for an update to Home Rec."),
+                    advice: "Check for an update to Home Rec."),
     ]
 
     @Test("Each state has its words, its tooltips and its Try again", arguments: settingsRows)
@@ -163,6 +164,7 @@ struct StemsCopyTests {
         #expect(row.status.text == row.text)
         #expect(row.status.spokenValue == row.spoken ?? row.text)
         #expect(row.status.tooltip?.replacing("\u{a0}", with: " ") == row.tooltip)
+        #expect(row.status.advice == row.advice)
         #expect(row.status.offersTryAgain == row.retries)
         #expect(row.status.switchTooltip == (row.stopsDownload ? "Turning this off stops the download."
             : "Microphone recordings and recordings under 10 seconds aren't split."))
