@@ -35,8 +35,12 @@ cat > "$work/bin/sysctl" <<'STUB'
 case "$*" in
   "-n vm.swapusage")
     n=$(cat "$WORK/swap-calls" 2>/dev/null || echo 0); echo $((n + 1)) > "$WORK/swap-calls"
-    echo "total = 2048.00M  used = $((n * 100)).50M  free = 1.00M  (encrypted)" ;;
-  "-n kern.memorystatus_vm_pressure_level") echo "${PRESSURE:-1}" ;;
+    # As on a Mac: the decimal sign follows the language. COMMAS: whatever is asked.
+    used="$((n * 100)).50M"
+    [ -z "${SWAPS:-}" ] || used="$(echo "$SWAPS" | cut -d' ' -f$((n + 1))).50M"
+    case "${COMMAS:-}${LC_ALL:-}" in yes*|pt_BR*) used=${used/./,} ;; esac
+    [ "${SWAP:-}" = none ] || echo "total = 2048.00M  used = $used  free = 1.00M  (encrypted)" ;;
+  "-n kern.memorystatus_vm_pressure_level") [ "${PRESSURE:-1}" = none ] || echo "${PRESSURE:-1}" ;;
   *) exit 64 ;;
 esac
 STUB
@@ -70,6 +74,24 @@ says "Swap growth 900 MB"; check "it gives the growth of swap" $?
 says "Highest memory pressure 1"; check "it gives the pressure" $?
 [ "$(printf '%s\n' "$out" | grep -cE '^[0-9]{2}:[0-9]{2}:[0-9]{2} ')" -eq 10 ]; check "it prints a row a sample" $?
 grep -q -- "-pid $$" "$work/top-calls"; check "it asks only about that process" $?
+
+# Brazil writes 0,5. The numbers must be read all the same (this Mac's Terminal does this).
+export LC_ALL=pt_BR.UTF-8
+run "$ten"
+says "Swap growth 900 MB" && says "Average CPU 121.9 %"; check "a region with decimal commas: the same numbers" $?
+unset LC_ALL
+
+# What can't be read is said, and is never a good result.
+export COMMAS=yes
+run "$ten"
+says "Swap growth unknown"; check "swap that can't be read is unknown, not 0" $?
+unset COMMAS
+SWAP=none PRESSURE=none run "$ten"
+says "Swap growth unknown" && says "Highest memory pressure unknown"; check "no answer about swap and pressure is unknown, not 0" $?
+
+# Swap that rises and falls again: 400 MB in the middle, back to where it was.
+SWAPS="100 500 100" run $'1.0 1M\n1.0 1M\n1.0 1M\n'
+says "Highest swap 400 MB above the first sample"; check "it gives the highest swap, not only the last" $?
 
 run $'1.0 2048K\n1.0 1536M+\n1.0 2G-\n'
 says "Highest memory 2048 MB, 2046 MB above the first sample"; check "it reads K, M and G, with top's + and -" $?

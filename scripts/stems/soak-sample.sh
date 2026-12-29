@@ -13,13 +13,17 @@
 #
 # "Memory" is what Activity Monitor calls Memory. "Swap" and "pressure" are the
 # whole Mac's, not only the app's: pressure is 1 (normal), 2 (warning) or
-# 4 (critical). CPU is of one core, so several busy ones pass 100 %.
+# 4 (critical). CPU is of one core, so several busy ones pass 100 %. A peak that
+# comes and goes between two samples is missed. "unknown" means that macOS gave no
+# answer to at least one sample, and is never a good result.
 #
 # It only reads. No password, nothing to install, and it starts no app.
 
 set -uo pipefail
+# Read and write numbers with a dot, whatever the Mac's region.
+export LC_ALL=C
 
-usage() { sed -n '3,18p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '3,20p' "$0" | sed 's/^# \{0,1\}//'; }
 refuse() { echo "$*" >&2; exit 2; }
 
 minutes=
@@ -93,7 +97,7 @@ while [ -z "$stopped" ]; do
   [ -n "${memory:-}" ] && [ -z "$stopped" ] || break
   swap=$(swap_used)
   pressure=$(sysctl -n kern.memorystatus_vm_pressure_level)
-  rows="$rows$cpu $memory ${swap:-0} ${pressure:-0}"$'\n'
+  rows="$rows$cpu $memory ${swap:--} ${pressure:--}"$'\n'
   say "$(printf '%-9s %9s %8s %8s %9s' "$now" "$memory" "$cpu" "${swap:--}" "${pressure:--}")"
   count=$((count + 1))
   [ "$count" -ne "$limit" ] || break
@@ -106,7 +110,8 @@ say ""
 say "$(printf '%s' "$rows" | awk '
   { cpu += $1; memory[NR] = $2; swap[NR] = $3
     if ($2 > highest) highest = $2
-    if ($4 > pressure) pressure = $4 }
+    if ($3 !~ /^[0-9]+$/) noswap = 1; else if (NR == 1 || $3 > mostswap) mostswap = $3
+    if ($4 !~ /^[0-9]+$/) nopressure = 1; else if ($4 > pressure) pressure = $4 }
   END {
     skip = int(NR / 10); low = high = memory[skip + 1]
     for (i = skip + 1; i <= NR - skip; i++) {
@@ -117,6 +122,11 @@ say "$(printf '%s' "$rows" | awk '
     printf "%-28s %d MB, %d MB above the first sample\n", "Highest memory", highest, highest - memory[1]
     printf "%-28s %d to %d MB, %d MB apart\n", "Memory over the middle 80 %", low, high, high - low
     printf "%-28s %.1f %%\n", "Average CPU", cpu / NR
-    printf "%-28s %d MB\n", "Swap growth", swap[NR] - swap[1]
-    printf "%-28s %d\n", "Highest memory pressure", pressure
+    if (noswap) printf "%-28s unknown\n%-28s unknown\n", "Swap growth", "Highest swap"
+    else {
+      printf "%-28s %d MB\n", "Swap growth", swap[NR] - swap[1]
+      printf "%-28s %d MB above the first sample\n", "Highest swap", mostswap - swap[1]
+    }
+    if (nopressure) printf "%-28s unknown\n", "Highest memory pressure"
+    else printf "%-28s %d\n", "Highest memory pressure", pressure
   }')"
