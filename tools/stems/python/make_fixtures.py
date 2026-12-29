@@ -7,7 +7,7 @@ Demucs weights, nothing trained, nothing derived from a real model. They exist s
 the real Core ML path (compile, contract check, load, async prediction, output backings) on
 `.cpuOnly` without the research-only weights.
 
-Each stand-in has exactly the real converted model's interface (`cac-stft-htdemucs-v1`):
+All but one have exactly the real converted model's interface (`cac-stft-htdemucs-v1`):
 
     inputs   mix       Float32 [1, 2, L]            (in this order, like the real model)
              spec      Float32 [1, 4, F, T]         CaC channels L.re, L.im, R.re, R.im
@@ -32,6 +32,10 @@ The set (ruling #9):
     standin-shapeMismatch  identity with L + 1 samples, but metadata still saying L
     standin-corrupt        identity package whose model.mlmodel bytes are overwritten: compile fails
     standin-traversal      identity package plus an entry `../escape.txt` (path traversal)
+    standin-staged         another family of model, which only the tests register: contract
+                           `standin-staged-v1`, spec in and spec_out out with no waveform, its own
+                           framing, FFT size and frame count, 50 % overlap, a loudness target, and
+                           three stages in one Core ML pipeline; spec_out[k] = G[k] spec, sum(G) = 1
 
 `reference(name, mix, spec)` below is the analytic definition each Swift oracle mirrors; the
 generator checks every model against it through Core ML (CPU only) before writing anything.
@@ -89,6 +93,17 @@ K = len(SOURCES)
 
 INPUT_MIX, INPUT_SPEC, OUTPUT_SPEC, OUTPUT_WAVE = "mix", "spec", "spec_out", "wave_out"
 
+# standin-staged: everything a second family may change, changed.
+STAGED_CONTRACT_ID = "standin-staged-v1"
+STAGED_FRAMING = "blocks"         # consecutive blocks of nfft / 2 samples: see StagedStandIn.swift
+STAGED_SEGMENT_FRAMES = 11025
+STAGED_NFFT = 1024
+STAGED_BINS = STAGED_NFFT // 2
+STAGED_SPEC_FRAMES = math.ceil(STAGED_SEGMENT_FRAMES / STAGED_BINS)   # 22
+STAGED_OVERLAP = 0.5
+STAGED_TARGET_RMS_DBFS = -20
+STAGED_CUTS = "1,2"               # three stages: cut before the second and the third step
+
 PACKAGE_DIR = "model.mlpackage"   # the single top-level directory inside every .aar
 FIXTURE_DIR = Path("HomeRec/HomeRecTests/Fixtures/Stems")
 FILE_BUDGET = 1_600_000
@@ -106,6 +121,21 @@ def metadata(segment_frames: int = SEGMENT_FRAMES) -> dict[str, str]:
         "homerec.overlap": str(OVERLAP),
         "homerec.sources": ",".join(SOURCES),
         "homerec.framing": FRAMING,
+    }
+
+
+def staged_metadata() -> dict[str, str]:
+    return {
+        "homerec.io": STAGED_CONTRACT_ID,
+        "homerec.sampleRate": str(SAMPLE_RATE),
+        "homerec.segmentFrames": str(STAGED_SEGMENT_FRAMES),
+        "homerec.nfft": str(STAGED_NFFT),
+        "homerec.hop": str(STAGED_NFFT // 4),
+        "homerec.overlap": str(STAGED_OVERLAP),
+        "homerec.sources": ",".join(SOURCES),
+        "homerec.framing": STAGED_FRAMING,
+        "homerec.targetRMSDBFS": str(STAGED_TARGET_RMS_DBFS),
+        "homerec.stages": STAGED_CUTS,
     }
 
 
@@ -141,6 +171,9 @@ def mixer_v() -> np.ndarray:
     assert all(not np.array_equal(v[k], v[k].T) for k in range(K)), "V must not be symmetric"
     return v
 
+
+# staged: eighths, so exact; their sum is 1, so the stems add up to the mix.
+STAGED_GAIN = np.array([0.25, 0.375, 0.125, 0.25], dtype=np.float32)
 
 EPS = 1e-5        # HTDemucs's in-graph epsilon
 NAN_THRESHOLD = 0.5
@@ -240,17 +273,67 @@ def build_program(name: str):
     return prog, segment_frames
 
 
-def convert(name: str):
-    prog, segment_frames = build_program(name)
-    model = ct.convert(prog, convert_to="mlprogram", compute_precision=ct.precision.FLOAT32,
-                       minimum_deployment_target=ct.target.macOS15,
-                       compute_units=ct.ComputeUnit.CPU_ONLY)
+def to_model(prog):
+    return ct.convert(prog, convert_to="mlprogram", compute_precision=ct.precision.FLOAT32,
+                      minimum_deployment_target=ct.target.macOS15,
+                      compute_units=ct.ComputeUnit.CPU_ONLY)
+
+
+def describe(model, name: str, values: dict[str, str]) -> None:
     meta = model.user_defined_metadata
     meta.pop("com.github.apple.coremltools.conversion_date", None)
-    for key, value in metadata().items():   # segmentFrames stays L, even for shapeMismatch
+    for key, value in values.items():
         meta[key] = value
     model.short_description = f"Home Rec stem-engine test stand-in '{name}' (synthetic, no weights)"
+
+
+def convert(name: str):
+    prog, segment_frames = build_program(name)
+    model = to_model(prog)
+    describe(model, name, metadata())       # segmentFrames stays L, even for shapeMismatch
     return model, segment_frames
+
+
+def convert_staged():
+    """spec -> 2 spec -> G[k] (2 spec) -> half of it, each arrow a model of its own in one pipeline."""
+    spec_shape = (1, CAC, STAGED_BINS, STAGED_SPEC_FRAMES)
+    per_source = (1, K) + spec_shape[1:]
+
+    @mb.program(input_specs=[mb.TensorSpec(shape=spec_shape)], opset_version=ct.target.macOS15)
+    def first(spec):
+        return mb.mul(x=spec, y=np.float32(2), name="x0")
+
+    @mb.program(input_specs=[mb.TensorSpec(shape=spec_shape)], opset_version=ct.target.macOS15)
+    def second(x0):
+        return mb.mul(x=_per_source(x0, 4), y=STAGED_GAIN.reshape(1, K, 1, 1, 1), name="x1")
+
+    @mb.program(input_specs=[mb.TensorSpec(shape=per_source)], opset_version=ct.target.macOS15)
+    def third(x1):
+        return mb.mul(x=x1, y=np.float32(0.5), name=OUTPUT_SPEC)
+
+    with tempfile.TemporaryDirectory() as folder:
+        stages = []
+        for k, prog in enumerate((first, second, third)):
+            stage = to_model(prog)
+            # Each stage carries the date too, and would make every run differ.
+            stage.user_defined_metadata.pop("com.github.apple.coremltools.conversion_date", None)
+            stage.save(f"{folder}/{k}.mlpackage")
+            stages.append(ct.models.MLModel(f"{folder}/{k}.mlpackage", compute_units=ct.ComputeUnit.CPU_ONLY))
+        model = ct.utils.make_pipeline(*stages, compute_units=ct.ComputeUnit.CPU_ONLY)
+    describe(model, "staged", staged_metadata())
+    return model
+
+
+def self_check_staged(model) -> str:
+    rng = np.random.default_rng(1891)
+    spec = rng.standard_normal((1, CAC, STAGED_BINS, STAGED_SPEC_FRAMES)).astype(np.float32)
+    out = model.predict({INPUT_SPEC: spec})
+    assert sorted(out) == [OUTPUT_SPEC], sorted(out)
+    ref = spec.astype(np.float64)[:, None] * STAGED_GAIN.astype(np.float64)[None, :, None, None, None]
+    assert out[OUTPUT_SPEC].shape == ref.shape
+    snr = snr_db(ref, out[OUTPUT_SPEC])
+    assert snr > 100, f"staged: Core ML vs reference {snr:.1f} dB"
+    return f"spec_out {snr:.1f} dB"
 
 
 # --- Self-check through the real Core ML runtime ----------------------------------------------
@@ -359,6 +442,15 @@ def generate(out_dir: Path, verbose: bool = True) -> dict[str, str]:
             write_aar(package_entries(package), out_dir / f"standin-{name}.aar")
             if verbose:
                 print(f"standin-{name}.aar: Core ML (CPU) vs reference: {check}")
+
+        model = convert_staged()
+        check = self_check_staged(model)
+        package = tmp / "staged.mlpackage"
+        model.save(str(package))
+        canonicalise(package)
+        write_aar(package_entries(package), out_dir / "standin-staged.aar")
+        if verbose:
+            print(f"standin-staged.aar: Core ML (CPU) vs reference: {check}")
 
         # corrupt: identity with the spec bytes overwritten (same length), so compile fails.
         entries = package_entries(packages["identity"])
