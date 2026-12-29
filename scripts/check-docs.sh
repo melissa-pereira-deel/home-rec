@@ -374,6 +374,8 @@ stems_removed_copy=(
   '"Read the terms"' '"setting up…"' '"download failed"' '"no connection"' '"not enough space"'
   '"downloading \(' "\"Another recording's stems are being made first.\"" '"Cancel download"'
   '"Off. Download available' '"Download \(' 'from the next recording'
+  # Read as if a stem had failed to download (2026-12-29). It is the model.
+  '"Download failed"' '"Download not available"' '"Stems download' '(download failed)' '(download not available)'
 )
 removed_args=()
 for phrase in "${stems_removed_copy[@]}"; do removed_args+=(-e "$phrase"); done
@@ -727,7 +729,7 @@ pin_gate() {
 pin_gate HomeRec/HomeRec/HomeRecApp.swift isSafeToQuit isSafeToQuit
 pin_gate HomeRec/HomeRec/MenuBarController.swift isSafeToInstall isSafeToInstall
 
-# "Try again" under a recording may have to ask for the terms first, in the small
+# "Try again" on the strip may have to ask for the terms first, in the small
 # window. Without this line it does nothing at all then, and no test would notice:
 # building the controller puts an icon in the menu bar.
 window_file=HomeRec/HomeRec/MenuBarController.swift
@@ -738,6 +740,18 @@ if [ "$(sed -E 's/^[0-9]+:[[:space:]]*//' <<< "$window_uses")" = "$window_line" 
 else
   bad "$window_file must have the line \`$window_line\`, once, and set showWindow nowhere else:"
   printf '%s\n' "${window_uses:-(no showWindow line)}" | sed 's/^/      /'
+fi
+
+# The same for "Check for updates", the strip's other button: without the first of
+# these it does nothing, and without the second it is never there.
+update_lines='stems?.checkForUpdates = { [weak self] in self?.updater.checkForUpdates() }
+stems?.canCheckForUpdates = { [weak self] in self.map { OverflowMenu.isUpdateRowLive($0.currentContext()) } ?? false }'
+update_uses=$(grep -nE 'stems\?\.(checkForUpdates|canCheckForUpdates) = ' "$window_file" 2>/dev/null | grep -vE '^[0-9]+:[[:space:]]*//')
+if [ "$(sed -E 's/^[0-9]+:[[:space:]]*//' <<< "$update_uses")" = "$update_lines" ]; then
+  ok "$window_file lets the Stems strip check for updates"
+else
+  bad "$window_file must have these two lines, once each, and set neither of the two elsewhere:"
+  printf '%s\n' "$update_lines" | sed 's/^/      /'
 fi
 
 # 9b. The recorder never knows about stems. It says that a take is finished to

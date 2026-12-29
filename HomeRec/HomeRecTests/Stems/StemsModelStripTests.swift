@@ -233,6 +233,30 @@ struct StemsModelStripTests {
         #expect(checks == 1)
     }
 
+    /// A button that did nothing where the menu's row is greyed would be worse
+    /// than none. The strip is hidden during a recording, and the row is greyed.
+    @Test("It can be asked exactly where the menu's row is live", arguments: [
+        InstallLocation.applications, .developerBuild, .readOnlyVolume, .translocated,
+        .elsewhere(URL(fileURLWithPath: "/Users/me/Downloads/Home Rec.app")),
+    ], [true, false])
+    func updateCheckAsInTheMenu(_ install: InstallLocation, isUsable: Bool) async throws {
+        let rig = try await StemsStatusLineRig(install: install)
+        defer { rig.cleanUp() }
+        var isLive: Bool {
+            OverflowMenu.isUpdateRowLive(
+                MenuBarController.context(for: rig.recorder, apps: nil, updaterIsUsable: isUsable, stems: rig.status)
+            )
+        }
+        let isLiveAtRest = isUsable && !install.blocksUpdates
+        #expect(isLive == isLiveAtRest)
+        if !install.blocksRecording {
+            await rig.recorder.startRecording()
+            #expect(rig.recorder.isRecording && !isLive)
+            await rig.recorder.stopRecording()
+            #expect(isLive == isLiveAtRest)
+        }
+    }
+
     @Test("Try again needs no updater")
     func tryAgainWithoutAnUpdater() async throws {
         let rig = try await StemsSettingsRig.showing(.downloadFailed)

@@ -34,6 +34,8 @@ class MenuBarController: NSObject {
         didSet {
             if stems !== oldValue { fillPopover() }
             stems?.showWindow = { [weak self] in self?.showStemsWindow() }
+            stems?.checkForUpdates = { [weak self] in self?.updater.checkForUpdates() }
+            stems?.canCheckForUpdates = { [weak self] in self.map { OverflowMenu.isUpdateRowLive($0.currentContext()) } ?? false }
         }
     }
     /// The small Stems window. Nil until it is first asked for.

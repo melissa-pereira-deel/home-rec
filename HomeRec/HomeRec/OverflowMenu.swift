@@ -354,6 +354,12 @@ enum OverflowMenu {
     /// be worse debt than the pattern already in use.
     static var onCheckForUpdates: @MainActor () -> Void = {}
 
+    /// Whether "Check for Updates…" is live in a menu made from `context`. Read off
+    /// the row, so that whatever else offers the check cannot disagree with it.
+    static func isUpdateRowLive(_ context: OverflowContext) -> Bool {
+        actions(context).contains { $0.id == "checkForUpdates" && $0.isEnabled }
+    }
+
     /// Why "Check for Updates…" is greyed, or `nil` when it is live.
     ///
     /// A pure function so the precedence between independent reasons is

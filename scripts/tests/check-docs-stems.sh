@@ -346,6 +346,21 @@ replace HomeRec/HomeRec/MenuBarController.swift "$opens_window" "// $opens_windo
 run_check "$checkdocs"
 expect "commented out it isn't there either" 1 "$window_wrong"
 
+checks_updates='stems?.checkForUpdates = { [weak self] in self?.updater.checkForUpdates() }'
+can_check='stems?.canCheckForUpdates = { [weak self] in self.map { OverflowMenu.isUpdateRowLive($0.currentContext()) } ?? false }'
+updates_wrong="✗ HomeRec/HomeRec/MenuBarController.swift must have these two lines"
+
+fresh_copy updates-missing
+replace HomeRec/HomeRec/MenuBarController.swift "            $checks_updates
+" ""
+run_check "$checkdocs"
+expect "a strip whose Check for updates does nothing fails" 1 "$updates_wrong"
+
+fresh_copy updates-never-offered
+replace HomeRec/HomeRec/MenuBarController.swift "$can_check" "// $can_check"
+run_check "$checkdocs"
+expect "so does one that never has it" 1 "$updates_wrong"
+
 # recorder_names NAME FILE OLD NEW: seeds a stems term where recording or quitting
 # would come to depend on it, and runs the check.
 recorder_names() {
