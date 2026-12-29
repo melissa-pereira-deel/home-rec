@@ -652,6 +652,8 @@ your normal Home Rec too, so that there is only one icon to look for.
 
 The **icon** below is the app's icon in the menu bar at the top of the screen.
 macOS may ask for Screen Recording access before the first recording: allow it.
+If Split into Stems is gone from the menu after that, quit Home Rec Debug and use
+the same command again.
 
 **Start A, the normal one.** It always begins from the beginning: it removes the
 example model of an earlier try, and never your recordings.
@@ -668,8 +670,8 @@ scripts/stems/try-example.sh slow
        the middle of the screen. Close it and do the same from the other menu.
        Then click the underlined license: your browser opens an example page. Come
        back to Home Rec: the window is still there, and still asks.
-3. [ ] **Say no.** Press **Not now**. The window closes. In the menu the tick is
-       still at **Off**.
+3. [ ] **Say no.** Press **Not now**. The window closes. In the menu, under
+       Split into Stems, the tick is still at **Off**.
 4. [ ] **Say yes.** Open the window again and press **Agree and Download 48 MB**.
        A switch appears, and it is on. The line under "Split new recordings into
        stems" changes to "Downloading" with a number that goes up, and doesn't
@@ -680,20 +682,22 @@ scripts/stems/try-example.sh slow
        Recordings… and press Agree and Download 48 MB. The window says
        **Downloads after this recording**. Record for at least 10 seconds more,
        and stop. Now it says "Downloading".
-6. [ ] **Look at the result.** Wait until the download and "Setting up…" are over
-       and the small line about stems under your recording's name is gone. Press
-       **Show in Finder**. Beside your recording is a folder with the same name and
-       the word "stems", with four files in it: vocals, drums, bass and other. Play
-       the recording itself: it sounds as your recordings always do, from start to
-       end.
+6. [ ] **Look at the result.** Wait until the small window no longer says
+       "Downloading" or "Setting up…". Then click the icon. If there is a small
+       line about stems under **Show in Finder**, wait until it is gone. Press Show
+       in Finder. Beside your recording is a folder with the same name and the word
+       "stems", with four files in it: vocals, drums, bass and other. Play the
+       recording itself: it sounds as your recordings always do, from start to end.
 7. [ ] **Turn it off with recordings waiting.** Unplug the charger (on a Mac
        without a battery, turn on Low Power Mode in System Settings). Make two
-       recordings of more than 10 seconds each. Each one says that its stems are
-       paused. Choose Split into Stems → **Off…**. The window says **2 recordings
-       aren't split yet**, and that they can't be split later. Press **Keep on**:
-       the switch is still on. Choose Off… again and press **Turn off**: it is
-       off. Plug the charger in again. Both recordings are still there, and get
-       no stems folder.
+       recordings of more than 10 seconds each. After the first, the line under
+       Show in Finder says **Stems paused on battery** (or "in Low Power Mode", if
+       that is on). After the second it says **Stems waiting**, because the first
+       one's turn comes before it. Choose Split into Stems → **Off…**. The window
+       says **2 recordings aren't split yet**, and that they can't be split later.
+       Press **Keep on**: the switch is still on. Choose Off… again and press
+       **Turn off**: it is off. Plug the charger in again. Both recordings are
+       still there, and get no stems folder.
 
 **Start B, a download that fails:**
 
