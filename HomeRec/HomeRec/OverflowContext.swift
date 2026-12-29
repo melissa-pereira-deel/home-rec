@@ -77,6 +77,10 @@ struct OverflowContext: Sendable, Equatable {
     /// The same launch snapshot used to preflight Sparkle (BL-148a).
     var installLocation: InstallLocation = .applications
 
+    /// The Stems row, or nil where nothing of Stems may show. The menu is then
+    /// the same as without the feature.
+    var stems: StemsMenuSnapshot?
+
     init(
         selectedSource: AudioSource = .systemAll,
         allowsCaptureSourceChange: Bool = true,
@@ -87,8 +91,10 @@ struct OverflowContext: Sendable, Equatable {
         selectedMicName: String? = nil,
         allowsUpdateInstall: Bool = true,
         updaterIsUsable: Bool = true,
-        installLocation: InstallLocation = .applications
+        installLocation: InstallLocation = .applications,
+        stems: StemsMenuSnapshot? = nil
     ) {
+        self.stems = stems
         self.installLocation = installLocation
         self.updaterIsUsable = updaterIsUsable
         self.selectedSource = selectedSource

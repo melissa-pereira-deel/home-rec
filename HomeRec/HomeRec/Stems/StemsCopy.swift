@@ -135,3 +135,26 @@ nonisolated struct StemsPercent: Equatable, Sendable {
         self.init(fraction: Double(received) / Double(total))
     }
 }
+
+// MARK: - The ••• menu
+
+/// The menu's own words, in title case like its other rows. A title that ends
+/// in "…" opens the small window.
+nonisolated extension StemsCopy {
+    static let menuTitle = "Split into Stems"
+    static let menuTitleDownloadFailed = "Split into Stems (download failed)"
+    static let menuTitleNoConnection = "Split into Stems (no connection)"
+    static let menuTitleNotEnoughSpace = "Split into Stems (not enough space)"
+    static let menuTitleDownloadNotAvailable = "Split into Stems (download not available)"
+    static let menuTooltip = "Adds 4 files: vocals, drums, bass, other."
+
+    static let menuOffAsks = "Off…"
+    static let menuNewRecordings = "New Recordings"
+    static let menuNewRecordingsAsks = "New Recordings…"
+    static let menuTryAgain = "Try Again"
+    static let menuTryAgainAsks = "Try Again…"
+
+    static let menuDownloading = "Downloading…"
+    static let menuSettingUp = "Setting up…"
+    static let menuNotKnownYet = "Checking whether a model is on this Mac."
+}

@@ -72,6 +72,8 @@ struct OverflowSubmenu: Identifiable {
     /// Folds the current selection into the row — "Ableton Live" rather than
     /// "App" — so the root answers "what am I recording?" without opening it.
     let title: String
+    /// Shown on hover in the AppKit menu, as on `OverflowAction`.
+    let toolTip: String?
     let isChecked: Bool
     let isEnabled: Bool
     let isSourceRow: Bool
@@ -83,6 +85,7 @@ struct OverflowSubmenu: Identifiable {
     init(
         id: String,
         title: String,
+        toolTip: String? = nil,
         isChecked: Bool = false,
         isEnabled: Bool = true,
         isSourceRow: Bool = true,
@@ -90,6 +93,7 @@ struct OverflowSubmenu: Identifiable {
     ) {
         self.id = id
         self.title = title
+        self.toolTip = toolTip
         self.isChecked = isChecked
         self.isEnabled = isEnabled
         self.isSourceRow = isSourceRow
@@ -136,8 +140,14 @@ enum OverflowMenu {
     /// A pure function of the snapshot: same context in, same rows out, no I/O.
     /// That is what lets the whole menu — including sections BL-130 and BL-131
     /// will add — be tested without AppKit, a live status item, or permission.
-    static func entries(_ context: OverflowContext) -> [OverflowEntry] {
-        captureSourceEntries(context) + appActionEntries(context)
+    ///
+    /// - Parameter onStems: carries out a click on a Stems row. Handed in, and
+    ///   not one more static (TD-010).
+    static func entries(
+        _ context: OverflowContext,
+        onStems: @escaping @MainActor (StemsMenuClick) -> Void = { _ in }
+    ) -> [OverflowEntry] {
+        captureSourceEntries(context) + stemsEntries(context, onClick: onStems) + appActionEntries(context)
     }
 
     /// The capture-source section, or nothing at all.
@@ -516,9 +526,12 @@ extension OverflowMenu {
         makeNSMenu(OverflowContext())
     }
 
-    static func makeNSMenu(_ context: OverflowContext) -> NSMenu {
+    static func makeNSMenu(
+        _ context: OverflowContext,
+        onStems: @escaping @MainActor (StemsMenuClick) -> Void = { _ in }
+    ) -> NSMenu {
         let menu = NSMenu()
-        populate(menu, with: entries(context))
+        populate(menu, with: entries(context, onStems: onStems))
         return menu
     }
 
@@ -548,6 +561,7 @@ extension OverflowMenu {
 
             case .submenu(let submenu):
                 let item = NSMenuItem(title: submenu.title, action: nil, keyEquivalent: "")
+                item.toolTip = submenu.toolTip
                 item.state = submenu.isChecked ? .on : .off
                 item.isEnabled = submenu.isEnabled
                 // Carries the builder's stable id, so a caller can find this row

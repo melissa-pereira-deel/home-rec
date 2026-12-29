@@ -28,8 +28,8 @@ class MenuBarController: NSObject {
     /// Sparkle (BL-034). Owned here because this is where the overflow menu's
     /// closures are wired, and the updater has to answer "is a take open?".
     private let updater: UpdaterController
-    /// What the popover shows of stems. Nil while they are off, and then the
-    /// popover is built once and never touched again.
+    /// What the popover, the menu and the small window show of stems. Nil while
+    /// they are off, and then the popover is built once and never touched again.
     var stems: StemsStatusModel? {
         didSet {
             if stems !== oldValue { fillPopover() }
@@ -172,7 +172,7 @@ class MenuBarController: NSObject {
     /// cache, which only a deliberate Per-App submenu open ever fills. That is
     /// what keeps a plain right-click free of permission prompts.
     private func currentContext() -> OverflowContext {
-        Self.context(for: viewModel, apps: appListCache.apps, updaterIsUsable: updater.isUsable)
+        Self.context(for: viewModel, apps: appListCache.apps, updaterIsUsable: updater.isUsable, stems: stems)
     }
 
     /// Static so a test can build the context exactly as the menu does, without
@@ -181,7 +181,8 @@ class MenuBarController: NSObject {
     static func context(
         for viewModel: RecorderViewModel,
         apps: [RunningAppInfo]?,
-        updaterIsUsable: Bool
+        updaterIsUsable: Bool,
+        stems: StemsStatusModel? = nil
     ) -> OverflowContext {
         let selected = viewModel.audioSource.selectedSource
         var selectedAppName: String?
@@ -206,7 +207,8 @@ class MenuBarController: NSObject {
             selectedMicName: selectedMicName,
             allowsUpdateInstall: viewModel.allowsProcessTermination,
             updaterIsUsable: updaterIsUsable,
-            installLocation: viewModel.installLocation
+            installLocation: viewModel.installLocation,
+            stems: stems?.menuSnapshot
         )
     }
 
@@ -214,7 +216,9 @@ class MenuBarController: NSObject {
     /// Per-App submenu lazily when (and only when) it is opened.
     private func makeOverflowMenu() -> NSMenu {
         let context = currentContext()
-        let menu = OverflowMenu.makeNSMenu(context)
+        let menu = OverflowMenu.makeNSMenu(context, onStems: { [weak self] click in
+            self?.stems?.menuRowChosen(click) { self?.showStemsWindow() }
+        })
 
         let delegate = PerAppMenuDelegate(
             cache: appListCache,

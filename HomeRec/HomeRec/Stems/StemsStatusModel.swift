@@ -678,6 +678,21 @@ final class StemsStatusModel {
         preference.set(true)
     }
 
+    // MARK: The menu
+
+    /// What the ••• menu shows if it opens now: the state that every place
+    /// shares, whatever is being asked. Nil where nothing of Stems may show.
+    var menuSnapshot: StemsMenuSnapshot? {
+        StemsMenuSnapshot(
+            settings,
+            needsTerms: !models.isModelInstalled,
+            // As in `chooseOff(in:)`: `unfinishedCount` is a turn behind.
+            offAsks: !queue.unfinishedJobs.isEmpty,
+            // As in `tryDownloadAgain(in:)`.
+            tryAgainAsks: agreedTo == nil || agreedTo != models.offeredEntry
+        )
+    }
+
     // MARK: Line actions
 
     /// The ✕ on the line: this recording gets no stems. On a failure, takes the
