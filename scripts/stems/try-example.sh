@@ -44,6 +44,12 @@ if [ ! -d "$project" ] || [ ! -f "$archive" ]; then
   fail "This copy of the Home Rec project is not complete, so nothing was started."
 fi
 
+# The Mac's own processor. `uname -m` tells the Terminal's, which is x86_64 under
+# Rosetta, and an app built for that has no Stems.
+if [ "$(sysctl -n hw.optional.arm64 2>/dev/null)" != 1 ]; then
+  fail "Stems needs a Mac with Apple silicon, and this one has an Intel processor, so nothing was started."
+fi
+
 # --- What must be true, checked before the build and again after it -----------
 
 stop_if_running() {
@@ -92,8 +98,8 @@ log="$build/try-example.log"
 # The app reads a copy, or macOS would ask for access to the checkout's folder.
 model="$build/example-model.aar"
 
-build_command=(xcodebuild build -quiet -project "$project" -scheme HomeRec -configuration Debug
-  -destination "platform=macOS,arch=$(uname -m)" -onlyUsePackageVersionsFromResolvedFile
+build_command=(arch -arm64 xcodebuild build -quiet -project "$project" -scheme HomeRec -configuration Debug
+  -destination "platform=macOS,arch=arm64" -onlyUsePackageVersionsFromResolvedFile
   -derivedDataPath "$build")
 start_command=(open "$app" --args -HomeRecStemsDevEnabled YES -HomeRecStemsDevExampleMode "$mode")
 if [ "$mode" = slow ]; then

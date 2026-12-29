@@ -6,8 +6,8 @@
 #   scripts/tests/try-example.sh [path/to/another/try-example.sh]
 #
 # Only its --dry-run is used, in a pretend checkout with spaces in its path and
-# with a pretend home folder. `lsappinfo` is a stub that says what each case
-# needs. Every command that could change something is a stub too, and records
+# with a pretend home folder. `lsappinfo` and `sysctl` are stubs that say what each
+# case needs. Every command that could change something is a stub too, and records
 # that it was called, which no case allows. So nothing is built, removed or
 # started here.
 #
@@ -41,7 +41,16 @@ case "$*" in
   *) exit 64 ;;
 esac
 STUB
-for command in xcodebuild open rm rmdir mv cp mkdir touch ln plutil defaults tccutil kill killall pkill osascript; do
+# As on a Mac: an Intel one doesn't know the name.
+cat > "$work/bin/sysctl" <<'STUB'
+#!/usr/bin/env bash
+[ "$*" = "-n hw.optional.arm64" ] || exit 64
+[ "${CHIP:-}" != intel ] || exit 1
+echo 1
+STUB
+# What a Terminal under Rosetta says.
+printf '#!/bin/sh\necho x86_64\n' > "$work/bin/uname"
+for command in arch xcodebuild open rm rmdir mv cp mkdir touch ln plutil defaults tccutil kill killall pkill osascript; do
   printf '#!/bin/sh\necho "%s $*" >> "%s"\n' "$command" "$work/called" > "$work/bin/$command"
 done
 chmod +x "$work/bin/"*
@@ -64,7 +73,7 @@ contents() { (cd "$work" && find homes tmp "The Co." -print | sort); }
 try() {
   local before
   before=$(contents)
-  output=$(cd / && PATH="$work/bin:$PATH" HOME="${home_is-$home}" TMPDIR="$work/tmp/" APPS="${apps:-}" \
+  output=$(cd / && PATH="$work/bin:$PATH" HOME="${home_is-$home}" TMPDIR="$work/tmp/" APPS="${apps:-}" CHIP="${chip:-}" \
     bash "$checkout/scripts/stems/try-example.sh" "$@" 2>&1)
   status=$?
   changed=
@@ -95,10 +104,11 @@ echo "try-example.sh:"
 # --- what it would do ---------------------------------------------------------
 new_home
 try --dry-run slow
-build=$(printf '%s\n' "$output" | sed -n 's/^Would run: xcodebuild .* -derivedDataPath //p')
+build=$(printf '%s\n' "$output" | sed -n 's/^Would run: arch -arm64 xcodebuild .* -derivedDataPath //p')
 app="$build/Build/Products/Debug/HomeRec.app"
 expect "it builds the project of its own checkout, from any folder" 0 \
-  "Would run: xcodebuild build -quiet$(quoted -project "$checkout/HomeRec/HomeRec.xcodeproj" -scheme HomeRec -configuration Debug)"
+  "Would run: arch -arm64 xcodebuild build -quiet$(quoted -project "$checkout/HomeRec/HomeRec.xcodeproj" -scheme HomeRec -configuration Debug)"
+expect "for Apple silicon, also from a Terminal under Rosetta" 0 "platform=macOS\\,arch=arm64 " "arch=x86_64"
 expect "in a folder of its own" 0 "-derivedDataPath $work/tmp/homerec-try-example-"
 expect "slow starts with the stand-in and its SHA-256" 0 \
   "Would run: open$(quoted "$app" --args -HomeRecStemsDevEnabled YES -HomeRecStemsDevExampleMode slow -HomeRecStemsDevArchivePath "$build/example-model.aar" -HomeRecStemsDevArchiveSHA256 "$sha256")"
@@ -117,7 +127,7 @@ done
 new_home
 mkdir -p "$example/Models/home-rec-example-model/1" "$example/Stems" "$data/Models" "$data/Stems" "$data/Example/fail"
 try slow --dry-run
-output=$(printf '%s\n' "$output" | grep -v 'Would run: xcodebuild\|Would run: cp\|Would run: open')
+output=$(printf '%s\n' "$output" | grep -v 'Would run: arch\|Would run: cp\|Would run: open')
 [ "$output" = "Would run: rm -rf$(quoted "$example")" ] || status=99
 expect "slow would remove the folder of an earlier slow, and nothing else" 0 "Would run: rm -rf"
 
@@ -134,6 +144,10 @@ expect "it stops if it can't tell" 1 "Could not find out whether Home Rec Debug 
 apps=silent; try --dry-run slow
 expect "and if no app at all seems to run" 1 "Could not find out whether Home Rec Debug is running" "Would run"
 apps=
+
+chip=intel; try --dry-run slow
+expect "it stops on an Intel Mac" 1 "Stems needs a Mac with Apple silicon" "Would run"
+chip=
 
 new_home; mkdir -p "$data/Example"; ln -s "$elsewhere" "$example"
 try --dry-run slow

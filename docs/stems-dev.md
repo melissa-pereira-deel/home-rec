@@ -59,7 +59,7 @@ beginning with Stems off and no model:
 scripts/stems/try-example.sh slow      # or fail, or missing
 ```
 
-It stops if Home Rec Debug is running, and `--dry-run` prints what it would do.
+It stops if Home Rec Debug is running, or on an Intel Mac, and `--dry-run` prints what it would do.
 To reach the terms, choose Split into Stems → "New Recordings…" in the ••• menu,
 or press "Set up…" in Settings, in the main window.
 
