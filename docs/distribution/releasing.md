@@ -273,6 +273,16 @@ No test can see the file itself, so these two are up to you:
   update with the model's id in `revokedModelIDs`. People who have not updated still
   ask for the file after that, so leave it up as long as you can.
 
+To check that a file is the one in the catalog, before you upload it and at its
+address after, and once more before each release that offers it:
+
+```bash
+scripts/stems/verify-model.sh path/to/the/model.aar
+scripts/stems/verify-model.sh https://address/of/the/model.aar
+```
+
+It compares the size and the hash, and says in words what is wrong.
+
 ## Rollback
 
 If a release ships broken:
