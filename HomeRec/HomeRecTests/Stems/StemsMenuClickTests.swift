@@ -170,7 +170,7 @@ struct StemsMenuClickTests {
         await rig.queue.waitUntilSettled()
     }
 
-    /// AC30: a menu was built, the state changed, and the click is judged on
+    /// A menu was built, the state changed, and the click is judged on
     /// the new state.
     enum Change: CaseIterable, Sendable {
         case theLastRecordingIsDone, theModelArrives, theModelGoes

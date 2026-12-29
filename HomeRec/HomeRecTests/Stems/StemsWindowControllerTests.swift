@@ -270,7 +270,7 @@ struct StemsWindowControllerTests {
         #expect(window.frame == small)
     }
 
-    /// The approved panel has 8 points between the title bar and the label's
+    /// There should be 8 points between the title bar and the label's
     /// row, which is 28 points high.
     @Test("The label is 22 points under the title bar, and the window as high as that needs",
           arguments: [StemsSettingsRig.Scene.off, .on])

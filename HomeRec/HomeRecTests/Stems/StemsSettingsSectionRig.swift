@@ -118,10 +118,10 @@ struct SpokenElement {
 
 @MainActor
 final class StemsSettingsRig {
-    /// The size in the approved design.
+    /// A size as a real model has.
     static let entry = entry(terms: "MIT license")
     /// The spoken name of the button that agrees to `entry`'s terms.
-    /// `StemsCopyTests` has the words; what is provisional is written only here.
+    /// `StemsCopyTests` has the words; the other tests take them from here.
     nonisolated static let download = "Agree and download 48 megabytes"
 
     static func entry(terms: String = "MIT license", at url: URL = URL(string: "https://example.com/terms")!,

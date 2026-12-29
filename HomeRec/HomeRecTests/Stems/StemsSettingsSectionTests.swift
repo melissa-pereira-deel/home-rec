@@ -497,7 +497,7 @@ struct StemsSettingsSectionTests {
         #expect(whole.width <= StemsSettingsSection.width - 40, "\(whole.width) wide")
     }
 
-    /// The approved step has both in one row. Not now goes under Download only
+    /// Both belong in one row. Not now goes under Download only
     /// where they don't fit, and neither is ever cut off.
     @Test("Download and Not now fit in one row, also with a size in gigabytes; with a longer one Not now is under it",
           arguments: [(Int64(48_000_000), true), (1_200_000_000, true), (999_900_000, false)])

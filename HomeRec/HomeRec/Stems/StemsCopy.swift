@@ -30,9 +30,8 @@ nonisolated enum StemsCopy {
     static let switchTooltip = "Microphone recordings and recordings under 10 seconds aren't split."
     static let stopsDownloadTooltip = "Turning this off stops the download."
 
-    /// What the button that agrees to the terms says before the size.
-    /// Provisional: the owner may still make it "Download". This line is the
-    /// only place, for the name that is shown and the one that is spoken.
+    /// What the button that agrees to the terms says before the size. The name
+    /// that is shown and the one that is spoken are both made from this line.
     private static let agree = "Agree and Download"
     static func download(bytes: Int64) -> String { "\(agree) \(size(bytes))" }
     static func spokenDownload(bytes: Int64) -> String {

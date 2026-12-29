@@ -76,7 +76,7 @@ struct StemsMenuEntriesTests {
         var testDescription: String { ([row] + submenu).joined(separator: " · ") }
     }
 
-    /// The table of states of the approved spec, both ways where "…" differs.
+    /// Every state and its rows, both ways where "…" differs.
     nonisolated static let states: [State] = [
         State(stems: .notKnownYet, row: "Split into Stems >",
               submenu: ["(Off)", "(New Recordings)", "(Checking whether a model is on this Mac.)"]),

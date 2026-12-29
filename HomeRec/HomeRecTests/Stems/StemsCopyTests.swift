@@ -2,7 +2,7 @@
 //  StemsCopyTests.swift
 //  HomeRecTests
 //
-//  What stems says, against the words of the approved design. The expected
+//  What stems says, against the words it should say. The expected
 //  strings are written out here, and never taken from `StemsCopy`: a table that
 //  compared a constant with itself would pass whatever it said.
 //
@@ -31,7 +31,7 @@ struct StemsCopyTests {
         (StemsCopy.credit(model: "Model", publisher: "Maker"), "Model by Maker"),
         (StemsCopy.runsHere(trainingData: "MUSIC"), "Runs on this Mac. Learned from MUSIC."),
         (StemsCopy.licenseLink("MIT license"), "MIT license, stated by the publisher"),
-        // Provisional, and so is its spoken name.
+        // One constant makes both.
         (StemsCopy.download(bytes: bytes), "Agree and Download 48 MB"),
         (StemsCopy.spokenDownload(bytes: bytes), "Agree and download 48 megabytes"),
         (StemsCopy.notNow, "Not now"),
