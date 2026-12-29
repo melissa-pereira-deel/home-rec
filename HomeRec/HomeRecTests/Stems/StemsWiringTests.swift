@@ -143,7 +143,14 @@ struct StemsWiringTests {
         defer { Task { await rig.tearDown() } }
         rig.defaults.set("/Volumes/not-mounted-\(rig.root.lastPathComponent)", forKey: "saveLocationPath")
         rig.defaults.set(true, forKey: StemsFeature.enabledPreferenceKey)
+        // A store that can't be read is not a missing model, which would turn
+        // Stems off, before the sweep or after it.
+        try FileManager.default.createDirectory(at: rig.modelsFolder, withIntermediateDirectories: true)
+        let folder = rig.modelsFolder.path
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: folder)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder) }
         await rig.launch()
+        #expect(rig.queue.isEnabled)
         #expect(rig.files.sweeps.map { $0.directories.map(\.path) } == [["/Volumes/not-mounted-\(rig.root.lastPathComponent)"]])
         #expect(rig.files.mainThreadCallCount == 0)
     }
