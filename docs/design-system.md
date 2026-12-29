@@ -127,8 +127,8 @@ here.
 
 ## The strip for a stems model that didn't download
 
-A stems model that failed to download concerns every recording that waits, not
-the one on show. It has a strip of its own at the bottom of the window and of the
+A stems model that failed to download, or can't be used, concerns every recording
+that waits, not the one on show. It has a strip of its own at the bottom of the window and of the
 menu bar popover ([StemsModelStripView](../HomeRec/HomeRec/Stems/StemsModelStripView.swift)).
 What it says is one value, `StemsStatusModel.strip`, the same for both.
 
@@ -140,8 +140,11 @@ What it says is one value, `StemsStatusModel.strip`, the same for both.
   shows, the [line under a recording](action-buttons.md#stems-line) is gone: one
   message about stems at a time.
 - **Words** come from `StemsCopy`. The reason follows in the window and is on a
-  second line in the popover. "Try again" downloads the model again. A model that
-  is gone from the host gets "Check for updates", where the menu's row is live.
+  second line in the popover. A model that is here and can't be used "isn't
+  working"; one that didn't come, or came damaged, "didn't download"
+  (`ModelInstallFailure` tells them apart). "Try again" downloads the model again.
+  A model that is gone from the host gets "Check for updates", where the menu's row
+  is live; elsewhere "Check for an update to Home Rec." takes the button's place.
   While it downloads or is set up there is no button.
 - **At least 0.6 s of "Downloading…"** after Try again, even if it fails at once,
   or the click would look like it did nothing. Only the strip waits for that.
@@ -171,7 +174,9 @@ the strip, and gives the height back only when nothing has needed it for 0.5 s.
 Until then the freed height is plain ground at the bottom
 ([StemsPopoverRoom](../HomeRec/HomeRec/Stems/StemsPopoverRoom.swift)); the words
 themselves change at once. A recording that starts or ends, and opening or closing
-the popover, wait for nothing. Anything else about stems that is given a row in the
+the popover, wait for nothing. Whether it is open the views learn from AppKit's
+notifications (`StemsStatusModel.follow(_:)`), not from `onDisappear`, which SwiftUI
+doesn't promise for a popover's views. Anything else about stems that is given a row in the
 popover has to be counted there.
 
 `StemsModelStripSnapshots` photographs every state, and five moments of each way

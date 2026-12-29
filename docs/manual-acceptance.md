@@ -718,7 +718,8 @@ scripts/stems/try-example.sh fail
        menu bar icon: the strip is there at once. Press **Try again**, and wait
        for the failure. Does **Start recording** ever move under your pointer?
        Then turn Stems off in the ••• menu and open the popover again: there is
-       no strip, and no gap where it was. Turn it on again for the next step.
+       no strip, and no gap where it was, from the first moment. Turn it on again
+       for the next step.
 11. [ ] **The strip and a recording.** With the failure on show, press **Start
        recording**. The strip goes with the folder and file name, and Record is
        as quick as ever. Stop: it is back.

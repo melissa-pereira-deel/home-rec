@@ -564,7 +564,7 @@ struct StemsStatusModelWiringTests {
         defer { Task { await rig.tearDown() } }
         let take = try await rig.recordTake()
         await settle()
-        #expect(rig.queue.unfinishedJobs.count == 1 && rig.status.recording == .nothing, "it waits, and says so on screen")
+        #expect(rig.queue.unfinishedJobs.count == 1 && rig.status.recording == .nothing, "it waits, and nothing on screen says so")
         await rig.passDelaysAfterTake()
         await rig.waitForOutcome(.done)
         await waitUntil("the end of the line") { rig.status.savedFolder != nil }

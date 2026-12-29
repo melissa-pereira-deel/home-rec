@@ -2,7 +2,7 @@
 //  StemsModelStripSnapshots.swift
 //  HomeRecTests
 //
-//  Photographs the strip about a model that didn't download in every state, on
+//  Photographs the strip about a model that can't be used in every state, on
 //  both surfaces, at 2x, and five moments of each way it comes, changes and
 //  goes. Nothing here asserts how it looks; what must never change is checked in
 //  `StemsModelStripLayoutTests` and `StemsModelStripMotionTests`.
@@ -61,20 +61,20 @@ struct StemsModelStripSnapshots {
         defer { long.cleanUp() }
         try await long.showTake(StemsStatusLineRig.longFileName, at: .noSpace)
         try await long.failSetup(.offline)
-        try await write("7-longest", surface, long)
+        try await write("9-longest", surface, long)
 
         let empty = try await StemsStatusLineRig()
         defer { empty.cleanUp() }
-        try await write("8-no-recording-no-strip", surface, empty)
+        try await write("10-no-recording-no-strip", surface, empty)
         try await empty.failSetup(.offline)
-        try await write("8-no-recording", surface, empty)
+        try await write("10-no-recording", surface, empty)
 
         let elsewhere = try await StemsStatusLineRig(
             install: .elsewhere(URL(fileURLWithPath: "/Users/me/Downloads/Home Rec.app", isDirectory: true)))
         defer { elsewhere.cleanUp() }
         try await elsewhere.showTake()
         try await elsewhere.failSetup(.offline)
-        try await write("9-installation-notice", surface, elsewhere)
+        try await write("11-installation-notice", surface, elsewhere)
     }
 
     /// Five moments from `change` on, about 45 ms apart. The number at the end
