@@ -36,28 +36,48 @@ open /tmp/homerec-debug/Build/Products/Debug/HomeRec.app --args \
 The Debug app is "Home Rec Debug", with a Screen Recording grant of its own.
 macOS may also ask for access to the folder the model or your recordings are in.
 
-Only one running copy splits takes. A second one records as usual, but does
-nothing with Stems until the first has quit, and logs that it is waiting.
+Only one running copy at a time works one data folder's takes. A second one
+records as usual, but does nothing with Stems until the first has quit, and logs
+that it is waiting. Each example mode has a folder and a lock of its own, so an
+example copy does not wait for a normal one, nor the other way round.
 
 Keep the arguments on the command line. Written with `defaults write`, they
 would apply to every later launch, test runs included.
 
 ## Try the download without a hosted model
 
-`-HomeRecStemsDevExampleMode` offers a 48 MB example model in Settings (press
-On), so the terms, the Download button and each way a download can end can be seen. Nothing
-is downloaded and no request is made.
+`-HomeRecStemsDevExampleMode` offers "Example model", 48 MB, so the terms, the
+Download button and each way a download can end can be seen. Nothing is
+downloaded and no request is made. Open Settings in the main window and press
+On to reach the terms.
 
 | Value | What the download does |
 |---|---|
-| `slow` | takes about 40 s, then installs the archive named by the two arguments above |
+| `slow` | takes about 40 s, then installs the archive named by the two archive arguments |
 | `fail` | gets a quarter of the way and fails |
-| `missing` | fails at once, as for a file taken off the host |
+| `missing` | fails at once, as for a file taken off the host: "Download not available" |
 
-Pass it with `-HomeRecStemsDevEnabled YES`. `slow` needs the archive and its
-SHA-256. With this argument the app does not install the archive by itself and
-does not turn Stems on: press Download. The terms link opens `example.com` in your
+With this argument the app does not install the archive by itself and does not
+turn Stems on: press Download. The terms link opens `example.com` in your
 browser.
+
+Build first, from the repository's folder:
+
+```bash
+xcodebuild build -project HomeRec/HomeRec.xcodeproj -scheme HomeRec \
+  -configuration Debug -destination 'platform=macOS' -derivedDataPath /tmp/homerec-debug
+```
+
+The `slow` mode needs an archive. For trying the steps, use the stand-in in the
+repository. It writes four files per recording, but it is not a real
+separation. For real stems, set `MODEL` to a converted model from
+`tools/stems/python/convert.py` instead.
+
+```bash
+MODEL="$PWD/HomeRec/HomeRecTests/Fixtures/Stems/standin-gains.aar"
+```
+
+`slow`. Quit the app first:
 
 ```bash
 open /tmp/homerec-debug/Build/Products/Debug/HomeRec.app --args \
@@ -67,16 +87,37 @@ open /tmp/homerec-debug/Build/Products/Debug/HomeRec.app --args \
   -HomeRecStemsDevArchiveSHA256 "$(shasum -a 256 "$MODEL" | cut -d' ' -f1)"
 ```
 
-Each mode keeps its model and queue in `Example/<mode>` inside the Debug data
-folder, apart from your own. After a `slow` run the model stays installed; to
-see the terms again, delete that folder:
+`fail`. Quit the app first:
 
 ```bash
-rm -r ~/Library/Application\ Support/Home\ Rec\ Debug/Example
+open /tmp/homerec-debug/Build/Products/Debug/HomeRec.app --args \
+  -HomeRecStemsDevEnabled YES \
+  -HomeRecStemsDevExampleMode fail
 ```
 
-The Stems choice itself is the Debug app's one preference. An example session
-that finds no model turns it Off.
+`missing`. Quit the app first:
+
+```bash
+open /tmp/homerec-debug/Build/Products/Debug/HomeRec.app --args \
+  -HomeRecStemsDevEnabled YES \
+  -HomeRecStemsDevExampleMode missing
+```
+
+For a recording to be split it must be 10 seconds or longer, taken from system
+audio or an app (not the microphone), with the Mac on mains power.
+
+A `slow` run that finished leaves its model installed, so the terms are not
+asked again, also when you run `slow` with another archive: the old model
+stays. To see the terms again, or to change the archive, quit the app and delete
+that mode's folder:
+
+```bash
+rm -r ~/Library/Application\ Support/Home\ Rec\ Debug/Example/slow
+```
+
+Each mode keeps its Off or On choice, its model and its queue apart from the
+others and from your own, under `Example/<mode>` in the Debug data folder. An
+example run changes none of yours.
 
 ## Watch it
 
@@ -96,11 +137,12 @@ while the Mac is on battery, in Low Power Mode, hot or short of memory.
 ## Undo it
 
 Launch without the arguments, and Stems is gone. What is left on disk is the
-installed model and the queue:
+installed model and the queue, and the `Example` folder if you used it:
 
 ```bash
-rm -r ~/Library/Application\ Support/Home\ Rec\ Debug/Models \
-      ~/Library/Application\ Support/Home\ Rec\ Debug/Stems
+rm -rf ~/Library/Application\ Support/Home\ Rec\ Debug/Models \
+      ~/Library/Application\ Support/Home\ Rec\ Debug/Stems \
+      ~/Library/Application\ Support/Home\ Rec\ Debug/Example
 ```
 
 A job cut off by quitting can leave a hidden `.homerec-stems-…` folder beside
