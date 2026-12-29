@@ -354,10 +354,10 @@ enum OverflowMenu {
     /// be worse debt than the pattern already in use.
     static var onCheckForUpdates: @MainActor () -> Void = {}
 
-    /// Whether "Check for Updates…" is live. The row asks this, and so does whatever
-    /// else offers the check, so that the two cannot disagree.
-    static func isUpdateRowLive(installLocation: InstallLocation, allowsUpdateInstall: Bool, updaterIsUsable: Bool) -> Bool {
-        !installLocation.blocksUpdates && allowsUpdateInstall && updaterIsUsable
+    /// Whether "Check for Updates…" is live in a menu made from `context`. Read off
+    /// the row, so that whatever else offers the check cannot disagree with it.
+    static func isUpdateRowLive(_ context: OverflowContext) -> Bool {
+        actions(context).contains { $0.id == "checkForUpdates" && $0.isEnabled }
     }
 
     /// Why "Check for Updates…" is greyed, or `nil` when it is live.
@@ -418,9 +418,8 @@ enum OverflowMenu {
                 id: "checkForUpdates",
                 title: "Check for Updates…",
                 toolTip: updateRowTooltip(context),
-                isEnabled: isUpdateRowLive(installLocation: context.installLocation,
-                                           allowsUpdateInstall: context.allowsUpdateInstall,
-                                           updaterIsUsable: context.updaterIsUsable),
+                isEnabled: !context.installLocation.blocksUpdates
+                    && context.allowsUpdateInstall && context.updaterIsUsable,
                 perform: { onCheckForUpdates() }
             )),
             .separator,

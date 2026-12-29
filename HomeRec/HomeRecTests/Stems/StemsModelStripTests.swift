@@ -277,7 +277,8 @@ struct StemsModelStripTests {
             let menu = MenuBarController.context(for: rig.recorder, apps: nil, updaterIsUsable: isUsable, stems: rig.status)
             let row = OverflowMenu.actions(menu).first { $0.id == "checkForUpdates" }
             let asked = rig.audioSource.availableInputDevicesCallCount
-            let canCheck = MenuBarController.canCheckForUpdates(for: rig.recorder, updaterIsUsable: isUsable)
+            let canCheck = OverflowMenu.isUpdateRowLive(
+                MenuBarController.updateContext(for: rig.recorder, updaterIsUsable: isUsable))
             #expect(rig.audioSource.availableInputDevicesCallCount == asked, "it asked for the microphones")
             #expect(row?.isEnabled == canCheck)
             return canCheck

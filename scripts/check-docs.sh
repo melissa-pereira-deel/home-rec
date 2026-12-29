@@ -747,7 +747,7 @@ fi
 # The same for "Check for updates", the strip's other button: without the first of
 # these it does nothing, and without the second it is never there.
 update_lines='stems?.checkForUpdates = { [weak self] in self?.updater.checkForUpdates() }
-stems?.canCheckForUpdates = { [weak self] in self.map { OverflowMenu.isUpdateRowLive($0.currentContext()) } ?? false }'
+stems?.canCheckForUpdates = { [weak self] in self.map { OverflowMenu.isUpdateRowLive($0.updateContext()) } ?? false }'
 update_uses=$(grep -nE 'stems\?\.(checkForUpdates|canCheckForUpdates) = ' "$window_file" 2>/dev/null | grep -vE '^[0-9]+:[[:space:]]*//')
 if [ "$(sed -E 's/^[0-9]+:[[:space:]]*//' <<< "$update_uses")" = "$update_lines" ]; then
   ok "$window_file lets the Stems strip check for updates"

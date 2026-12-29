@@ -347,7 +347,7 @@ run_check "$checkdocs"
 expect "commented out it isn't there either" 1 "$window_wrong"
 
 checks_updates='stems?.checkForUpdates = { [weak self] in self?.updater.checkForUpdates() }'
-can_check='stems?.canCheckForUpdates = { [weak self] in self.map { OverflowMenu.isUpdateRowLive($0.currentContext()) } ?? false }'
+can_check='stems?.canCheckForUpdates = { [weak self] in self.map { OverflowMenu.isUpdateRowLive($0.updateContext()) } ?? false }'
 updates_wrong="✗ HomeRec/HomeRec/MenuBarController.swift must have these two lines"
 
 fresh_copy updates-missing
