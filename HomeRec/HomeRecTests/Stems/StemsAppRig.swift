@@ -61,6 +61,9 @@ final class StemsAppRig {
     /// A server with a model to download, and the catalog that offers it.
     /// None, as shipped, by default.
     var offer: DownloadHarness?
+    /// What the next launch's build has compiled in instead, whatever is on the
+    /// server.
+    var catalog: ModelCatalog?
     private(set) var devLines: [String] = []
     private(set) var openedURLs: [URL] = []
     /// What VoiceOver was given to say with no window open, over all launches.
@@ -122,6 +125,7 @@ final class StemsAppRig {
             environment.catalog = offer.catalog
             environment.download = offer.environment()
         }
+        if let catalog { environment.catalog = catalog }
         environment.performer = performer
         environment.availableBytes = StemRenderFixtures.plentyOfSpace
         environment.fileSystem = files.seam()
@@ -278,6 +282,17 @@ final class StemsAppRig {
     }
 
     // MARK: Looking
+
+    /// Every file in the save folder with its bytes, by its path there.
+    func savedFiles() throws -> [String: Data] {
+        let paths = try FileManager.default.subpathsOfDirectory(atPath: saveDirectory.path)
+        return try paths.reduce(into: [:]) { files, path in
+            let url = saveDirectory.appendingPathComponent(path)
+            if try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true {
+                files[path] = try Data(contentsOf: url)
+            }
+        }
+    }
 
     func names(in folder: URL) -> Set<String>? {
         (try? FileManager.default.contentsOfDirectory(atPath: folder.path)).map(Set.init)

@@ -8,6 +8,7 @@
 //
 
 import Foundation
+import SwiftUI
 import Testing
 @testable import HomeRec
 
@@ -684,6 +685,65 @@ struct StemsStatusModelWiringTests {
         #expect(!rig.queue.isEnabled)
         rig.status.chooseOn(in: .settings)
         #expect(rig.status.settings == .on(.ready))
+    }
+
+    /// How Stems is taken back once people have a model: an update that offers
+    /// none and withdraws theirs, with the feature still in it. An update
+    /// without the feature would leave the model on their Macs.
+    @Test("An update that withdraws the model removes it, turns Stems off and leaves nothing of it but the finished files")
+    func withdrawn() async throws {
+        let rig = try await rigWithStemsOn()
+        defer { Task { await rig.tearDown() } }
+        let offer = try #require(rig.offer)
+        let split = try await rig.recordTake()
+        await rig.passDelaysAfterTake()
+        await rig.waitForOutcome(.done)
+        #expect(rig.names(in: rig.stemsFolder(of: split))?.count == 4)
+        let waiting = try await rig.recordTake()
+        await rig.queue.waitUntilSettled()
+        #expect(try rig.readQueueFile().jobs.map(\.takePath) == [waiting.path])
+        #expect(rig.names(in: rig.modelsFolder)?.contains(offer.entry.id) == true)
+        let files = try rig.savedFiles()
+        #expect(files.count == 6)
+        let announced = rig.announced
+
+        await rig.startNextLaunch()
+        rig.catalog = ModelCatalog(entries: [], revokedModelIDs: [offer.entry.id])
+        // A second launch finds nothing left to do.
+        for launch in 1...2 {
+            if launch == 2 { await rig.startNextLaunch() }
+            await rig.launch()
+            await rig.queue.waitUntilSettled()
+            await waitUntil("the preference") { rig.storedPreference == false }
+            await settle()
+
+            #expect(rig.names(in: rig.modelsFolder) == [ModelStore.acknowledgmentsName])
+            #expect(rig.models.state == .unavailable && !rig.models.isModelInstalled)
+            #expect(!rig.queue.isEnabled && rig.queue.jobs.isEmpty)
+            #expect(try rig.readQueueFile().jobs.isEmpty)
+
+            #expect(rig.status.settings == .hidden && rig.status.recording == .nothing)
+            #expect(rig.status.menuSnapshot == nil)
+            let menu = OverflowMenu.entries(OverflowContext(stems: rig.status.menuSnapshot))
+            #expect(MenuOutline.everything(menu) == MenuOutline.everything(OverflowMenu.entries(OverflowContext())))
+            let settings = HostedSettings(AnyView(
+                SettingsPopoverContent(stems: rig.status).homeRecTheme().environmentObject(rig.recorder)))
+            #expect(settings.stems() == nil)
+            let window = StemsWindowController(stems: rig.status, place: { .now(icon: nil) }, bringForward: { _ in
+                Issue.record("a window was to be shown")
+            })
+            window.show()
+            #expect(!window.isOpen && window.window == nil)
+
+            #expect(try rig.savedFiles() == files)
+        }
+        // From now on a recording is only a recording.
+        await rig.record(try await rig.writeTake())
+        #expect(rig.queue.jobs.isEmpty && rig.status.recording == .nothing)
+        #expect(try rig.savedFiles().filter { files[$0.key] != nil } == files)
+        #expect(rig.stemsFolders.count == 1)
+        #expect(offer.server.requests.count == 1)
+        #expect(rig.announced == announced)
     }
 
     @Test("In a developer session On is lit with nothing stored, and Off turns it off")
