@@ -283,7 +283,7 @@ installs.
 
 | Has a release that offers a model been published? | Do this |
 |---|---|
-| No | Set `isShipping` to `false` in `StemsFeature.swift`, and undo the texts that changed with it. `scripts/check-docs.sh` names each one |
+| No | Set `isShipping` to `false` in `StemsFeature.swift`, and undo the texts that changed with it: README, CHANGELOG, `SECURITY.md`, `NOTICE`, `Credits.rtf`, and the site's Privacy and Terms pages. `scripts/check-docs.sh` finds only what is left in README and in CHANGELOG's Unreleased part |
 | Yes, even for an hour | **Withdraw the model**, below. Leave `isShipping` at `true` |
 
 ⚠️ **Never go back to `isShipping = false` after a model was offered.** That build
@@ -297,9 +297,10 @@ has it.
 *The owner* decides, publishes and answers mail. *The builder* prepares the change
 and the checks.
 
-1. **Owner: stop new installs.** Do steps 1 and 2 of the rollback above. New
-   people then get the release before this one. **Leave the model's file where it
-   is.** *Minutes, plus the site's deploy.*
+1. **Owner: stop new installs.** Do steps 1 and 2 of the rollback above **for every
+   release that offers this model**, not only the newest. New people then get the last
+   release without it. Check: the site's download button gives that version. **Leave
+   the model's file where it is.** *Minutes, plus the site's deploy.*
 2. **Builder: change the catalog.** In `ModelCatalog.shipped`:
    - add the model's id to `revokedModelIDs`;
    - take its entry out of `entries`;
@@ -315,8 +316,13 @@ and the checks.
    `SECURITY.md` and the Privacy page about the download: older versions can still
    make it. *Under an hour.*
 4. **Builder: run the checks** in the next table. *One to two hours.*
-5. **Owner: publish** the update with the per-release flow above, all ten steps.
-   *Half a day if everything passes at once; plan for up to three days.*
+5. **Owner: publish** the update with the per-release flow above, all ten steps. Say
+   it on the release page of each withdrawn release too: people without automatic
+   checks see nothing in the app. *Half a day if everything passes at once; plan for
+   up to three days (a failed check, notarization, or the site's deploy).* With a
+   replacement model, add the hardware days in
+   [`manual-acceptance.md`](../manual-acceptance.md). If time is short, withdraw first
+   and replace later.
 6. **Both, from then on:** the id stays in `revokedModelIDs`, and `isShipping` stays
    `true`, in **every** later release. Some people skip updates, and the first one
    they do install has to do the clean-up.
@@ -337,7 +343,7 @@ with what it took.
 How fast it reaches people: Home Rec looks for updates about once a day, for those
 who allowed it. Others have to choose Check for Updates. An update waits for an open
 recording, but not for a split. The clean-up runs at the first launch after the
-update, once no other copy of Home Rec is open.
+update. With Stems on, it waits until no other copy of Home Rec is open.
 
 *Known limit:* the clean-up runs only on a Mac that can split stems. If the same
 Mac no longer can (Home Rec opened with Rosetta, or a later release that asks for
@@ -350,7 +356,7 @@ files stay until the person deletes them.
 |---|---|
 | `ModelManagerLifecycleTests` | `aRevokedModelIsDeletedAtLaunchAndNoLongerOffered` passes, with the rest of the suite |
 | `scripts/check-docs.sh` | Every line under "Stems disclosure" is ok, with `isShipping` at `true` |
-| By hand, on the candidate | On a Mac with the released version, the model installed, Stems on, one finished split and one recording waiting (unplug the charger): install the candidate **over** it and open it once. Then the four lines below |
+| By hand, on the candidate | On a Mac with the released version, the model installed, Stems on, one finished split and one recording waiting (unplug the charger, or turn on Low Power Mode): install the candidate **over** it and open it once. Then the four lines below |
 
 - `ls ~/Library/Application\ Support/Home\ Rec/Models` no longer lists the id.
   The folder stays, with a hidden file of the terms that were agreed to.
