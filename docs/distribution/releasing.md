@@ -283,14 +283,15 @@ installs.
 
 | Has a release that offers a model been published? | Do this |
 |---|---|
-| No | Set `isShipping` to `false` in `StemsFeature.swift`, and undo the texts that changed with it: README, CHANGELOG, `SECURITY.md`, `NOTICE`, `Credits.rtf`, and the site's Privacy and Terms pages. `scripts/check-docs.sh` finds only what is left in README and in CHANGELOG's Unreleased part |
+| No | Set `isShipping` to `false` in `StemsFeature.swift`, take the model's line out of `ShippedModels.all` (in the tests), and undo the texts that changed with it: README, CHANGELOG, `SECURITY.md`, `NOTICE`, `Credits.rtf`, and the site's Privacy and Terms pages. `scripts/check-docs.sh` finds only what is left in README and in CHANGELOG's Unreleased part |
 | Yes, even for an hour | **Withdraw the model**, below. Leave `isShipping` at `true` |
 
 ⚠️ **Never go back to `isShipping = false` after a model was offered.** That build
 makes nothing of Stems, its clean-up included (`StemsComposition.make`). The
 model, the list of waiting recordings and the choice "on" all stay on the Mac.
 Stems would then come back on by itself, with the old list, in the next build that
-has it.
+has it. **Reverting the commit that switched Stems on does the same**, and takes the
+model off the list of shipped models as well.
 
 #### Withdraw the model
 
