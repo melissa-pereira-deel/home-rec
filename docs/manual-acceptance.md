@@ -1080,6 +1080,16 @@ for the three recordings during a split.
       time (osascript -e "quit app id \"$APP_ID\""; while pgrep -xq HomeRec; do sleep 0.05; done)
       ```
 
+- [ ] **A quit doesn't count against the recording.** After the last quit during a split,
+      and before you open the app again:
+
+      ```bash
+      grep -o '"attempts" *: *[0-9]*' "$DATA/Stems/queue.json"
+      ```
+
+      The recording that was being split has `0`. The tests can't show this: they don't
+      end the real app
+
 - [ ] **A crash.** During a split, use Force Quit. The recording is in its folder, and `ls`
       shows no stems folder for it. Open the app: nothing is offered for recovery, and the
       split runs again
