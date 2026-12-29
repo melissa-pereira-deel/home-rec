@@ -2,9 +2,9 @@
 //  StemsStatusModel.swift
 //  HomeRec
 //
-//  What the two stems surfaces show, and what their controls do. The Settings
-//  section reads `settings`, the line under a recording reads `recording`, and
-//  neither needs any other stems type.
+//  What the stems surfaces show, and what their controls do. The section with
+//  the controls reads `settings(in:)` for the place it is in, the line under a
+//  recording reads `recording`, and neither reads the manager or the queue.
 //
 //  The model manager and the job queue know far more than is on screen, and
 //  report it several times a second while they work. This turns it into two
@@ -609,7 +609,8 @@ final class StemsStatusModel {
         models.startDownload(entry)
         guard case .downloading = models.state else { return }
         placeAwaitingAnswer = nil
-        step = nil
+        // Not the Off question: a download is no answer to that one.
+        if case .terms = step?.kind { step = nil }
         agreedTo = entry
         preference.set(true)
     }

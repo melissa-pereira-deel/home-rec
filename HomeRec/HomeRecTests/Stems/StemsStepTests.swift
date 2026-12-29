@@ -252,6 +252,22 @@ struct StemsStepTests {
         #expect(status.step?.place == .window)
     }
 
+    @Test("Try again that finds a model on the disk asks nothing and downloads nothing: Stems is on",
+          arguments: StemsPlace.allCases)
+    func tryAgainFindsAModel(place: StemsPlace) async throws {
+        let (rig, status) = try await rigWithAnOldFailure()
+        defer { rig.cleanUp() }
+        let writes = rig.preferenceWrites
+        try rig.store.install(StemsSettingsRig.receipt)
+        let answer = try #require(status.tryDownloadAgain(in: place))
+        await answer.value
+        #expect(rig.models.isModelInstalled)
+        #expect(status.step == nil)
+        #expect(status.settings(in: place) == .on(.ready))
+        #expect(rig.isOn && rig.preferenceWrites == writes)
+        #expect(rig.downloader.started == 1, "the model is here, and was downloaded again")
+    }
+
     @Test("Off, or Download in the other place, settles it before the answer")
     func tryAgainOvertaken() async throws {
         let (rig, status) = try await rigWithAnOldFailure()
