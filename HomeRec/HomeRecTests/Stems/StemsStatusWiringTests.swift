@@ -340,6 +340,50 @@ struct StemsStatusWiringTests {
         #expect(!rig.queue.isEnabled)
     }
 
+    /// The declined model is on disk until Core ML lets go of it. Found there,
+    /// it would be deleted a moment later, and Stems turned off with it.
+    @Test("Off during the setting up, then a download with no network: On and the waiting recording stay when the app comes forward",
+          .enabled(if: StemsCoreMLGate.isEnabled, "HR_COREML=0: Core ML tests are run on the dev Mac"))
+    func failureAfterADeclinedSetup() async throws {
+        let rig = try StemsAppRig()
+        defer { Task { await rig.tearDown() } }
+        let offer = DownloadHarness(payload: try Data(contentsOf: StemFixtures.url(of: "standin-gains.aar")))
+        rig.offer = offer
+        let load = HoldPoint()
+        defer { load.open() }
+        rig.spy.set { $0.beforeLoad = { _ in await load.pass() } }
+        await rig.launch()
+        rig.agreeToTheDownload()
+        await waitUntil("the warm-up", timeout: ModelInstallRig.coreMLTimeout) { load.arrivals == 1 }
+        rig.status.chooseOff(in: .settings)
+        #expect(rig.models.state == .notInstalled && rig.storedPreference == false)
+
+        offer.server.setHandler { _, _ in
+            var reply = StubReply()
+            reply.failure = .notConnectedToInternet
+            return reply
+        }
+        let take = try await rig.recordTake { rig.agreeToTheDownload() }
+        await waitUntil("the failure") { rig.status.settings == .on(.failed(.noConnection)) }
+        await settle()
+        func expectNothingLost(_ when: String) {
+            #expect(rig.status.settings == .on(.failed(.noConnection)), "\(when)")
+            #expect(rig.storedPreference == true, "\(when)")
+            #expect(rig.queue.isEnabled && rig.queue.jobs.map(\.takePath) == [take.path], "\(when)")
+        }
+        expectNothingLost("at the failure")
+
+        rig.activate()
+        await settle()
+        expectNothingLost("with the app forward again")
+        load.open()
+        await waitUntil("the declined model to go", timeout: ModelInstallRig.coreMLTimeout) {
+            rig.names(in: rig.modelsFolder) == [ModelStore.acknowledgmentsName]
+        }
+        await settle()
+        expectNothingLost("once the declined model is gone")
+    }
+
     // MARK: - The two surfaces
 
     @Test("Both surfaces get the same model, whichever of the two launches comes first")

@@ -352,7 +352,12 @@ final class ModelManager: ObservableObject, ModelInstalling {
         // ML would take that priority too, beside whatever take comes next.
         let task = Task(priority: .utility) { await body(id, previous) }
         current = Operation(id: id, kind: kind, task: task)
-        lastTask = task
+        // Both: a download that fails, or is cancelled, ends without waiting
+        // for `previous`, which may still be in Core ML with a model to delete.
+        lastTask = Task(priority: .utility) {
+            await previous?.value
+            await task.value
+        }
         publish(initial)
     }
 
