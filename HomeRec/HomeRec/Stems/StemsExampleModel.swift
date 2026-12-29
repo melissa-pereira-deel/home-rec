@@ -44,6 +44,10 @@ nonisolated enum StemsExampleModel {
     static let failingSteps = 10
     static let stepInterval: TimeInterval = 1
 
+    /// The mode's own Off or On, so that the developer's is neither read nor
+    /// written.
+    static func preferenceKey(for mode: Mode) -> String { "stemsEnabledExample-\(mode.rawValue)" }
+
     static func dataFolder(inAppDataFolder folder: URL, mode: Mode) -> URL {
         folder.appendingPathComponent(folderName, isDirectory: true)
             .appendingPathComponent(mode.rawValue, isDirectory: true)
@@ -56,9 +60,11 @@ nonisolated enum StemsExampleModel {
             // `.invalid` never resolves; nothing asks for it anyway.
             url: URL(string: "https://example.invalid/home-rec-example-model.aar")!,
             archiveBytes: archiveBytes, archiveSHA256: archiveSHA256, installedBytes: installedBytes,
-            licence: ModelLicence(statement: "An example for testing Home Rec. Not a real model; nothing is downloaded.",
+            licence: ModelLicence(statement: "Example license",
                                   url: URL(string: "https://example.com/")!,
-                                  termsHash: "home-rec-example-terms-1")
+                                  termsHash: "home-rec-example-terms-1"),
+            publisher: "Home Rec",
+            trainingData: "example data"
         )])
     }
 }

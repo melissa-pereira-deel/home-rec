@@ -122,6 +122,9 @@ final class StemsComponents {
 
     private let environment: StemsEnvironment
     private let links: Links
+    /// Where the user's Off or On is kept: `StemsFeature.enabledPreferenceKey`,
+    /// but for an example session, which has a key of its own.
+    private let preferenceKey: String
     /// Whether Stems should be on: the user's preference, or a developer
     /// session. Asked whenever it matters and never kept, so that there is no
     /// second copy of the user's choice to go stale.
@@ -159,8 +162,15 @@ final class StemsComponents {
         devSession = StemsDevSession(defaults: defaults, write: environment.devLog)
         links.isTurnedOnBySession = devSession?.turnsStemsOn == true
         #endif
-        let isStemsWanted: @MainActor () -> Bool = { [links] in
-            links.isTurnedOnBySession || defaults.bool(forKey: StemsFeature.enabledPreferenceKey)
+        var preferenceKey = StemsFeature.enabledPreferenceKey
+        #if DEBUG
+        if let example = devSession?.example {
+            preferenceKey = StemsExampleModel.preferenceKey(for: example.mode)
+        }
+        #endif
+        self.preferenceKey = preferenceKey
+        let isStemsWanted: @MainActor () -> Bool = { [links, preferenceKey] in
+            links.isTurnedOnBySession || defaults.bool(forKey: preferenceKey)
         }
         self.isStemsWanted = isStemsWanted
 
@@ -347,7 +357,7 @@ final class StemsComponents {
     /// in a developer session too.
     private func setStemsPreference(_ isOn: Bool) {
         links.isTurnedOnBySession = false
-        environment.defaults.set(isOn, forKey: StemsFeature.enabledPreferenceKey)
+        environment.defaults.set(isOn, forKey: preferenceKey)
         stemsPreferenceDidChange()
     }
 
@@ -401,8 +411,8 @@ final class StemsComponents {
 
     /// A developer session's Stems stays on: its model may be about to install.
     private func forgetPreference() {
-        guard environment.defaults.bool(forKey: StemsFeature.enabledPreferenceKey) else { return }
-        environment.defaults.set(false, forKey: StemsFeature.enabledPreferenceKey)
+        guard environment.defaults.bool(forKey: preferenceKey) else { return }
+        environment.defaults.set(false, forKey: preferenceKey)
         models.setWantsModel(isStemsWanted())
     }
 

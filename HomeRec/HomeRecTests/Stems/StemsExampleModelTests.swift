@@ -53,7 +53,8 @@ struct StemsExampleModelTests {
         #expect(catalog.problems().isEmpty)
         let entry = try #require(catalog.recommended())
         #expect(entry.displayName == "Example model")
-        #expect(entry.licence.statement.contains("example"))
+        #expect(entry.licence.statement == "Example license")
+        #expect(!entry.publisher.isEmpty && !entry.trainingData.isEmpty)
         #expect(StemsCopy.size(entry.archiveBytes) == "48 MB")
         #expect(ModelCatalog.shipped.entries.isEmpty)
     }
@@ -189,11 +190,12 @@ struct StemsExampleModelTests {
 
     /// The app launched in `mode`, with a server standing by that must hear
     /// nothing, and the panel at "Off, no model".
-    private func launched(_ mode: StemsExampleModel.Mode) async throws -> (StemsAppRig, DownloadHarness) {
+    private func launched(_ mode: StemsExampleModel.Mode,
+                          sha256: String? = nil) async throws -> (StemsAppRig, DownloadHarness) {
         let rig = try StemsAppRig()
         let server = DownloadHarness(payload: Data("unused".utf8))
         rig.offer = server
-        try rig.nameArchive("gains")
+        try rig.nameArchive("gains", sha256: sha256)
         rig.defaults.set(mode.rawValue, forKey: StemsFeature.devExampleModeDefaultsKey)
         await rig.launch()
         await waitUntil("the panel") { rig.components.status.settings == .off }
@@ -247,7 +249,7 @@ struct StemsExampleModelTests {
             Issue.record("not downloading: \(rig.models.state)")
             return
         }
-        #expect(rig.defaults.bool(forKey: StemsFeature.enabledPreferenceKey))
+        #expect(rig.defaults.bool(forKey: StemsExampleModel.preferenceKey(for: .slow)))
         await passDownload(rig)
         await waitUntil("the model", timeout: ModelInstallRig.coreMLTimeout) { rig.models.isModelReady }
         #expect(rig.models.lastInstallFailure == nil)
@@ -265,14 +267,89 @@ struct StemsExampleModelTests {
         let (rig, server) = try await launched(mode)
         defer { Task { await rig.tearDown() }; server.cleanup() }
         let error: ModelDownloadError = mode == .fail ? .other(.network) : .withdrawn
-        let failure = try #require(error.installFailure)
+        let failure: ModelInstallFailure = mode == .fail ? .other : .downloadNotAvailable
+        #expect(error.installFailure == failure)
         pressDownload(rig)
         await waitUntil("the download to start") { rig.models.state != .notInstalled }
         await passDownload(rig)
         await waitUntil("the failure") { rig.models.state == .failed(failure) }
         #expect(rig.models.lastInstallFailure == failure)
-        #expect(rig.defaults.bool(forKey: StemsFeature.enabledPreferenceKey))
+        let shown: StemsModelProblem = mode == .fail ? .download : .downloadNotAvailable
+        await waitUntil("the panel to say so") { rig.components.status.settings == .on(.failed(shown)) }
+        #expect(rig.defaults.bool(forKey: StemsExampleModel.preferenceKey(for: mode)))
+        #expect(rig.defaults.object(forKey: StemsFeature.enabledPreferenceKey) == nil)
         #expect(server.server.requests.isEmpty)
+    }
+
+    @Test("A wrong SHA-256 fails the example as a damaged download",
+          .enabled(if: StemsCoreMLGate.isEnabled, "HR_COREML=0: Core ML tests are run on the dev Mac"))
+    func wrongHash() async throws {
+        let (rig, server) = try await launched(.slow, sha256: Self.sha)
+        defer { Task { await rig.tearDown() }; server.cleanup() }
+        pressDownload(rig)
+        await passDownload(rig)
+        await waitUntil("the refusal", timeout: ModelInstallRig.coreMLTimeout) { rig.models.state == .failed(.integrity) }
+        #expect(!rig.models.isModelInstalled)
+    }
+
+    // MARK: The developer's own Stems
+
+    /// Every file under `folder`, with its bytes.
+    private func files(in folder: URL) throws -> [String: Data] {
+        var found: [String: Data] = [:]
+        let enumerator = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.isRegularFileKey])
+        while let file = enumerator?.nextObject() as? URL {
+            guard try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { continue }
+            found[String(file.path.dropFirst(folder.path.count))] = try Data(contentsOf: file)
+        }
+        return found
+    }
+
+    /// A developer's session that leaves a model and a queued take behind, then
+    /// an example one: found with no model (which turns its own Stems off), and
+    /// taken through Download to a recording of its own.
+    @Test("An example run leaves the developer's choice, model and queue as they were",
+          .enabled(if: StemsCoreMLGate.isEnabled, "HR_COREML=0: Core ML tests are run on the dev Mac"),
+          arguments: [false, true])
+    func leavesTheDevelopersStemsAlone(downloads: Bool) async throws {
+        let rig = try StemsAppRig()
+        defer { Task { await rig.tearDown() } }
+        try await rig.launch(installing: "gains")
+        _ = try await rig.recordTake()
+        await rig.queue.waitUntilSettled()
+        // Downloading would turn On a choice that is unmade; finding no model
+        // would turn Off one that is On.
+        let choice: Bool? = downloads ? nil : true
+        if let choice { rig.defaults.set(choice, forKey: StemsFeature.enabledPreferenceKey) }
+        await rig.startNextLaunch()
+
+        let queueBefore = try Data(contentsOf: rig.queueFile)
+        let modelsBefore = try files(in: rig.modelsFolder)
+        #expect(try rig.readQueueFile().jobs.count == 1)
+        #expect(!modelsBefore.isEmpty)
+
+        // The mode's choice is On from an earlier run, with no model left.
+        rig.defaults.set(true, forKey: StemsExampleModel.preferenceKey(for: .slow))
+        rig.defaults.set("slow", forKey: StemsFeature.devExampleModeDefaultsKey)
+        await rig.launch()
+        await waitUntil("the panel") { rig.components.status.settings == .off }
+        await rig.queue.waitUntilSettled()
+        if downloads {
+            pressDownload(rig)
+            await passDownload(rig)
+            await waitUntil("the model", timeout: ModelInstallRig.coreMLTimeout) { rig.models.isModelReady }
+            _ = try await rig.recordTake()
+            await rig.queue.waitUntilSettled()
+            #expect(rig.queue.jobs.count == 1)
+        }
+        await rig.startNextLaunch()
+
+        #expect(rig.defaults.object(forKey: StemsFeature.enabledPreferenceKey) as? Bool == choice)
+        #expect(try Data(contentsOf: rig.queueFile) == queueBefore)
+        #expect(try files(in: rig.modelsFolder) == modelsBefore)
+        let example = StemJobStore.directory(inAppDataFolder: exampleFolder(rig, .slow))
+            .appendingPathComponent(StemJobStore.fileName)
+        #expect(FileManager.default.fileExists(atPath: example.path) == downloads)
     }
 
     @Test("Without the mode nothing is offered, as before")

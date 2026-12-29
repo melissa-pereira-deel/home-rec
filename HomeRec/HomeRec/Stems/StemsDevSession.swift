@@ -19,6 +19,10 @@
 //  keeps, in the Debug build's own data folder: the installed model, and the
 //  queue.
 //
+//  An example session is apart from all of that. Its Off or On is kept under a
+//  key of its own, and its model and queue in a folder of its own, one of each
+//  per mode, so that a run of it changes nothing of the developer's.
+//
 //  Privacy: the arguments hold a path, so none of the messages here carries one
 //  of them, nor anything derived from a take's file. Fixed sentences, job ids,
 //  a model reference and percentages are all that is written.
@@ -136,7 +140,7 @@ final class StemsDevSession {
             write("Stems is on for this session; takes are split once the model is ready")
             models.installLocalArchive(archive)
         case .example(let mode, _):
-            write("an example model is offered, mode \(mode.rawValue). Nothing is downloaded, and Stems follows its preference")
+            write("an example model is offered, mode \(mode.rawValue). Nothing is downloaded, and Stems follows the choice made for this mode")
         }
         changes = models.objectWillChange.merge(with: queue.objectWillChange).sink { [weak self, weak models, weak queue] _ in
             MainActor.assumeIsolated {
