@@ -290,8 +290,9 @@ final class ModelManager: ObservableObject, ModelInstalling {
     var isModelInstalled: Bool { usable != nil }
 
     /// Whether a recording that ends now is worth queueing: a model is here,
-    /// or on its way. An in-memory read, made as a recording stops.
-    var isModelInstalledOrOnItsWay: Bool { isModelInstalled || state.isOnItsWay }
+    /// or was asked for and is being set up, or failed to be and can be tried
+    /// again. An in-memory read, made as a recording stops.
+    var isModelInstalledOrAskedFor: Bool { isModelInstalled || state.isSetupUnfinished }
 
     /// For the support report: the installed model, or the one offered when
     /// none is.

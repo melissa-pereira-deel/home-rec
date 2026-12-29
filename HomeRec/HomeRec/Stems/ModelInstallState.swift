@@ -33,8 +33,8 @@ nonisolated enum ModelInstallState: Equatable, Sendable {
 
 // Exhaustive with no `default`, both of them: a new state has to be decided.
 nonisolated extension ModelInstallState {
-    /// A model was asked for and is still coming, so recordings that end now
-    /// are kept for it. Not after a failure, which only the user can end.
+    /// A model was asked for and is still coming. Not after a failure, which
+    /// only the user can end.
     var isOnItsWay: Bool {
         switch self {
         case .waitingForRecording, .downloading, .preparing: true
@@ -43,7 +43,7 @@ nonisolated extension ModelInstallState {
     }
 
     /// What waiting recordings are waiting for is the setup: it goes on, or it
-    /// failed and waits for the user.
+    /// failed and waits for the user. Recordings that end now are kept for it.
     var isSetupUnfinished: Bool {
         switch self {
         case .waitingForRecording, .downloading, .preparing, .failed: true

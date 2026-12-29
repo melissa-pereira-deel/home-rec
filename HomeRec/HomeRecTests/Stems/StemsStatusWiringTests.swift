@@ -37,6 +37,30 @@ extension StemsAppRig {
         }
     }
 
+    /// How a download can fail with the server's answer.
+    enum DownloadFailure: String, CaseIterable, Sendable {
+        case noConnection, notAvailable
+
+        var problem: StemsModelProblem {
+            switch self {
+            case .noConnection: .noConnection
+            case .notAvailable: .downloadNotAvailable
+            }
+        }
+    }
+
+    /// Fails every download from now on.
+    func failDownloads(_ failure: DownloadFailure) {
+        offer?.server.setHandler { _, _ in
+            var reply = StubReply()
+            switch failure {
+            case .noConnection: reply.failure = .notConnectedToInternet
+            case .notAvailable: reply.status = 404
+            }
+            return reply
+        }
+    }
+
     /// Clicks On and Download.
     func agreeToTheDownload() {
         status.chooseOn(in: .settings)
@@ -255,7 +279,7 @@ struct StemsStatusWiringTests {
     }
 
     /// The archive that arrives is no model, so this fails while it is set up.
-    @Test("After a failure Stems stays on and waiting recordings wait on, new ones aren't queued, and nothing starts by itself")
+    @Test("After a failure Stems stays on, recordings from before and after it wait, and nothing starts by itself")
     func afterAFailure() async throws {
         let rig = try StemsAppRig.offeringADownload()
         defer { Task { await rig.tearDown() } }
@@ -276,16 +300,70 @@ struct StemsStatusWiringTests {
 
         let after = try await rig.recordTake()
         await settle()
-        #expect(rig.queue.jobs.map(\.takePath) == [before.path])
-        #expect(rig.status.recording == .nothing)
+        #expect(rig.queue.jobs.map(\.takePath) == [before.path, after.path])
+        #expect(rig.status.line == .waiting(for: .setup))
         #expect(offer.server.requests.count == 1, "it started again by itself")
         #expect(rig.files.mainThreadCallCount == 0)
 
-        // On its way again: the next recording counts, and none is looked back for.
         rig.status.tryDownloadAgain(in: .settings)
         let next = try await rig.recordTake()
-        #expect(rig.queue.jobs.map(\.takePath) == [before.path, next.path])
-        #expect(!rig.queue.jobs.contains { $0.takePath == after.path })
+        #expect(rig.queue.jobs.map(\.takePath) == [before.path, after.path, next.path])
+    }
+
+    @Test("A recording made after a failed setup is split once Try again has worked, for one new request",
+          .enabled(if: StemsCoreMLGate.isEnabled, "HR_COREML=0: Core ML tests are run on the dev Mac"))
+    func recordedAfterAFailure() async throws {
+        let rig = try StemsAppRig()
+        defer { Task { await rig.tearDown() } }
+        let offer = DownloadHarness(payload: try Data(contentsOf: StemFixtures.url(of: "standin-gains.aar")))
+        rig.offer = offer
+        rig.failDownloads(.noConnection)
+        await rig.launch()
+        rig.agreeToTheDownload()
+        await waitUntil("the failure") { rig.status.settings == .on(.failed(.noConnection)) }
+        let requests = offer.server.requests.count
+
+        let take = try await rig.recordTake()
+        #expect(rig.queue.jobs.map(\.takePath) == [take.path])
+        await rig.passDelaysAfterTake()
+        await settle()
+        #expect(offer.server.requests.count == requests && rig.stemsFolders.isEmpty)
+
+        offer.server.setHandler { [payload = offer.payload] _, _ in .ok(payload) }
+        rig.status.tryDownloadAgain(in: .settings)
+        await waitUntil("the stems", timeout: StemsAppRig.splitTimeout) { rig.status.savedFolder != nil }
+        #expect(rig.names(in: rig.stemsFolder(of: take))?.count == 4)
+        #expect(offer.server.requests.count == requests + 1)
+    }
+
+    @Test("A recording made after a failed setup is forgotten when Home Rec quits: Stems is off, the file as it was",
+          arguments: StemsAppRig.DownloadFailure.allCases)
+    func quittingAfterAFailure(_ failure: StemsAppRig.DownloadFailure) async throws {
+        let rig = try StemsAppRig.offeringADownload()
+        defer { Task { await rig.tearDown() } }
+        rig.failDownloads(failure)
+        await rig.launch()
+        rig.agreeToTheDownload()
+        await waitUntil("the failure") { rig.status.settings == .on(.failed(failure.problem)) }
+        let take = try await rig.recordTake()
+        let bytes = try Data(contentsOf: take)
+        await rig.queue.waitUntilSettled()
+        #expect(try rig.readQueueFile().jobs.map(\.takePath) == [take.path])
+        let requests = rig.offer?.server.requests.count
+
+        await rig.startNextLaunch()
+        await rig.launch()
+        await waitUntil("Off") { rig.status.settings == .off }
+        await rig.queue.waitUntilSettled()
+        #expect(rig.storedPreference == false)
+        #expect(rig.queue.jobs.isEmpty && rig.status.recording == .nothing)
+        #expect(try rig.readQueueFile().jobs.isEmpty)
+        #expect(try Data(contentsOf: take) == bytes)
+        #expect(rig.names(in: rig.saveDirectory) == [take.lastPathComponent])
+
+        rig.status.chooseOn(in: .settings)
+        #expect(rig.status.step != nil, "the terms are asked again")
+        #expect(rig.offer?.server.requests.count == requests)
     }
 
     // MARK: - Turning it off

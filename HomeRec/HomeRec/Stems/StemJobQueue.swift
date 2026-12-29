@@ -241,13 +241,13 @@ final class StemJobQueue: ObservableObject {
     /// driven from a test.
     struct Dependencies {
         /// A usable model is on this Mac, whether or not it can be loaded at
-        /// this moment, or is on its way: being downloaded or set up. An
-        /// in-memory read. While false a finished take is refused for good;
-        /// waiting jobs stay.
+        /// this moment, or was asked for: being downloaded or set up, or that
+        /// failed and the user can try again. An in-memory read. While false a
+        /// finished take is refused for good; waiting jobs stay.
         ///
         /// Apart from `isModelReady` because a take recorded while a model is
         /// set up, or warmed after an OS update, must still get its stems.
-        var isModelInstalledOrOnItsWay: @MainActor () -> Bool
+        var isModelInstalledOrAskedFor: @MainActor () -> Bool
         /// An attempt may load the model now. An in-memory read. While false
         /// no attempt starts and jobs wait; whoever turns it true tells the
         /// runner, with `jobsDidBecomeRunnable()`.
@@ -339,7 +339,7 @@ final class StemJobQueue: ObservableObject {
     /// Called by the recorder once per take whose file closed cleanly, before
     /// it reports the stop.
     ///
-    /// No file-system call: the cheap checks (Stems on, a model here or on its way,
+    /// No file-system call: the cheap checks (Stems on, a model here or asked for,
     /// not a microphone, long enough, made from a file the recorder knows) run
     /// on values alone, and an eligible take is added as a provisional job with no identity. Its write and its
     /// identity read both happen off the main actor afterwards; a take whose
@@ -350,7 +350,7 @@ final class StemJobQueue: ObservableObject {
         let verdict = StemsEligibility.atEnqueue(
             take,
             isEnabled: active,
-            isModelInstalled: active && dependencies.isModelInstalledOrOnItsWay()
+            isModelInstalled: active && dependencies.isModelInstalledOrAskedFor()
         )
         guard verdict == .eligible else {
             logRefusal(verdict)
