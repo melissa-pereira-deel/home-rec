@@ -32,7 +32,7 @@ struct StemsModelStripViewTests {
         defer { shown.close() }
 
         let strip = try #require(shown.strip)
-        #expect(strip.label == target.strip.spokenLabel)
+        #expect(strip.label == target.strip.spokenLabel(beside: target.button))
         #expect((strip.value ?? "") == (target.strip.spokenValue ?? ""))
         #expect((strip.help ?? "") == (target.strip.tooltip ?? ""))
         #expect(!shown.elements.contains { $0.role == NSAccessibility.Role.image.rawValue && $0.frame.minY >= strip.frame.minY },
@@ -40,7 +40,7 @@ struct StemsModelStripViewTests {
         switch target {
         case .failed, .noConnection, .noSpace, .notWorking: #expect(shown.stripButton?.label == "Try again")
         case .notAvailable: #expect(shown.stripButton?.label == "Check for updates")
-        case .downloading, .settingUp: #expect(shown.stripButton == nil)
+        case .downloading, .settingUp, .notAvailableNoUpdater: #expect(shown.stripButton == nil)
         }
         if let button = shown.stripButton {
             #expect(button.role == NSAccessibility.Role.button.rawValue && button.frame.height == 28)
@@ -134,7 +134,7 @@ struct StemsModelStripViewTests {
         #expect(rig.queue.jobs.count == 1)
     }
 
-    @Test("Without an updater that can be asked there is no Check for updates", arguments: StemsSurface.allCases)
+    @Test("Without an updater that can be asked, the words say what the button would have offered", arguments: StemsSurface.allCases)
     func checksForUpdates(_ surface: StemsSurface) async throws {
         let rig = try await StemsStatusLineRig()
         defer { rig.cleanUp() }
@@ -144,12 +144,13 @@ struct StemsModelStripViewTests {
         let offered = await shown(surface, rig)
         defer { offered.close() }
         try #require(offered.stripButton).press()
-        #expect(checks == 1)
+        #expect(checks == 1 && offered.strip?.label == "Stems model isn't available.")
 
         rig.status.canCheckForUpdates = { false }
         let greyed = await shown(surface, rig)
         defer { greyed.close() }
-        #expect(greyed.strip != nil && greyed.stripButton == nil)
+        #expect(greyed.stripButton == nil)
+        #expect(greyed.strip?.label == "Stems model isn't available. Check for an update to Home Rec.")
     }
 
     @Test("The button answers the pointer", arguments: StemsSurface.allCases)

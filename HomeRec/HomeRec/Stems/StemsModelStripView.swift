@@ -84,7 +84,7 @@ private struct StemsModelStripRow: View {
     @FocusState private var isFocused: Bool
 
     /// Everything but the percent, which is never animated.
-    private var saying: String { strip.spokenLabel }
+    private var saying: String { strip.spokenLabel(beside: action) }
 
     private var isFailure: Bool {
         if case .failed = strip { return true }
@@ -121,7 +121,7 @@ private struct StemsModelStripRow: View {
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(isFailure ? NoticeTint.amber : .white.opacity(0.62))
                 .accessibilityHidden(true)
-            Text([strip.what, strip.why].compactMap { $0 }.joined(separator: compact ? "\n" : " "))
+            Text([strip.what, strip.why(beside: action)].compactMap { $0 }.joined(separator: compact ? "\n" : " "))
                 .font(.custom("Inter-Regular", fixedSize: compact ? 10.5 : 11))
                 .monospacedDigit()
                 .foregroundStyle(isFailure ? NoticeTint.ink : .white.opacity(0.78))
@@ -129,7 +129,7 @@ private struct StemsModelStripRow: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
                 .help(strip.tooltip ?? "")
-                .accessibilityLabel(strip.spokenLabel)
+                .accessibilityLabel(saying)
                 .accessibilityValue(strip.spokenValue ?? "")
             if let action { button(action) }
         }

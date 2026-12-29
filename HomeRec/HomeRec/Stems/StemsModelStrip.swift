@@ -29,11 +29,15 @@ nonisolated enum StemsModelStrip: Equatable, Sendable {
         }
     }
 
-    /// The reason, where it is known and says what to do.
-    var why: String? {
+    /// The reason, where it is known and says what to do. Or what to do, where
+    /// only an update can help and there is no button for it.
+    ///
+    /// - Parameter action: the button beside it, if there is one.
+    func why(beside action: Action?) -> String? {
         switch self {
         case .failed(.noConnection): StemsCopy.becauseNoConnection
         case .failed(.notEnoughSpace): StemsCopy.becauseNotEnoughSpace
+        case .failed(.downloadNotAvailable): action == nil ? StemsCopy.downloadNotAvailableAdvice : nil
         case .failed, .downloading, .settingUp: nil
         }
     }
@@ -44,9 +48,9 @@ nonisolated enum StemsModelStrip: Equatable, Sendable {
         return nil
     }
 
-    var spokenLabel: String {
+    func spokenLabel(beside action: Action?) -> String {
         switch self {
-        case .failed: [what, why].compactMap { $0 }.joined(separator: " ")
+        case .failed: [what, why(beside: action)].compactMap { $0 }.joined(separator: " ")
         case .downloading: StemsCopy.spokenDownloadingModel
         case .settingUp: StemsCopy.spokenSettingUpModel
         }

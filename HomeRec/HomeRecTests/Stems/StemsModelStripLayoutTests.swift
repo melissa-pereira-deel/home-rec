@@ -162,7 +162,7 @@ struct StemsModelStripLayoutTests {
             return Dictionary(labelled.map { ($0.label, shown.position(of: $0)) }, uniquingKeysWith: { first, _ in first })
         }
         let full = frames()
-        #expect(full["Start recording"] != nil && full[StemsModelStrip.failed(.noConnection).spokenLabel] != nil)
+        #expect(full["Start recording"] != nil && full[StemsModelStrip.failed(.noConnection).spokenLabel(beside: .tryAgain)] != nil)
         #expect(frames(height: shown.size.height - missing) == full)
     }
 

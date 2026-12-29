@@ -27,6 +27,8 @@ struct StemsModelStripTests {
         var value: String?
         var tooltip: String?
         var action: Strip.Action?
+        /// False where its button can't be offered.
+        var hasButton = true
         var testDescription: String { [what, why ?? ""].joined(separator: " ") }
     }
 
@@ -39,6 +41,8 @@ struct StemsModelStripTests {
             why: "Not enough space.", tooltip: "Stems need 224 MB free, plus room for your next recording.",
             action: .tryAgain),
         Row(strip: .failed(.downloadNotAvailable), what: "Stems model isn't available.", action: .checkForUpdates),
+        Row(strip: .failed(.downloadNotAvailable), what: "Stems model isn't available.",
+            why: "Check for an update to Home Rec.", action: .checkForUpdates, hasButton: false),
         Row(strip: .downloading(StemsPercent(fraction: 0.349)), what: "Downloading stems model… 34%",
             label: "Downloading stems model", value: "30 percent"),
         Row(strip: .settingUp, what: "Setting up stems model…", label: "Setting up stems model"),
@@ -47,8 +51,9 @@ struct StemsModelStripTests {
     @Test("Each state has the approved words and button", arguments: rows)
     func words(_ row: Row) {
         #expect(row.strip.what == row.what)
-        #expect(row.strip.why == row.why)
-        #expect(row.strip.spokenLabel == row.label ?? [row.what, row.why].compactMap { $0 }.joined(separator: " "))
+        let beside = row.hasButton ? row.action : nil
+        #expect(row.strip.why(beside: beside) == row.why)
+        #expect(row.strip.spokenLabel(beside: beside) == row.label ?? [row.what, row.why].compactMap { $0 }.joined(separator: " "))
         #expect(row.strip.spokenValue == row.value)
         #expect(row.strip.tooltip?.replacing("\u{a0}", with: " ") == row.tooltip)
         #expect(row.strip.action == row.action)
@@ -59,8 +64,10 @@ struct StemsModelStripTests {
         StemsModelProblem.download, .noConnection, .notEnoughSpace(requiredBytes: 1), .downloadNotAvailable, .notWorking,
     ])
     func announced(_ problem: StemsModelProblem) {
-        let said = Strip.failed(problem).spokenLabel
-        #expect(!said.isEmpty && StemsAnnouncement.setupFailed(problem).words.hasPrefix(said))
+        let strip = Strip.failed(problem), announced = StemsAnnouncement.setupFailed(problem).words
+        #expect(!strip.what.isEmpty && announced.hasPrefix(strip.spokenLabel(beside: strip.action)))
+        // With no button to say the rest, it is all in the words.
+        #expect(announced == strip.spokenLabel(beside: nil))
     }
 
     // MARK: - When there is one

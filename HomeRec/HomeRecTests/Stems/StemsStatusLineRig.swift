@@ -265,29 +265,33 @@ extension StemsStatusLineRig {
 /// What the strip about the model says.
 enum StemsStripCase: String, CaseIterable, Sendable {
     case failed, noConnection, noSpace, notAvailable, downloading, settingUp, notWorking
+    /// The updater can't be asked.
+    case notAvailableNoUpdater
 
     var strip: StemsModelStrip {
         switch self {
         case .failed: .failed(.download)
         case .noConnection: .failed(.noConnection)
         case .noSpace: .failed(.notEnoughSpace(requiredBytes: 224_000_000))
-        case .notAvailable: .failed(.downloadNotAvailable)
+        case .notAvailable, .notAvailableNoUpdater: .failed(.downloadNotAvailable)
         case .downloading: .downloading(StemsPercent(fraction: 0.34))
         case .settingUp: .settingUp
         case .notWorking: .failed(.notWorking)
         }
     }
+
+    var button: StemsModelStrip.Action? { self == .notAvailableNoUpdater ? nil : strip.action }
 }
 
 extension StemsStatusLineRig {
     /// Takes the setup to `target`, by a first failure and Try again.
     func showStrip(_ target: StemsStripCase) async throws {
-        status.canCheckForUpdates = { true }
+        status.canCheckForUpdates = { target != .notAvailableNoUpdater }
         switch target {
         case .failed, .downloading, .settingUp: try await failSetup(.other(.timeout))
         case .noConnection: try await failSetup(.offline)
         case .noSpace: try await failSetup(.noSpace(requiredBytes: 224_000_000))
-        case .notAvailable: try await failSetup(.withdrawn)
+        case .notAvailable, .notAvailableNoUpdater: try await failSetup(.withdrawn)
         case .notWorking: try await failWithAModelThatIsHere()
         }
         if target == .downloading || target == .settingUp {

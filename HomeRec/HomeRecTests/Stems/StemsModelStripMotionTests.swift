@@ -194,7 +194,7 @@ struct StemsModelStripMotionTests {
             #expect(pictures.allSatisfy { $0.isSame(as: first) }, "it moved on opening")
         }
         try await whileClosed { try await rig.failSetup(.offline) }
-        #expect(shown.strip?.label == StemsModelStrip.failed(.noConnection).spokenLabel)
+        #expect(shown.strip?.label == StemsModelStrip.failed(.noConnection).spokenLabel(beside: .tryAgain))
         try await whileClosed { try await rig.downloadAgain(reaching: 0.2) }
         #expect(shown.strip?.value == "20 percent")
         try await whileClosed { rig.turnOff() }
