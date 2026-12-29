@@ -270,6 +270,28 @@ struct StemsWindowControllerTests {
         #expect(window.frame == small)
     }
 
+    /// The approved panel has 8 points between the title bar and the label's
+    /// row, which is 28 points high.
+    @Test("The label is 22 points under the title bar, and the window as high as that needs",
+          arguments: [StemsSettingsRig.Scene.off, .on])
+    func roomAboveTheLabel(scene: StemsSettingsRig.Scene) async throws {
+        let rig = try await StemsWindowRig(startingWith: scene)
+        defer { rig.close() }
+        rig.place = StemsWindowPlace(icon: Self.icon(at: 485, on: Self.first), displays: [Self.first], pointer: .zero)
+        rig.controller.show()
+        let window = try #require(rig.controller.window)
+        // The label, or the switch in the middle of the same row.
+        let label = try #require(try rig.controls().first {
+            $0.isSwitch || [$0.label, $0.value].contains(StemsCopy.panelLabel)
+        })
+        let content = window.contentLayoutRect
+        #expect(abs(window.convertToScreen(content).maxY - label.frame.midY - 22) <= 0.5)
+        // The row, the line, Set up… with its gap, and what is under it.
+        let needed: CGFloat = 8 + 28 + 14 + (scene == .off ? 10 + 28 : 0) + 18
+        #expect(abs(content.height - needed) <= 1, "\(content.height), not \(needed)")
+        #expect(window.frame.maxY == 767)
+    }
+
     // MARK: - Its place
 
     /// Where the window ends up, by its left edge, its top edge and its size.

@@ -117,11 +117,13 @@ final class StemsWindowController: NSObject {
         window.makeKeyAndOrderFront(nil)
     }
 
-    /// The panel as Settings shows it, at the same width.
+    /// The panel as Settings shows it, at the same width, with some room under
+    /// the title bar.
     static func section(_ stems: StemsStatusModel, notNow: @escaping @MainActor () -> Void) -> AnyView {
         AnyView(
             StemsSettingsSection(stems: stems, place: .window, notNow: notNow)
                 .padding([.horizontal, .bottom], GlassSpacing.xl)
+                .padding(.top, GlassSpacing.s)
         )
     }
 }
@@ -155,7 +157,8 @@ private final class StemsWindow: NSWindow {
         // Deferred: the window server hears of it when it is first shown.
         super.init(contentRect: .zero, styleMask: [.titled, .closable, .fullSizeContentView],
                    backing: .buffered, defer: true)
-        // For VoiceOver and the Window menu. The controls have a heading.
+        // For VoiceOver and the Window menu: it isn't drawn, and the panel under
+        // it has no heading.
         title = StemsCopy.spokenLabel
         titleVisibility = .hidden
         titlebarAppearsTransparent = true
