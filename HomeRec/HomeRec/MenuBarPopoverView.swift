@@ -13,8 +13,41 @@ struct MenuBarPopoverView: View {
     /// Passed on and never read here: reading it would redraw this whole body
     /// for every percent.
     var stems: StemsStatusModel? = nil
+    @FocusState private var isShowInFinderFocused: Bool
+
+    private static let width: CGFloat = 280
 
     var body: some View {
+        surface
+            .onAppear { viewModel.returnedFromSettings() }
+            .onDisappear { viewModel.permissionPopoverClosed() }
+            .homeRecTheme()
+    }
+
+    /// The same ground as the window, deliberately. This was a flat opaque fill
+    /// first, reasoning that an NSPopover already draws its own vibrancy and a
+    /// second material would read as mud. What an opaque fill actually does is
+    /// *cover* that vibrancy, so the popover came out visibly darker than the
+    /// window it belongs to — the app looking like two apps.
+    @ViewBuilder private var surface: some View {
+        if let stems {
+            VStack(spacing: 0) {
+                content
+                if viewModel.canRecord && viewModel.showsRecordingControls {
+                    StemsModelStripSlot(stems: stems, compact: true) { isShowInFinderFocused = true }
+                }
+            }
+            // Also the strip's, whose words wrap: left to their own width they
+            // would make the popover wider.
+            .frame(width: Self.width)
+            // Only the height below changes when the strip comes and goes.
+            .heldToTop(over: GlassWindowGround())
+        } else {
+            content.background(GlassWindowGround())
+        }
+    }
+
+    private var content: some View {
         VStack(alignment: .leading, spacing: 12) {
             // Header: logo, with secondary actions collected under "•••" (BL-110)
             HStack(alignment: .top) {
@@ -137,19 +170,10 @@ struct MenuBarPopoverView: View {
             }
 
             if viewModel.showsRecordingControls {
-                RecordingControls(compact: true, stems: stems)
+                RecordingControls(compact: true, stems: stems, showInFinderFocus: $isShowInFinderFocused)
             }
         }
         .padding(16)
-        .frame(width: 280)
-        // The same ground as the window, deliberately. This was a flat opaque
-        // fill first, reasoning that an NSPopover already draws its own vibrancy
-        // and a second material would read as mud. What an opaque fill actually
-        // does is *cover* that vibrancy, so the popover came out visibly darker
-        // than the window it belongs to — the app looking like two apps.
-        .onAppear { viewModel.returnedFromSettings() }
-        .onDisappear { viewModel.permissionPopoverClosed() }
-        .background(GlassWindowGround())
-        .homeRecTheme()
+        .frame(width: Self.width)
     }
 }

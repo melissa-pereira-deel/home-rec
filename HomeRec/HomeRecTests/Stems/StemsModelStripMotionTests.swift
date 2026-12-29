@@ -1,0 +1,158 @@
+//
+//  StemsModelStripMotionTests.swift
+//  HomeRecTests
+//
+//  How the strip about the model comes and goes. SwiftUI animates in a window
+//  that nobody sees as well, so its frames can be read there, in real time.
+//
+//  What must not move is looked for in every frame. What must move can be missed
+//  by a busy machine, so that is given several goes and has to be seen once.
+//  AppKit's own part, the popover on its way to a new height, is in
+//  `StemsSettingsSectionPopoverTests`.
+//
+
+import AppKit
+import SwiftUI
+import Testing
+@testable import HomeRec
+
+@MainActor
+@Suite(.serialized)
+struct StemsModelStripMotionTests {
+
+    /// Longer than any token the strip uses.
+    private static let longest = Duration.milliseconds(350)
+
+    /// What is on show from now until every animation is over.
+    private func frames<T>(_ read: () -> T) async -> [T] {
+        var seen: [T] = []
+        let clock = ContinuousClock(), end = clock.now + Self.longest
+        repeat {
+            for _ in 0..<20 { await Task.yield() }
+            seen.append(read())
+            try? await Task.sleep(for: .milliseconds(5))
+        } while clock.now < end
+        return seen
+    }
+
+    /// Has the setup fail with the surface open, and Off take the strip away
+    /// again, until `isSeen` or five times.
+    private func failAndTurnOff(_ rig: StemsStatusLineRig, _ watch: () async throws -> Bool) async throws -> Bool {
+        for go in 0..<5 {
+            if go == 0 {
+                try await rig.failSetup(.offline)
+            } else {
+                rig.status.chooseOn(in: .settings)
+                await rig.failAgain(.offline) { rig.status.confirmDownload() }
+            }
+            let isSeen = try await watch()
+            rig.turnOff()
+            _ = await frames {}
+            if isSeen { return true }
+        }
+        return false
+    }
+
+    @Test("In the window it slides up from the edge and back down; with Reduce Motion it doesn't travel",
+          arguments: [false, true])
+    func windowSlides(reduceMotion: Bool) async throws {
+        let rig = try await StemsStatusLineRig()
+        defer { rig.cleanUp() }
+        let shown = await UnseenSurface(.window, rig, stems: rig.status, reduceMotion: reduceMotion)
+        defer { shown.close() }
+        let before = shown.render()
+        var places: Set<CGFloat> = []
+        let hasTravelled = try await failAndTurnOff(rig) {
+            for (y, picture) in await frames({ (shown.strip?.frame.minY, shown.render()) }) {
+                if let y { places.insert(y) }
+                #expect(picture.isSame(as: before, above: 414), "something else moved with it")
+            }
+            return places.count > 1
+        }
+        let atRest = try #require(places.min())
+        #expect(hasTravelled == !reduceMotion, "seen at \(places.sorted())")
+        #expect(places.allSatisfy { $0 - atRest <= 36 }, "further than its own height: \(places.sorted())")
+        #expect(shown.render().isSame(as: before))
+    }
+
+    @Test("In the popover it is in its place and the height is new at once: only AppKit moves anything",
+          arguments: [false, true])
+    func popoverOnlyFades(reduceMotion: Bool) async throws {
+        let rig = try await StemsStatusLineRig()
+        defer { rig.cleanUp() }
+        let shown = await UnseenSurface(.popover, rig, stems: rig.status, reduceMotion: reduceMotion)
+        defer { shown.close() }
+        let height = shown.hosting.fittingSize.height
+        var places: Set<CGFloat> = [], heights: Set<CGFloat> = []
+        let isDone = try await failAndTurnOff(rig) {
+            for (y, now) in await frames({ (shown.strip?.frame, shown.hosting.fittingSize.height) }) {
+                if let y { places.insert(y.minY - now) }
+                heights.insert(now)
+            }
+            return true
+        }
+        #expect(isDone && places.count == 1, "seen at \(places.sorted())")
+        #expect(heights.isSubset(of: [height, height + 40]), "in between: \(heights.sorted())")
+    }
+
+    @Test("From the failure to the download the strip stays and cross-fades",
+          arguments: StemsSurface.allCases, [false, true])
+    func crossFades(_ surface: StemsSurface, reduceMotion: Bool) async throws {
+        let rig = try await StemsStatusLineRig()
+        defer { rig.cleanUp() }
+        try await rig.showStrip(.failed)
+        let shown = await UnseenSurface(surface, rig, stems: rig.status, reduceMotion: reduceMotion)
+        defer { shown.close() }
+        let size = shown.hosting.fittingSize
+        // An empty corner of the strip: only the fill is there.
+        let corner = CGRect(x: 2, y: size.height - 6, width: 4, height: 4)
+        let failed = shown.render().part(corner)
+        var between = false
+        for _ in 0..<5 where !between {
+            try await rig.downloadAgain(reaching: 0.2)
+            let pictures = await frames { (shown.render().part(corner), shown.hosting.fittingSize) }
+            #expect(pictures.allSatisfy { $0.1 == size })
+            let downloading = try #require(pictures.last).0
+            #expect(downloading != failed)
+            between = pictures.contains { $0.0 != failed && $0.0 != downloading }
+            await rig.failDownload(.other(.timeout))
+            _ = await frames {}
+        }
+        #expect(between)
+    }
+
+    @Test("Opened on a failure, and after a recording, it is there at once", arguments: StemsSurface.allCases)
+    func alreadyThere(_ surface: StemsSurface) async throws {
+        let rig = try await StemsStatusLineRig()
+        defer { rig.cleanUp() }
+        try await rig.showStrip(.failed)
+        let shown = await UnseenSurface(surface, rig, stems: rig.status)
+        defer { shown.close() }
+        let first = shown.render()
+        #expect(await frames { shown.render().isSame(as: first) }.allSatisfy { $0 }, "it arrived after opening")
+
+        await rig.recorder.startRecording()
+        await shown.update()
+        #expect(shown.strip == nil, "it was still leaving")
+        await rig.recorder.stopRecording()
+        // The window is given the popover's size, which takes far less time than
+        // any of the strip's animations.
+        await shown.update()
+        #expect(shown.strip != nil)
+        let back = shown.render()
+        #expect(await frames { shown.render().isSame(as: back) }.allSatisfy { $0 }, "it arrived after the recording")
+    }
+
+    @Test("A new percent is not animated", arguments: StemsSurface.allCases)
+    func percentIsNotAnimated(_ surface: StemsSurface) async throws {
+        let rig = try await StemsStatusLineRig()
+        defer { rig.cleanUp() }
+        try await rig.showStrip(.downloading)
+        let shown = await UnseenSurface(surface, rig, stems: rig.status)
+        defer { shown.close() }
+        rig.downloader.reach(0.881, of: StemsSettingsRig.entry)
+        await waitUntil("the percent") { shown.strip?.value == "80 percent" }
+        let first = shown.render()
+        #expect(await frames { shown.render().isSame(as: first) }.allSatisfy { $0 })
+    }
+}

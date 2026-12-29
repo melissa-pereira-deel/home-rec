@@ -13,6 +13,7 @@ struct RecorderView: View {
     /// Passed on and never read here: reading it would redraw this whole body
     /// for every percent.
     var stems: StemsStatusModel? = nil
+    @FocusState private var isShowInFinderFocused: Bool
 
     /// Label for the primary button, which carries whichever action stands between
     /// the user and recording outside the separate permission flow.
@@ -163,7 +164,7 @@ struct RecorderView: View {
                 }
 
                 if viewModel.showsRecordingControls {
-                    RecordingControls(compact: false, stems: stems)
+                    RecordingControls(compact: false, stems: stems, showInFinderFocus: $isShowInFinderFocused)
                 }
             }
 
@@ -174,6 +175,15 @@ struct RecorderView: View {
         .padding(.horizontal, 40)
         .padding(.bottom, ready ? 0 : 40)
         .frame(width: 450, height: 450)
+        // Over the bottom edge, which nothing else reaches while the file
+        // controls are up: it takes no part in the layout above.
+        .overlay(alignment: .bottom) {
+            if ready, let stems {
+                StemsModelStripSlot(stems: stems, compact: false, isCovered: viewModel.installNotice != nil) {
+                    isShowInFinderFocused = true
+                }
+            }
+        }
         .alert("Something went wrong", isPresented: $viewModel.showError) {
             if let recovery = viewModel.recoverySuggestion {
                 Button(recovery.label) {
@@ -223,7 +233,7 @@ private struct InstallLocationBanner: View {
     @Environment(\.glassTheme) private var theme
 
     var body: some View {
-        let ink = Color(glassHex: 0xFFCF99)
+        let ink = NoticeTint.ink
         Text(message)
             .font(.custom("Inter-Regular", size: 11, relativeTo: .caption))
             .foregroundStyle(ink)
@@ -245,7 +255,7 @@ private struct InstallLocationBanner: View {
                 .transformEnvironment(\.glassTheme) { $0.colors.statusWarning = ink.opacity(0.8) }
                 .padding(.trailing, GlassSpacing.xs)
             }
-            .background(Color(glassHex: 0xFF9F36).opacity(0.12),
+            .background(NoticeTint.amber.opacity(NoticeTint.fillOpacity),
                         in: RoundedRectangle(cornerRadius: GlassRadius.inner))
     }
 }

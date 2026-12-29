@@ -32,7 +32,13 @@ final class StemsStatusLineRig {
 
     let models: ModelManager
     let downloader = ScriptedModelDownloader()
+    /// How long the strip shows what it has to.
+    let stripClock = ManualPollClock()
 
+    /// False keeps a finished download in "Setting up".
+    private let mayInstall = CurrentValueSubject<Bool, Never>(true)
+    private let choice = Choice()
+    private final class Choice { var isOn = true }
     private let runner = SpyStemJobRunner()
     private let store = TemporaryModelStore()
     private let news = News()
@@ -46,7 +52,7 @@ final class StemsStatusLineRig {
     private let defaults: UserDefaults
     private let defaultsDomain = "stems-line-\(UUID().uuidString)"
 
-    init(permission: PermissionStatus = .granted, folder: String = "Desktop",
+    init(permission: PermissionStatus = .granted, folder: String = "Desktop", isFolderUnavailable: Bool = false,
          install: InstallLocation = .applications) async throws {
         harness = try StemJobQueueHarness()
         queue = harness.makeQueue()
@@ -54,6 +60,10 @@ final class StemsStatusLineRig {
         defaults = try #require(UserDefaults(suiteName: defaultsDomain))
         let location = MockSaveLocationProviding(directory: URL(fileURLWithPath: "/Users/me/\(folder)", isDirectory: true))
         if folder == "Desktop" { location.configuredDirectory = nil }
+        if isFolderUnavailable {
+            location.configuredDirectory = URL(fileURLWithPath: "/Volumes/Studio backup, second drive", isDirectory: true)
+            location.isConfiguredLocationUnavailable = true
+        }
         permissions = MockPermissionProviding(permission)
         recorder = CountingRecorder(
             controller: controller, permissions: permissions, clock: ManualClock(),
@@ -64,16 +74,17 @@ final class StemsStatusLineRig {
         models = ModelManager(store: store.store, catalog: ModelCatalog(entries: [StemsSettingsRig.entry]),
                               downloader: downloader, notificationCenter: NotificationCenter(), wantsModel: false,
                               policy: StemsRunPolicy(delayAtLaunch: 0, delayAfterTake: 0), clock: ManualPollClock())
-        models.bind(recordingGate: Just(true).eraseToAnyPublisher())
+        models.bind(recordingGate: mayInstall.eraseToAnyPublisher())
         models.bind(downloadGate: Just(true).eraseToAnyPublisher(), isQuitting: { false })
         status = StemsStatusModel(
             models: models,
             queue: queue,
-            preference: StemsStatusModel.Preference(isOn: { true }, set: { _ in }),
+            preference: StemsStatusModel.Preference(isOn: { [choice] in choice.isOn }, set: { [choice] in choice.isOn = $0 }),
             canSplitStems: { true },
             openURL: { _ in Issue.record("the line opens no page") },
             isAppActive: { true },
-            announce: { [news] in news.said.append($0) }
+            announce: { [news] in news.said.append($0) },
+            clock: stripClock
         )
         status.bind(recordingGate: Just(true).eraseToAnyPublisher(), isQuitting: { false })
         status.follow(lastRecording: recorder.$lastRecordingURL)
@@ -113,6 +124,38 @@ final class StemsStatusLineRig {
         await waitUntil("the download") { downloader.started == 1 }
         downloader.end(.failure(error))
         await waitUntil("the failure") { status.settings.isFailure && !news.said.isEmpty }
+    }
+
+    /// The question that Off asks is announced as well.
+    func turnOff() {
+        if !queue.unfinishedJobs.isEmpty { news.expected += 1 }
+        status.chooseOff(in: .settings)
+        status.confirmOff()
+    }
+
+    /// Try again, wherever it is, and the next try fails too.
+    func failAgain(_ error: ModelDownloadError, after press: () -> Void) async {
+        let started = downloader.started
+        press()
+        await waitUntil("the next download") { downloader.started == started + 1 }
+        await failDownload(error)
+    }
+
+    /// Ends the download that is under way.
+    func failDownload(_ error: ModelDownloadError) async {
+        news.expected += 1
+        downloader.end(.failure(error))
+        await waitUntil("the failure") { status.settings.isFailure && news.said.count == news.expected }
+    }
+
+    /// Hands over an archive that will not extract, and is not tried.
+    func stayInSetup() async throws {
+        mayInstall.send(false)
+        let staging = try store.store.makeStaging()
+        let archive = staging.appending(path: "archive.aar", directoryHint: .notDirectory)
+        try Data("no archive".utf8).write(to: archive)
+        downloader.end(.success(DownloadedModelArchive(entry: StemsSettingsRig.entry, staging: staging, archive: archive)))
+        await waitUntil("the setting up") { status.settings == .on(.settingUp) }
     }
 
     func begin() throws -> StemAttempt {
@@ -174,6 +217,50 @@ extension StemsStatusLineRig {
         }
         await settle()
         #expect(status.line == target.line)
+    }
+}
+
+/// What the strip about the model says.
+enum StemsStripCase: String, CaseIterable, Sendable {
+    case failed, noConnection, noSpace, notAvailable, downloading, settingUp
+
+    var strip: StemsModelStrip {
+        switch self {
+        case .failed: .failed(.download)
+        case .noConnection: .failed(.noConnection)
+        case .noSpace: .failed(.notEnoughSpace(requiredBytes: 224_000_000))
+        case .notAvailable: .failed(.downloadNotAvailable)
+        case .downloading: .downloading(StemsPercent(fraction: 0.34))
+        case .settingUp: .settingUp
+        }
+    }
+}
+
+extension StemsStatusLineRig {
+    /// Takes the setup to `target`, by a first failure and Try again.
+    func showStrip(_ target: StemsStripCase) async throws {
+        status.canCheckForUpdates = { true }
+        switch target {
+        case .failed, .downloading, .settingUp: try await failSetup(.other(.timeout))
+        case .noConnection: try await failSetup(.offline)
+        case .noSpace: try await failSetup(.noSpace(requiredBytes: 224_000_000))
+        case .notAvailable: try await failSetup(.withdrawn)
+        }
+        if target == .downloading || target == .settingUp {
+            try await downloadAgain(reaching: 0.341)
+        }
+        if target == .settingUp { try await stayInSetup() }
+        #expect(status.strip == target.strip)
+    }
+
+    /// Try again on the strip, and the least time that it shows is over.
+    func downloadAgain(reaching fraction: Double) async throws {
+        let started = downloader.started
+        status.runStripAction()
+        await waitUntil("the next download") { downloader.started == started + 1 && stripClock.sleeperCount == 1 }
+        stripClock.advance(by: 1)
+        downloader.reach(fraction, of: StemsSettingsRig.entry)
+        await settle()
     }
 }
 
@@ -258,13 +345,15 @@ final class UnseenSurface {
     let hosting: NSHostingView<AnyView>
 
     convenience init(_ surface: StemsSurface, _ rig: StemsStatusLineRig, stems: StemsStatusModel?,
-                     contrast: ColorSchemeContrast = .standard, hasKeyboardNavigation: Bool = false) async {
+                     contrast: ColorSchemeContrast = .standard, reduceMotion: Bool = false,
+                     hasKeyboardNavigation: Bool = false) async {
         await self.init(surface.view(rig, stems: stems)
             .background(surface.ground)
             .homeRecTheme()
-            // The public key is read-only. This is the one the system setting
-            // writes, so a view that reads the contrast itself follows it too.
-            .environment(\._colorSchemeContrast, contrast), hasKeyboardNavigation: hasKeyboardNavigation)
+            // The public keys are read-only. These are the ones the system
+            // settings write, so a view that reads one itself follows it too.
+            .environment(\._colorSchemeContrast, contrast)
+            .environment(\._accessibilityReduceMotion, reduceMotion), hasKeyboardNavigation: hasKeyboardNavigation)
     }
 
     init(_ root: some View, hasKeyboardNavigation: Bool = false) async {
@@ -497,6 +586,15 @@ final class UnseenSurface {
     var cancelButton: LiveSpokenElement? { element(StemsCopy.spokenCancelStems) }
     var tryAgainButton: LiveSpokenElement? { element(StemsCopy.tryAgain) }
     var showInFinder: LiveSpokenElement? { element("Show in Finder") }
+
+    /// What the strip says, and its button. Try again there and on the line
+    /// under a recording are told apart by what they do.
+    var strip: LiveSpokenElement? {
+        elements.first { $0.role == NSAccessibility.Role.staticText.rawValue && $0.label?.contains("tems model") == true }
+    }
+    var stripButton: LiveSpokenElement? {
+        elements.first { $0.label == StemsCopy.checkForUpdates || $0.help == StemsCopy.spokenTryDownloadAgainHint }
+    }
     /// The panel's switch.
     var toggle: LiveSpokenElement? { elements.first { $0.role == NSAccessibility.Role.checkBox.rawValue } }
 }

@@ -5,7 +5,8 @@
 //  The gear and the popover it opens, which only a window on screen can have.
 //  What only this can show: that every way of closing it ends the question it
 //  asks, and that the popover follows its content without the panel moving. And
-//  that the menu bar popover holds still as the line under a recording goes.
+//  that the menu bar popover holds still as the line under a recording, or the
+//  strip about a model that didn't download, comes and goes.
 //
 //  Opt-in, because a test host shows no window (`TestHostLaunchTests`). Both
 //  windows here are transparent and let clicks through, so there is nothing to
@@ -168,7 +169,7 @@ struct StemsSettingsSectionPopoverTests {
 
     /// Built as `MenuBarController` builds it, which can't be made in a test:
     /// it puts an icon in the menu bar.
-    @Test("The menu bar popover stays where it is when the stems line comes and goes")
+    @Test("The menu bar popover stays where it is when the stems line and the strip come and go")
     func menuBarPopoverHoldsStill() async throws {
         let rig = try await StemsStatusLineRig()
         defer { rig.cleanUp() }
@@ -215,6 +216,13 @@ struct StemsSettingsSectionPopoverTests {
         #expect(gone < height, "the line went and the popover did not shrink")
         let back = try await watch { try await rig.showTake("recording_2026-12-26_11-00-00.wav") }
         #expect(back == height)
+        let withStrip = try await watch { try await rig.failSetup(.offline) }
+        #expect(withStrip == height + 40)
+        let tryingAgain = try await watch { rig.status.runStripAction() }
+        #expect(tryingAgain == height + 40)
+        // The job goes with the choice, and its line with it.
+        let off = try await watch { rig.turnOff() }
+        #expect(off == gone)
         #expect((moved.max() ?? .infinity) < 1)
     }
 }
