@@ -14,7 +14,7 @@ struct ShippedModelsTests {
     private typealias F = ModelFixtures
 
     /// If this fails, the message says what to do. Don't change a line of
-    /// `ShippedModels.all` to make it pass.
+    /// `ShippedModels.all` to make it pass, or remove one that a published release has.
     @Test("The app's catalog keeps every promise that a release has made")
     func theAppsCatalog() {
         let problems = ShippedModels.problems(in: .shipped, shipped: ShippedModels.all, supported: ModelContract.supported,
@@ -123,7 +123,10 @@ struct ShippedModelsTests {
                                 : problems([Self.entry], isShipping: false)
         #expect(found.count == 1)
         let problem = try #require(found.first)
-        #expect(problem.hasPrefix("StemsFeature.isShipping is false, but a release has offered first@1.0.0."))
+        #expect(problem.hasPrefix("StemsFeature.isShipping is false, but first@1.0.0 is in the list of what has shipped."))
+        let never = try #require(problem.range(of: "If no release with it was ever published, remove its line from ShippedModels.all."))
+        let once = try #require(problem.range(of: "If one was, even for an hour,"))
+        #expect(never.upperBound < once.lowerBound)
         #expect(problem.contains(#"add "first" to revokedModelIDs"#))
         #expect(problem.contains(#""Turning Stems back" in docs/distribution/releasing.md"#))
     }

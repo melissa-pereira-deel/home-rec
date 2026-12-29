@@ -14,6 +14,10 @@
 //  `ModelCatalog.shipped` that isn't in it fails `ShippedModelsTests`, which prints
 //  the line to add. While Stems is dark no release offers a model, so none is due.
 //
+//  Nor can this list see that a line of its own was taken out, as happens when the
+//  commit that switched Stems on is reverted. scripts/check-docs.sh compares it with
+//  the last release's when a release is made.
+//
 //  Two promises about the file's address can't be checked from here. They are in
 //  docs/distribution/releasing.md.
 //
@@ -40,7 +44,8 @@ nonisolated struct ShippedModel: Equatable, Sendable {
 nonisolated enum ShippedModels {
 
     /// ONLY EVER ADD A LINE. Never change or remove one after a release has offered
-    /// the model, not even when it is withdrawn: people may still have it.
+    /// the model, not even when it is withdrawn: people may still have it. A line may
+    /// go only if no release with it was ever published.
     static let all: [ShippedModel] = []
 
     /// What breaks a promise, and what to do about it; empty when all are kept.
@@ -104,10 +109,11 @@ nonisolated enum ShippedModels {
             let names = shipped.map(\.reference).joined(separator: ", ")
             let ids = Set(shipped.map(\.id)).sorted().map { "\"\($0)\"" }.joined(separator: ", ")
             problems.append("""
-                StemsFeature.isShipping is false, but a release has offered \(names). With Stems switched off the app \
-                never deletes the model, and the people who have it keep it, with Stems still On in their preferences. \
-                To turn Stems back, leave isShipping true, take the entry out of the catalog and add \(ids) to \
-                revokedModelIDs. See "Turning Stems back" in docs/distribution/releasing.md.
+                StemsFeature.isShipping is false, but \(names) is in the list of what has shipped. If no release with it \
+                was ever published, remove its line from ShippedModels.all. If one was, even for an hour, set isShipping \
+                back to true, take the entry out of the catalog and add \(ids) to revokedModelIDs: with Stems switched \
+                off the app never deletes the model, and whoever has it keeps it, with Stems still On in their \
+                preferences. See "Turning Stems back" in docs/distribution/releasing.md.
                 """)
         }
 
