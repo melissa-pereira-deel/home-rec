@@ -450,6 +450,8 @@ final class StemsStatusModel {
     @ObservationIgnored private var awaitsSetup = false
     @ObservationIgnored private var timesOffAsked = 0
     @ObservationIgnored private var timesTermsHidden = 0
+    /// The gate's last value, and what announcing goes by. See `bind`.
+    @ObservationIgnored private var isRecordingGateOpen = false
     @ObservationIgnored private var isRecordingFileOpen = true
     @ObservationIgnored private var isQuitting: @MainActor () -> Bool = { false }
     @ObservationIgnored private var recordingGateCancellable: AnyCancellable?
@@ -498,8 +500,10 @@ final class StemsStatusModel {
     /// `receive(on:)`, which would let something be said after a take had
     /// begun. Until the first value a file counts as open.
     ///
-    /// In the recorder's own turn this only takes note. The rest is a turn
-    /// later, when the next recording may have begun already.
+    /// A gate that closes holds everything from that moment. One that opens
+    /// lets go a turn later, if it is still open then: the recorder is not done
+    /// with its own turn, and what else it changes there has `refresh()` look
+    /// for news.
     ///
     /// - Parameter isQuitting: a recording that Quit closes opens the gate too,
     ///   and nothing is said then.
@@ -507,9 +511,16 @@ final class StemsStatusModel {
         self.isQuitting = isQuitting
         recordingGateCancellable = recordingGate.sink { [weak self] isOpen in
             MainActor.assumeIsolated {
-                self?.isRecordingFileOpen = !isOpen
-                guard isOpen else { return }
-                Task { [weak self] in self?.announceNews() }
+                self?.isRecordingGateOpen = isOpen
+                guard isOpen else {
+                    self?.isRecordingFileOpen = true
+                    return
+                }
+                Task { [weak self] in
+                    guard let self, isRecordingGateOpen else { return }
+                    isRecordingFileOpen = false
+                    announceNews()
+                }
             }
         }
     }
