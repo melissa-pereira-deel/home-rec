@@ -846,6 +846,257 @@ model is in [`stems-dev.md`](stems-dev.md).
         stems are made when it returns. Disk images cover the eject in the suite,
         but not a real stick being pulled
 
+## Stems on real hardware, before it ships
+
+For **v1.4.0**, the first release with Stems, and for any later release that
+changes Stems, its model, the capture path, quitting, or the updater. CI runs a
+stand-in model on a virtual Mac. It never sees the real model, the GPU, a memory
+warning, a real quit or a real update.
+
+**Every row ends as a number, a pass or fail, or `NOT RUN` and why.** An empty row
+is not a pass. What the section above already covers isn't repeated here.
+
+### Before you start
+
+| Machine | Rows |
+|---|---|
+| **8 GB M1**, a fanless one if there is a choice | All of A to F |
+| **Apple silicon, 16 GB or more** | All of A to F |
+| **A Mac with macOS 15** | G |
+| **An Intel Mac**, if there is one | The Intel row of A |
+
+- **The build** is the preserved, notarized candidate, except where a row says
+  otherwise. The run log says which build each row used.
+- **The model** is the exact file that will ship, by its SHA-256. Which model that is
+  isn't decided yet, and it may be SC-Former. Numbers measured with another model
+  don't count here. *(Until a released build offers a model, use the Debug app with
+  a local file, as in [`stems-dev.md`](stems-dev.md), and write that down.)*
+- **A borrowed Mac:** `tools/stems/StemsSpike/make-kit.sh <model.mlpackage>` makes a
+  folder to carry, with a speed test and the glitch check. It can't replace B and C:
+  **only the app reacts to memory warnings**, so those rows run in Home Rec.
+- Plug in the charger, turn Low Power Mode off, and close other apps. Splitting
+  waits on battery, and a row that waited proves nothing.
+
+Keep the evidence outside the repository:
+
+```bash
+EVID=~/HomeRec-acceptance/stems/$(sysctl -n hw.model); mkdir -p "$EVID"
+{ sw_vers; sysctl -n machdep.cpu.brand_string hw.memsize; } > "$EVID/machine.txt"
+```
+
+At the end of the day, save what the app logged. No line names a file. Run no tests on
+that Mac before: their lines look the same.
+
+```bash
+/usr/bin/log show --style compact --last 12h --predicate \
+  'subsystem == "com.mdebritto.homerec" AND category == "stems"' > "$EVID/stems.log"
+```
+
+### A. Only where it can run, and nothing before Download
+
+- [ ] **Under Rosetta.** With Stems on, quit. In Finder: Get Info → **Open using
+      Rosetta**, then open the app. Activity Monitor's Kind column says Intel. There
+      is no "Split into Stems" in the ••• menu and nothing of Stems in Settings, and
+      a 15-second recording gets no stems folder. Untick Rosetta afterwards
+- [ ] **On an Intel Mac:** the same, without the Rosetta steps
+- [ ] **No request before Download.** On a Mac without the model, open the app and
+      wait for a minute, so that the update check is over. Start the line below, open
+      the terms, press **Not now**, and open them again. It prints nothing. Now press
+      Agree and Download: it prints a connection, which shows that it can. *(Needs a
+      hosted model. The examples make no request.)*
+
+      ```bash
+      while sleep 0.2; do /usr/sbin/lsof -nP -i -a -p "$(pgrep -x HomeRec)"; done
+      ```
+
+- [ ] **The log agrees:** the first `model.download start` is later than the press,
+      and `model.verify ok` and `model.compile secs=…` follow it. Record the seconds
+- [ ] **The model isn't backed up:** `tmutil isexcluded ~/Library/Application\ Support/Home\ Rec/Models`
+      prints `[Excluded]`
+
+### B. A 1-hour recording finishes
+
+**On the 8 GB M1 this row decides whether 8 GB Macs get Stems at all.**
+
+Open the app, wait a minute, and record an hour of sound in WAV. Just before you
+press Stop, start this in Terminal. It asks for no password:
+
+```bash
+scripts/stems/soak-sample.sh --save "$EVID/hour.txt"
+```
+
+Press Control-C when the line under Show in Finder has gone. Copy the summary.
+
+- [ ] **It finishes:** the stems folder has four files, each as long as the recording,
+      and the log has `stems.done`. Record its `secs` and `rtf`
+- [ ] **It didn't start over:** count the `stems.pause … reason=memory` lines. Record
+      the number, even if it is 0
+- [ ] **Highest memory** is under 1536 MB
+- [ ] **Memory over the middle 80 %** is at most 200 MB apart: it doesn't grow
+- [ ] **Swap growth** is under 500 MB, and the highest memory pressure isn't 4
+- [ ] **Five 3-minute recordings**, one after another: split in the order you made
+      them. Memory after the fifth is within 50 MB of memory after the first
+- [ ] **Heat:** record each `stems.pause … reason=thermal`. It can't be forced. If
+      there was none, write "heat pause not seen on hardware"
+
+### C. Low memory can't make a split repeat for ever
+
+A split that is stopped by low memory uses up one of its three attempts. Every other
+interruption gives the attempt back. `memory_pressure` pretends, and needs an
+administrator's password. On an 8 GB Mac use `warn`. With 16 GB or more, use
+`critical`: such a Mac ignores a warning.
+
+```bash
+sudo memory_pressure -S -l warn -s 20
+```
+
+- [ ] **Once.** During a long split, run it. The line says **Stems paused**, and the
+      log has `stems.pause … reason=memory`. About a minute after it ends, the split
+      starts again by itself, and finishes
+- [ ] **Three times.** Do it in each of three attempts of one split. The line says
+      **Stems failed**, and no fourth attempt starts. The recording still plays
+- [ ] **Try again** on that line starts it afresh, and it finishes
+- [ ] **Not counted:** during another split, make four short recordings, one at a
+      time. The split still finishes
+
+### D. A recording made during a split is perfect
+
+The steps, the sound to play and the meaning of each verdict are in "Is a take
+perfect while stems are separated?" in
+[`tools/stems/python/README.md`](../tools/stems/python/README.md). The output in use
+must be at **48,000 Hz**.
+
+- [ ] **The detector can fail, today, on this Mac:**
+      `scripts/stems/verify-continuity.sh --self-test` ends with SELF-TEST PASSED
+- [ ] **The control recording**, with no split running, is CLEAN. If it isn't, stop:
+      the rest of D would prove nothing
+- [ ] **Three recordings during one long split**, early, in the middle and late: each
+      is CLEAN, and each has its own `stems.pause … reason=take` line
+- [ ] **The pause:** the largest `latency_ms` of those lines is at most 1000. If it is
+      more and the recordings are CLEAN, the owner decides whether to accept it
+- [ ] **During the first setup:** a 2-minute recording that starts while the window
+      says "Setting up…" is CLEAN
+
+### E. The recording is never touched
+
+- [ ] **The same bytes.** For one recording each in WAV, FLAC and M4A, run
+      `shasum -a 256` on it right after Stop, and again after `stems.done`. Both are
+      equal
+- [ ] **The four files:** WAV gives WAV, FLAC gives FLAC, and M4A gives **WAV**.
+      `afinfo` shows 48,000 Hz, and the recording's length for WAV and FLAC. Nothing
+      named `.homerec-stems-…` is left beside them (`ls -A`)
+- [ ] **Not split, and nothing said about it:** a microphone recording, one under 10
+      seconds, a silent one and a recovered one
+- [ ] **Little space.** Record to a small disk image, and fill it while the split
+      runs. The line says **No space for stems**, no part of a stem is left, and
+      a new 1-minute recording there still works
+
+### F. Quitting and updating during a split
+
+- [ ] **Quitting stays quick.** Time it five times with no split running, and five
+      times during a long split. The slowest during a split is at most **1 second**
+      longer than the slowest without one, and the log has `stems.cancel … reason=quit`.
+      macOS asks once whether Terminal may control Home Rec: don't count that try.
+
+      ```bash
+      time (osascript -e 'quit app id "com.mdebritto.HomeRec"'; while pgrep -xq HomeRec; do sleep 0.05; done)
+      ```
+
+- [ ] **After that quit,** open the app again: it splits that recording from the
+      start, and finishes. The recording is unchanged (`shasum`)
+- [ ] **A crash.** During a split, use Force Quit. Only the recording is in the folder
+      (`ls`). Open the app: nothing is offered for recovery, and the split
+      runs again and finishes
+- [ ] **1.3.x → 1.4.0 through Sparkle**, as in "N → N+1" above. Stems is off, and
+      Split into Stems is in the menu
+- [ ] **1.4.0 → a newer build through Sparkle, with Stems on and a split running.**
+      Both are scratch builds of this source with different build numbers. Check:
+      - [ ] the update doesn't wait for the split, and the log has
+            `stems.cancel … reason=update`
+      - [ ] after the relaunch Stems is still on, and nothing is downloaded again
+      - [ ] the split runs again and finishes, and the recording is unchanged
+
+### G. macOS 15
+
+- [ ] **One recording and one split** on a Mac with macOS 15: four files, and the
+      recording plays from start to end. Record the exact version and the chip
+
+### What a failure means
+
+| What happened | What to do |
+|---|---|
+| D is CLEAN and the pause is at most 1 second | 8 GB Macs get Stems |
+| D is CLEAN and the pause is longer | The owner accepts the measured pause, or 8 GB Macs don't get Stems |
+| The 1-hour recording doesn't finish on the 8 GB M1 | 8 GB Macs don't get Stems |
+| D has a GLITCH on the 8 GB M1 | 8 GB Macs don't get Stems. Run D on an M1 with 16 GB |
+| No 8 GB M1 was found in time | 8 GB Macs don't get Stems |
+| G failed or wasn't run | Stems needs macOS 26 |
+| Anything in E or F failed, or D on a Mac with 16 GB | Stems doesn't ship until it is fixed |
+
+Both limits are values in `CapabilityProbe.swift`. The README, the release note and the
+support answers name them, so they change in the same commit.
+
+### The nine tests CI can't run
+
+They are skipped unless asked for. The first three open real popovers, so don't use the
+Mac while they run. Put the variable first, exactly as written: `xcodebuild` passes it on
+only with `TEST_RUNNER_` in front. Run them **after** you have saved the log: tests write
+the same kind of lines into it.
+
+- [ ] **1 to 3. Settings and the menu bar popover, really open.** The command is item 9
+      in the builder's list above
+- [ ] **4 to 7. Pictures of the Stems panel** in every state. Look at them afterwards:
+
+      ```bash
+      TEST_RUNNER_HR_STEMS_SETTINGS_SNAPSHOT=/tmp/stems-settings xcodebuild test \
+        -project HomeRec/HomeRec.xcodeproj -scheme HomeRec -destination 'platform=macOS' \
+        -only-testing:HomeRecTests/StemsSettingsSectionSnapshots
+      ```
+
+- [ ] **8. A minute of music through the real model**, as the app would do it:
+
+      ```bash
+      TEST_RUNNER_HR_STEMS_MODEL_ARCHIVE=/path/to/model.aar xcodebuild test \
+        -project HomeRec/HomeRec.xcodeproj -scheme HomeRec -destination 'platform=macOS' \
+        -only-testing:HomeRecTests/StemsRealModelTests
+      ```
+
+- [ ] **9. The microphone entitlement.** It needs a signed build, so leave
+      `CODE_SIGNING_ALLOWED=NO` out:
+
+      ```bash
+      xcodebuild test -project HomeRec/HomeRec.xcodeproj -scheme HomeRec \
+        -destination 'platform=macOS' -only-testing:HomeRecTests/InfoPlistTests
+      ```
+
+A run in which they were **skipped** also ends in "TEST SUCCEEDED". Look for the
+test's name with "passed" beside it.
+
+### For the run log
+
+A release with Stems has these lines under its heading, and the table:
+
+```markdown
+- Stems: full, 8 GB M1 (MODEL, macOS VERSION) and 16 GB (MODEL, macOS VERSION)
+- Stems model: ID@VERSION, SHA-256 `DIGEST`
+
+| | 8 GB M1 | 16 GB or more |
+|---|---|---|
+| 1-hour recording: seconds, memory pauses | | |
+| Highest memory, middle 80 %, swap growth | | |
+| Control recording, recordings during a split | | |
+| Longest pause (ms) | | |
+| Slowest quit, without and with a split (s) | | |
+| Low memory three times | | |
+| Sparkle, with a split running | | |
+| macOS 15 | | |
+| The nine tests | | |
+```
+
+When a release changes none of what the first paragraph names, one Mac is enough, with
+the WAV part of E's first row, the control and one recording of D, and the quit row of
+F. The first line then begins `- Stems: short,`.
+
 ## Recording anything new?
 
 Add a check here in the same commit. A check that lives only in someone's head
