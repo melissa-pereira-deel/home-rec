@@ -222,6 +222,7 @@ struct StagedModelRunTests {
         let report = try #require(await engine.lastRunReport)
         #expect(report.segmentCount == 17, "88 200 frames in strides of 5 512: half a segment")
         #expect(report.predictions == 17)
+        #expect(report.outputCopies == 17)
     }
 
     /// The same model and catalog entry, meeting the app's own list.

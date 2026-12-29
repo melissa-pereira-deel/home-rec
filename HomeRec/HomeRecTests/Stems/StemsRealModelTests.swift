@@ -68,7 +68,7 @@ struct StemsRealModelTests {
             peak = max(peak, EngineFixtures.physicalFootprint())
             return rig.models.isModelReady
         }
-        let installing = (time: ContinuousClock.now - started, peak: peak)
+        let installing = (time: ContinuousClock.now - started, peak: peak, kernel: EngineFixtures.peakPhysicalFootprint())
 
         let seconds = 60.0
         let take = try await rig.writeTake(seconds: seconds, signal: Self.band(sampleRate: 48_000, frames: 48_000 * 60))
@@ -81,8 +81,10 @@ struct StemsRealModelTests {
             peak = max(peak, EngineFixtures.physicalFootprint())
             return rig.queue.lastOutcome != nil
         }
-        let splitting = (time: ContinuousClock.now - started, peak: peak)
+        let splitting = (time: ContinuousClock.now - started, peak: peak, kernel: EngineFixtures.peakPhysicalFootprint())
         try #require(rig.queue.lastOutcome?.outcome == .done)
+        let engine = try #require(rig.performer.works.last?.engine as? CoreMLSeparationEngine)
+        let report = try #require(await engine.lastRunReport)
 
         let mix = try EngineFixtures.double(EngineFixtures.readMix(take))
         let gain = Double(rig.queue.jobs.first?.gain?.outputGain ?? 1)
@@ -109,7 +111,9 @@ struct StemsRealModelTests {
         print("""
             [g4-real] model \(rig.models.modelReference ?? "-")
             [g4-real] install \(installing.time), footprint \(megabytes(idle)) MB idle, \(megabytes(installing.peak)) MB peak
+            [g4-real] kernel's peak since the process began: \(megabytes(installing.kernel)) MB after the install, \(megabytes(splitting.kernel)) MB after the split
             [g4-real] split \(splitting.time) for \(Int(seconds)) s, footprint \(megabytes(before)) MB before, \(megabytes(splitting.peak)) MB peak
+            [g4-real] \(report.outputCopies) outputs copied in \(report.predictions) predictions
             [g4-real] sum-back \(String(format: "%.1f", sum)) dB at gain \(gain); \(levels.joined(separator: ", "))
             """)
     }

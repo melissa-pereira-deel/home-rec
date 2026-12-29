@@ -106,6 +106,8 @@ final class CoreMLSeparationEngineTests {
         // M4A is already at the model's rate: no converter on either leg.
         let report = try #require(await engine.lastRunReport)
         #expect(report.inputResamplerIsIdentity == true)
+        #expect(report.predictions > 0)
+        #expect(report.outputCopies == 0, "Core ML wrote into the engine's own arrays")
         let reference = try EngineFixtures.referenceSeparation(
             mix: try EngineFixtures.readMix(url), model: "mixer", contract: engine.contract)
         for stem in engine.stems {

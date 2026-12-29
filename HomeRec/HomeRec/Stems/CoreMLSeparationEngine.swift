@@ -211,6 +211,9 @@ extension CoreMLSeparationEngine {
         /// Predictions started, retries included.
         var predictions = 0
         var segmentsCompleted = 0
+        /// Outputs that Core ML returned in arrays of its own, so that they had
+        /// to be copied in: every one for a staged model, none otherwise.
+        var outputCopies = 0
         var segmentCount = 0
         /// Frames of every stem delivered in blocks.
         var framesDelivered: Int64 = 0

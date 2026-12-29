@@ -152,7 +152,10 @@ nonisolated final class CoreMLSeparationJob {
         case .cancelled: report.ending = .cancelled
         case .abandoned: report.ending = .abandoned
         }
-        if let runner { report.predictions = runner.predictionCount }
+        if let runner {
+            report.predictions = runner.predictionCount
+            report.outputCopies = runner.outputCopyCount
+        }
         if let spectrogram {
             report.spectrogramScratchCapacity = spectrogram.scratchCapacity
             report.spectrogramScratchGrowth = spectrogram.scratchGrowthCount
