@@ -161,12 +161,8 @@ extension StemsStatusModel {
             chooseOn(in: .window)
             if step?.place == .window { showWindow() }
         case (.tryAgain, .on(.failed(let problem, _), _)) where problem != .downloadNotAvailable:
-            if let step, step.place == .window, case .terms = step.kind {
-                // It asks already, perhaps behind other windows.
-                showWindow()
-            } else {
-                tryDownloadAgain(in: .window, whenAsked: showWindow)
-            }
+            // At once if the window asks already, perhaps behind other windows.
+            tryDownloadAgain(in: .window, whenAsked: showWindow)
         case (.off, _), (.on, _), (.tryAgain, _):
             break
         }

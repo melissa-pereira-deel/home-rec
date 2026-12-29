@@ -388,13 +388,14 @@ struct StemsMenuClickTests {
     /// The window is for the question that a read opened, and each time once: a
     /// second read that ends later must not raise it over what the user is
     /// doing by then.
-    enum Before: CaseIterable, Sendable { case tryAgain, tryAgainInSettings, offAndNewRecordings }
+    enum Before: CaseIterable, Sendable { case tryAgain, tryAgainInSettings, offAndNewRecordings, askedThenSettings }
 
-    @Test("However many clicks come before the disk was read, the window opens once", arguments: Before.allCases)
+    @Test("However many clicks come before the disk was read, the window opens for the last one, and once", arguments: Before.allCases)
     func windowOpensOnce(before: Before) async throws {
         let (rig, status) = try await rig(for: .failedBeforeThisLaunch)
         defer { rig.cleanUp() }
         let menu = OpenMenu(rig, status)
+        var expected = [Self.terms]
         switch before {
         case .tryAgain:
             try menu.click("Try Again…")
@@ -409,10 +410,19 @@ struct StemsMenuClickTests {
             try menu.click("Try Again…")
             try menu.click("Off")
             try menu.click("New Recordings")
-            #expect(menu.shown == [Self.terms], "New Recordings asks at once")
+            #expect(menu.shown == expected, "New Recordings asks at once")
+        case .askedThenSettings:
+            try await menu.choose("Try Again…")
+            #expect(menu.shown == expected)
+            // Settings waits for its answer as the menu is used again. The
+            // window comes forward, and the last press keeps the question.
+            status.tryDownloadAgain(in: .settings)
+            try menu.click("Try Again…")
+            expected.append(Self.terms)
+            #expect(menu.shown == expected, "it asks already, so there is nothing to wait for")
         }
         await menu.readsEnded()
-        #expect(menu.shown == [Self.terms])
+        #expect(menu.shown == expected)
         #expect(status.step == StemsStep(place: .window, kind: Self.terms))
         #expect(rig.downloader.started == 1)
     }

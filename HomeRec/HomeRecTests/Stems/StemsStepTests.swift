@@ -294,6 +294,33 @@ struct StemsStepTests {
         #expect(rig.downloader.started == 1, "the model is here, and was downloaded again")
     }
 
+    enum Settled: CaseIterable, Sendable { case asked, modelFound, off, closed }
+
+    /// What a press hands over may hold on to a window or a menu.
+    @Test("Try again lets go of what it was to do once that is done, or won't be", arguments: Settled.allCases)
+    func tryAgainLetsGo(settled: Settled) async throws {
+        final class Held: Sendable {}
+        let (rig, status) = try await rigWithAnOldFailure()
+        defer { rig.cleanUp() }
+        if settled == .modelFound { try rig.store.install(StemsSettingsRig.receipt) }
+        weak var held: Held?
+        func press() -> Task<Void, Never>? {
+            let new = Held()
+            held = new
+            return status.tryDownloadAgain(in: .window) { withExtendedLifetime(new) {} }
+        }
+        let answer = try #require(press())
+        #expect(held != nil, "let go of before the answer")
+        switch settled {
+        case .asked, .modelFound: await answer.value
+        case .off: status.chooseOff(in: .settings)
+        case .closed: status.placeDidClose(.window)
+        }
+        #expect(held == nil)
+        #expect((status.step != nil) == (settled == .asked))
+        await answer.value
+    }
+
     @Test("Off, or Download in the other place, settles it before the answer")
     func tryAgainOvertaken() async throws {
         let (rig, status) = try await rigWithAnOldFailure()

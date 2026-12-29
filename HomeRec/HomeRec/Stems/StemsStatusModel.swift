@@ -395,9 +395,11 @@ final class StemsStatusModel {
     /// Where Try again was pressed last, while the disk is read to learn whether
     /// the terms have to be asked. Nil once that place has closed or the user
     /// has settled it some other way: the answer then opens nothing.
-    @ObservationIgnored private var placeAwaitingAnswer: StemsPlace?
-    /// What that press wants done once its terms are asked.
-    @ObservationIgnored private var whenAsked: @MainActor () -> Void = {}
+    @ObservationIgnored private var placeAwaitingAnswer: StemsPlace? {
+        didSet { if placeAwaitingAnswer == nil { whenAsked = nil } }
+    }
+    /// What that press wants done once its terms are asked. Let go of with it.
+    @ObservationIgnored private var whenAsked: (@MainActor () -> Void)?
     /// The model the user agreed to since launch. Try again asks no second time
     /// for it, and never starts any other without asking.
     @ObservationIgnored private var agreedTo: ModelEntry?
@@ -636,13 +638,22 @@ final class StemsStatusModel {
     /// last place that Try again was pressed in, unless that place closed
     /// meanwhile: they would be there, unasked for, the next time.
     ///
+    /// Where the terms are asked already they stay, and a press elsewhere that
+    /// still waits for its answer doesn't take them away: this one came later.
+    ///
     /// - Parameter whenAsked: called as the terms are asked because of this
-    ///   press, by whichever reading. Not for a question that anything else
-    ///   opened, which may be the one on show when a slow reading ends.
+    ///   press, by whichever reading, or at once if `place` asks them already.
+    ///   Not for a question that anything else opened, which may be the one on
+    ///   show when a slow reading ends.
     /// - Returns: that reading, or nil if there was none to do.
     @discardableResult
     func tryDownloadAgain(in place: StemsPlace, whenAsked: @escaping @MainActor () -> Void = {}) -> Task<Void, Never>? {
-        guard settings(in: place).offersTryAgain else { return nil }
+        guard settings.offersTryAgain else { return nil }
+        if let step, step.place == place, case .terms = step.kind {
+            placeAwaitingAnswer = nil
+            whenAsked()
+            return nil
+        }
         if let agreedTo, agreedTo == models.offeredEntry {
             act { startDownload(of: agreedTo) }
             return nil
@@ -653,12 +664,13 @@ final class StemsStatusModel {
             await models.refresh()
             // Any reading answers for the last press, and only once.
             guard let place = placeAwaitingAnswer else { return }
+            let whenAsked = self.whenAsked
             placeAwaitingAnswer = nil
             guard let entry = models.offeredEntry else { return }
             let terms = StemsStep.Kind.terms(entry)
             guard terms.hasReason(with: models.state, unfinishedJobs: unfinishedCount) else { return }
             ask(terms, in: place)
-            self.whenAsked()
+            whenAsked?()
         }
     }
 
