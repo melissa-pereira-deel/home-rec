@@ -13,6 +13,10 @@
 //  else would escape that proof, so later work adds its objects here rather
 //  than in `AppDelegate` or `HomeRecApp`.
 //
+//  One exception: `MenuBarController` makes the small Stems window, because it
+//  knows where the icon is. It has no status to make one from unless `make`
+//  returned something.
+//
 //  What runs when. None of it waits for a file, a volume or Core ML on the
 //  main thread:
 //
