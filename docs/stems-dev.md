@@ -14,8 +14,10 @@ With all three, the app installs the model if it is not installed yet, turns
 Stems on for that launch, and splits every system-audio or app take of 10 s or
 more after you stop it. The stems go in a folder beside the take.
 
-With only the first, Stems follows the choice made in Settings. No model is
-offered for download yet, so there is no choice to make and no take is split.
+With only the first, Stems follows the choice made in Settings or in the •••
+menu. No model is offered for download yet, so neither has that choice until a
+model is installed, as by an earlier run with all three. Without one nothing of
+Stems shows, and no take is split.
 
 ## Run it
 
