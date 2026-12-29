@@ -307,3 +307,6 @@ jobs:
         # This seeds each Stems violation into a temporary copy of the repo
         # and expects check-docs.sh to catch it (BL-189j-a).
         run: scripts/tests/check-docs-stems.sh
+
+      - name: The Stems example script still refuses when it should
+        run: scripts/tests/try-example.sh
