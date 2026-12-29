@@ -150,9 +150,11 @@ struct StemsExampleModelTests {
         let task = start(rig, reports)
         await pass(3, rig, reports)
         await waitUntil("a wait") { rig.clock.sleeperCount == 1 }
+        let reported = reports.received
         if byDownloader { rig.downloader.cancel() } else { task.cancel() }
         await waitUntil("the end") { reports.isOver }
         #expect(reports.error == .cancelled)
+        #expect(reports.received == reported, "the download went on after it was cancelled")
         #expect(rig.clock.sleeperCount == 0)
         #expect(rig.stagingDirectories.isEmpty)
     }
