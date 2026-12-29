@@ -199,6 +199,19 @@ struct StemsStatusModelTests {
         #expect(StemsWait(model: model, isBehindAnother: false) == next)
     }
 
+    /// Every pause but the recording's own, with which nothing is shown.
+    @Test("A pause is named once the model is ready, and until then the recording waits for the setup",
+          arguments: StemsPauseReason.allCases)
+    func pausedDuringSetup(_ reason: StemsPauseReason) {
+        func shown(_ wait: StemsWait) -> StemsRecordingStatus {
+            StemsRecordingStatus(job: .paused(reason), waitingFor: wait, canSplitStems: true)
+        }
+        #expect(shown(.setup) == (reason == .recording ? .nothing : .line(.waiting(for: .setup))))
+        for wait in [StemsWait.itsTurn, .anotherRecording] {
+            if case .line(.paused) = shown(wait) {} else { #expect(reason == .recording) }
+        }
+    }
+
     @Test("A recording whose drive is away isn't the one being waited for")
     func waitingBehindOneThatIsAway() async throws {
         let rig = try await LineRig()

@@ -230,6 +230,22 @@ struct StemsStatusWiringTests {
         #expect(offer.server.requests.isEmpty)
     }
 
+    /// Plugging the Mac in would start nothing: there is no model yet.
+    @Test("On battery, a recording made during the download says that it waits for the setup")
+    func onBatteryDuringSetup() async throws {
+        let rig = try StemsAppRig.offeringADownload()
+        defer { Task { await rig.tearDown() } }
+        rig.holdDownloadsHalfway()
+        await rig.launch()
+        await waitUntil("the conditions to be watched") { rig.monitor.openStreamCount > 0 }
+        rig.monitor.send(StemsAppRig.onBattery)
+        rig.agreeToTheDownload()
+        try await rig.recordTake()
+        await waitUntil("the pause") { rig.queue.pauseReasons == [.battery] }
+        await settle()
+        #expect(rig.status.line == .waiting(for: .setup))
+    }
+
     /// The archive that arrives is no model, so this fails while it is set up.
     @Test("After a failure Stems stays on and waiting recordings wait on, new ones aren't queued, and nothing starts by itself")
     func afterAFailure() async throws {

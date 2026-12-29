@@ -22,6 +22,8 @@ import Testing
 final class StemsAppRig {
     nonisolated static let calm = RuntimeConditions(
         thermalState: .nominal, isLowPowerModeEnabled: false, powerSource: .ac, memoryPressure: .normal)
+    nonisolated static let onBattery = RuntimeConditions(
+        thermalState: .nominal, isLowPowerModeEnabled: false, powerSource: .battery, memoryPressure: .normal)
     nonisolated static let shortOfMemory = RuntimeConditions(
         thermalState: .nominal, isLowPowerModeEnabled: false, powerSource: .ac, memoryPressure: .critical)
     nonisolated static let sixteenGigabytes = HardwareFacts(

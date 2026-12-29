@@ -266,7 +266,8 @@ nonisolated enum StemsLinePause: Equatable, Sendable {
 nonisolated extension StemsRecordingStatus {
     /// - Parameters:
     ///   - job: the queue's status for the recording on show, and no other.
-    ///   - wait: what it waits for, if it is waiting.
+    ///   - wait: what it waits for, if it is waiting. The setup comes before a
+    ///     pause, whose end would start nothing yet.
     init(job: StemJobStatus, waitingFor wait: StemsWait, canSplitStems: Bool) {
         guard canSplitStems else { self = .nothing; return }
         switch job {
@@ -275,6 +276,7 @@ nonisolated extension StemsRecordingStatus {
         case .running(let fraction): self = .line(.making(StemsPercent(fraction: fraction)))
         // Record is on screen then, and nothing else should be.
         case .paused(.recording): self = .nothing
+        case .paused where wait == .setup: self = .line(.waiting(for: .setup))
         case .paused(.battery): self = .line(.paused(.battery))
         case .paused(.lowPowerMode): self = .line(.paused(.lowPowerMode))
         case .paused(.sleep), .paused(.thermal), .paused(.memoryPressure): self = .line(.paused(.busyOrHot))
