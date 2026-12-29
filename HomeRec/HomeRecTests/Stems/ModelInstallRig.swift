@@ -155,7 +155,7 @@ final class ModelInstallRig {
     /// itself.
     var policy = StemsRunPolicy(delayAtLaunch: 0, delayAfterTake: 0)
     var isModelInUse = false
-    var manager: ModelManager!
+    private(set) var manager: ModelManager!
     /// For any wait on a real compile or load: CI's runner has about three
     /// cores and takes many times longer over one than a developer's Mac.
     nonisolated static let coreMLTimeout: Duration = .seconds(30)
