@@ -594,15 +594,18 @@ actor ModelInstaller {
         try FileManager.default.removeItem(at: archive)
         let id: String
         let version: String
+        var entry: ModelEntry?
         switch origin {
-        case .catalog(let entry): (id, version) = (entry.id, entry.version)
+        case .catalog(let offered): (id, version, entry) = (offered.id, offered.version, offered)
         case .local(let archive): (id, version) = (LocalModelArchive.modelID, archive.version(embedded: description.version))
         }
         let installed = try store.commit(staging: staging, receipt: ModelReceipt(
             id: id, version: version, contract: description.contract.id,
             archiveSHA256: origin.expectedSHA256, source: origin.receiptSource,
             compiledOnOSBuild: environment.osBuild(), installedAt: environment.now(),
-            contractMetadata: description.metadata))
+            contractMetadata: description.metadata,
+            publisher: entry?.publisher, credit: entry?.credit, trainingData: entry?.trainingData,
+            termsURL: entry?.licence.url, termsHash: entry?.licence.termsHash))
         guard let ready = ReadyStemModel(installed) else {
             try? store.delete(installed)
             throw ModelInstallError.unusable(.contract)
@@ -768,12 +771,12 @@ actor ModelInstaller {
             StemsLogEvent.modelLoad.log(token: "recompile", ["secs": Self.seconds(since: started)])
             // From here on `swapIn` owns the directory.
             staging = nil
-            return try await swapIn(FinishedRecompile(staging: directory, receipt: ModelReceipt(
-                id: receipt.id, version: receipt.version, contract: receipt.contract,
-                archiveSHA256: receipt.archiveSHA256, source: receipt.source,
-                compiledOnOSBuild: build, recompiledOnOSBuild: build, recompileCount: earlier + 1,
-                installedAt: receipt.installedAt,
-                contractMetadata: receipt.contractMetadata, warmedOnOSBuild: receipt.warmedOnOSBuild)))
+            // A copy, so that nothing the receipt holds can be left behind.
+            var recompiled = receipt
+            recompiled.compiledOnOSBuild = build
+            recompiled.recompiledOnOSBuild = build
+            recompiled.recompileCount = earlier + 1
+            return try await swapIn(FinishedRecompile(staging: directory, receipt: recompiled))
         } catch {
             if let staging { discard(staging: staging) }
             let failure = classify(error, requiredBytes: packageBytes * 2)

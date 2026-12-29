@@ -118,7 +118,8 @@ final class StemsSettingsRig {
         id: "model", version: "1.0.0", contract: ModelContract.cacSTFTHTDemucsV1, displayName: "Model",
         url: URL(string: "https://example.com/model.aar")!, archiveBytes: 84_300_000,
         archiveSHA256: ModelFixtures.sha("a"), installedBytes: 176_000_000,
-        licence: ModelLicence(statement: terms, url: URL(string: "https://example.com/terms")!, termsHash: "terms-1")
+        licence: ModelLicence(statement: terms, url: URL(string: "https://example.com/terms")!, termsHash: "terms-1"),
+        publisher: "[maker]", credit: "[model name] by [maker]", trainingData: "[training data]"
     ) }
 
     /// Of a model this build can use.

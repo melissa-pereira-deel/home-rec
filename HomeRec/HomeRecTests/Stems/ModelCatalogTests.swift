@@ -50,7 +50,8 @@ struct ModelCatalogTests {
             id: "../Escape", version: "1.0.0", contract: F.contract, displayName: "",
             url: URL(string: "http://example.com/a.aar")!, archiveBytes: 0, archiveSHA256: "ABC",
             installedBytes: 0,
-            licence: ModelLicence(statement: "", url: URL(string: "http://example.com/t")!, termsHash: "")
+            licence: ModelLicence(statement: "", url: URL(string: "http://example.com/t")!, termsHash: ""),
+            publisher: "", credit: "", trainingData: ""
         )
         let catalog = ModelCatalog(entries: [bad, bad], recommendedModelID: "missing")
         let problems = Set(catalog.problems(supported: F.supported))
@@ -66,6 +67,9 @@ struct ModelCatalogTests {
             "\(ref): licence statement is empty",
             "\(ref): terms hash is empty",
             "\(ref): licence URL is not https",
+            "\(ref): publisher is empty",
+            "\(ref): credit is empty",
+            "\(ref): training data is empty",
             "recommended model missing is not pinned",
         ])
     }

@@ -25,7 +25,9 @@ nonisolated enum ModelFixtures {
             url: URL(string: url ?? "https://example.com/\(id)-\(version).aar")!,
             archiveBytes: archiveBytes, archiveSHA256: sha256, installedBytes: 176_000_000,
             licence: ModelLicence(statement: "Terms for \(id).", url: URL(string: "https://example.com/terms")!,
-                                  termsHash: termsHash)
+                                  termsHash: termsHash),
+            publisher: "Publisher of \(id)", credit: "Model \(id) by Publisher of \(id)",
+            trainingData: "songs for \(id)"
         )
     }
 
