@@ -306,6 +306,7 @@ stems_feature=HomeRec/HomeRec/Stems/StemsFeature.swift
 stems_downloader=HomeRec/HomeRec/Stems/ModelDownloader.swift
 stems_fixtures=HomeRec/HomeRecTests/Fixtures/Stems
 stems_credits=HomeRec/HomeRec/Credits.rtf
+stems_catalog=HomeRec/HomeRec/Stems/ModelCatalog.swift
 stems_old_claim="one kind of network request"
 stems_marker="only if you turn on Stems"
 # NOTICE's line for the separation model, which the About panel's Credits must
@@ -333,6 +334,19 @@ else
   else
     bad "Could not read one \`static let isShipping = true|false\` line from $stems_feature; the flag checks below are not run"
   fi
+fi
+
+# What the catalog offers and what it withdraws, one line each. Read while Stems is
+# dark too, so that a catalog this can't read is found by whoever wrote it, and not
+# on the day of the flip.
+catalog_pinned=
+catalog_withdrawn=
+if catalog_lines=$(perl scripts/stems/read-catalog.pl "$stems_catalog" 2>&1); then
+  catalog_pinned=$(grep -c '^entry' <<< "$catalog_lines")
+  catalog_withdrawn=$(grep -c '^withdrawn' <<< "$catalog_lines")
+  ok "ModelCatalog.shipped can be read: $catalog_pinned pinned, $catalog_withdrawn withdrawn"
+else
+  bad "Could not read ModelCatalog.shipped: $catalog_lines"
 fi
 
 # 1. Banned copy. The feature splits a person's own recordings. Copy that
@@ -434,6 +448,20 @@ if [ -n "$stems_flag" ]; then
     [ "$readme_has_marker" -eq 1 ] \
       && ok "README says \"$stems_marker\"" \
       || bad "Stems ships, but README does not say \"$stems_marker\""
+    if [ ! -f SECURITY.md ]; then
+      bad "Stems ships, but SECURITY.md is missing"
+    elif flat SECURITY.md | grep -qF "$stems_old_claim"; then
+      bad "Stems ships, but SECURITY.md still says \"$stems_old_claim\""
+    else
+      ok "SECURITY.md no longer says \"$stems_old_claim\""
+    fi
+    # Withdrawing the only model is how Stems is turned back once people have it:
+    # the flag stays on, or the app would not run the code that deletes the model.
+    if [ -n "$catalog_pinned" ]; then
+      [ "$((catalog_pinned + catalog_withdrawn))" -gt 0 ] \
+        && ok "Stems ships, and the catalog offers a model or withdraws one" \
+        || bad "Stems ships, but the catalog offers no model and withdraws none; pin one in ModelCatalog.shipped, or to turn Stems back list the model's id in its revokedModelIDs"
+    fi
     if [ -z "$stems_model_line" ]; then
       bad "Stems ships, but stems_model_line in this script is empty; set it to NOTICE's model line in the flip commit"
     else
@@ -793,6 +821,22 @@ if awk '
   ok "$preview_script runs $release_check before it installs"
 else
   bad "$preview_script must run \`$release_check \"\$app\"\` on a line of its own before it installs into ~/Applications"
+fi
+
+# The release itself is built on a Mac too, not by CI. Its script must search the
+# very app it ships, so after the last time it says which one that is, and before
+# Apple is sent it.
+dmg_script=scripts/build-dmg.sh
+if awk '
+  /^[[:space:]]*#/ { next }
+  /^APP=/ { checked = 0 }
+  /^scripts\/check-release-binary\.sh "\$APP"$/ { checked = 1 }
+  /notarytool submit/ { submits = 1; ok = checked; exit }
+  END { exit !(submits && ok) }
+' "$dmg_script" 2>/dev/null; then
+  ok "$dmg_script runs $release_check before it sends the app to Apple"
+else
+  bad "$dmg_script must run \`$release_check \"\$APP\"\` on a line of its own, after the last APP= line and before the app is sent to Apple"
 fi
 echo
 

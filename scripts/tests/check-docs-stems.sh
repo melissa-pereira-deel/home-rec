@@ -92,8 +92,29 @@ model_line="Separation model: test-model 1.0 (harness line)"
 readme_anchor="Sparkle checks for signed updates"
 readme_disclosed="The model is downloaded only if you turn on Stems and press Download. Sparkle checks for signed updates"
 
+# The catalog as it is, and with one model pinned.
+catalog=HomeRec/HomeRec/Stems/ModelCatalog.swift
+empty_catalog="static let shipped = ModelCatalog(entries: [], revokedModelIDs: [], recommendedModelID: nil)"
+pinned_entry='ModelEntry(
+            id: "test-model", version: "1.0.0", contract: ModelContract.cacSTFTHTDemucsV1, // One, not [].
+            displayName: "Test (model)", url: URL(string: "https://example.com/test-model-1.0.0.aar")!,
+            archiveBytes: 48_000_000, archiveSHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            installedBytes: 90_000_000,
+            licence: ModelLicence(statement: "MIT license", url: URL(string: "https://example.com/terms")!, termsHash: "1"),
+            publisher: "A publisher", trainingData: "songs, [all] of them"
+        )'
+pinned_catalog="static let shipped = ModelCatalog(entries: [
+        $pinned_entry,
+    ], revokedModelIDs: [], recommendedModelID: nil)"
+
+security=SECURITY.md
+security_dark="Home Rec makes exactly one kind of network request"
+security_disclosed="Home Rec makes two kinds of network request"
+
 # Everything a shipping flip changes, in one place, as the flip commit would.
 flip_on() {
+  replace "$catalog" "$empty_catalog" "$pinned_catalog"
+  replace "$security" "$security_dark" "$security_disclosed"
   replace HomeRec/HomeRec/Stems/StemsFeature.swift \
     "static let isShipping = false" "static let isShipping = true"
   replace scripts/check-docs.sh 'stems_model_line=""' "stems_model_line=\"$model_line\""
@@ -229,6 +250,76 @@ flip_on
 replace scripts/check-docs.sh "stems_model_line=\"$model_line\"" 'stems_model_line=""'
 run_check "$checkdocs"
 expect "flag on with an empty model line fails" 1 "stems_model_line in this script is empty"
+
+# --- the catalog, and SECURITY.md --------------------------------------------
+catalog_ok="✓ Stems ships, and the catalog offers a model or withdraws one"
+
+fresh_copy catalog-pinned
+flip_on
+run_check "$checkdocs"
+expect "flag on with a model pinned passes" 0 "$catalog_ok" "✗"
+
+fresh_copy catalog-empty
+flip_on
+replace "$catalog" "$pinned_catalog" "$empty_catalog"
+run_check "$checkdocs"
+expect "flag on with nothing to offer and nothing withdrawn fails" 1 \
+  "✗ Stems ships, but the catalog offers no model and withdraws none"
+
+fresh_copy catalog-commented-out
+flip_on
+replace "$catalog" "$pinned_entry," "// $(printf '%s' "$pinned_entry" | tr '\n' ' ')
+        /* \"later\" */"
+run_check "$checkdocs"
+expect "an entry in a comment is not one" 1 "✗ Stems ships, but the catalog offers no model and withdraws none"
+
+fresh_copy catalog-withdraws
+flip_on
+replace "$catalog" "$pinned_catalog" \
+  'static let shipped = ModelCatalog(entries: [], revokedModelIDs: ["test-model"], recommendedModelID: nil)'
+run_check "$checkdocs"
+expect "a build that only withdraws a model passes" 0 "$catalog_ok" "✗"
+
+fresh_copy catalog-dark
+run_check "$checkdocs"
+expect "while dark the catalog may be empty" 0 "✓ ModelCatalog.shipped can be read: 0 pinned, 0 withdrawn" "the catalog offers"
+
+fresh_copy catalog-renamed
+replace "$catalog" "static let shipped = " "static let current = "
+run_check "$checkdocs"
+expect "a catalog that can't be found fails, dark or not" 1 "✗ Could not read ModelCatalog.shipped: found 0 lines"
+
+fresh_copy catalog-elsewhere
+replace "$catalog" "$empty_catalog" "static let shipped = ModelCatalog(entries: [testModel])"
+run_check "$checkdocs"
+expect "so does an entry written somewhere else" 1 "write each entry in place"
+
+fresh_copy catalog-computed
+replace "$catalog" "$empty_catalog" "$pinned_catalog"
+replace "$catalog" "archiveBytes: 48_000_000" "archiveBytes: 48 * megabyte"
+run_check "$checkdocs"
+expect "and a value that isn't a plain one" 1 "archiveBytes is not a plain number"
+
+fresh_copy security-old-claim
+flip_on
+replace "$security" "$security_disclosed" "$security_dark"
+run_check "$checkdocs"
+expect "flag on with the old claim in SECURITY.md fails" 1 \
+  "✗ Stems ships, but SECURITY.md still says \"one kind of network request\""
+
+fresh_copy security-old-claim-wrapped
+flip_on
+replace "$security" "$security_disclosed" "Home Rec makes exactly one kind of
+network request"
+run_check "$checkdocs"
+expect "also when the line breaks inside it" 1 "✗ Stems ships, but SECURITY.md still says"
+
+fresh_copy security-missing
+flip_on
+rm "$case_dir/$security"
+stage
+run_check "$checkdocs"
+expect "and without SECURITY.md" 1 "✗ Stems ships, but SECURITY.md is missing"
 
 # --- CHANGELOG while dark ----------------------------------------------------
 fresh_copy changelog-dark
@@ -499,6 +590,31 @@ replace scripts/build-preview.sh 'scripts/check-release-binary.sh "$app"' ''
 printf 'scripts/check-release-binary.sh "$app"\n' >> "$case_dir/scripts/build-preview.sh"
 run_check "$checkdocs"
 expect "nor may it be searched only after it is installed" 1 "scripts/build-preview.sh must run"
+
+binary_check='scripts/check-release-binary.sh "$APP"'
+dmg_wrong="✗ scripts/build-dmg.sh must run"
+
+fresh_copy dmg-unchecked
+replace scripts/build-dmg.sh "$binary_check" "# $binary_check"
+run_check "$checkdocs"
+expect "a release that is not searched for developer keys fails" 1 "$dmg_wrong"
+
+fresh_copy dmg-ignored
+replace scripts/build-dmg.sh "$binary_check" "$binary_check || true"
+run_check "$checkdocs"
+expect "nor may what the search found be ignored" 1 "$dmg_wrong"
+
+fresh_copy dmg-checked-late
+replace scripts/build-dmg.sh "$binary_check" ''
+printf '%s\n' "$binary_check" >> "$case_dir/scripts/build-dmg.sh"
+run_check "$checkdocs"
+expect "or come after Apple has been sent the app" 1 "$dmg_wrong"
+
+fresh_copy dmg-other-app
+replace scripts/build-dmg.sh "$binary_check" "$binary_check
+APP=\"\$DIST_DIR/another.app\""
+run_check "$checkdocs"
+expect "or look at another app than the one that is sent" 1 "$dmg_wrong"
 
 fresh_copy gate-body
 perl -0pi -e 's/state\.allowsUpdateInstall && !isFinishingFailedTake/state.allowsUpdateInstall \&\& !isFinishingFailedTake \&\& !stemRunnerBusy/' "$case_dir/HomeRec/HomeRec/RecorderViewModel.swift"

@@ -118,4 +118,45 @@ struct TestHostLaunchTests {
         // `.notDetermined` here means the launch never consulted it.
         #expect(viewModel.permissionStatus == .notDetermined)
     }
+
+    // MARK: - Stems
+
+    /// With Stems on, as a developer's saved switch or a released build has it.
+    /// The folder is the one the launch uses: this test names none.
+    @Test("A test host makes no Stems on the app's own data folder, even with Stems on")
+    func noStemsOnRealData() {
+        let delegate = AppDelegate()
+        var environmentsMade = 0
+        func environment() -> StemsEnvironment {
+            environmentsMade += 1
+            var environment = StemsEnvironment()
+            environment.registerDiagnostics = { _ in }
+            return environment
+        }
+
+        delegate.composeStems(isEnabled: true, environment: environment())
+
+        #expect(delegate.stemsComponents == nil)
+        #expect(environmentsMade == 0)
+    }
+
+    @Test("The app's launch works on its own data folder, as it always has; a test host has none")
+    func stemsDataFolderPerContext() {
+        #expect(AppDelegate.stemsDataFolder(in: .app) == StemsComposition.defaultApplicationSupportDirectory())
+        #expect(AppDelegate.stemsDataFolder(in: .testHost) == nil)
+    }
+
+    /// What a launch does once it has a folder, without the real one.
+    @Test("Given a folder, the same call makes Stems when it is on, and nothing when it is off", arguments: [true, false])
+    func stemsWithAFolder(isOn: Bool) {
+        let delegate = AppDelegate()
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("launch-\(UUID().uuidString)", isDirectory: true)
+        var environment = StemsEnvironment()
+        environment.registerDiagnostics = { _ in }
+
+        delegate.composeStems(isEnabled: isOn, applicationSupportDirectory: folder, environment: environment)
+
+        #expect((delegate.stemsComponents != nil) == isOn)
+    }
 }
