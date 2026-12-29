@@ -119,8 +119,8 @@ nonisolated struct ModelCatalog: Equatable, Sendable {
     ///
     /// Write an entry here in place, in plain values, because the release checks
     /// read this line. Once a release has offered it, never change it: people have
-    /// that file. `ShippedModelsTests` keeps the list, and fails until an entry is
-    /// in it.
+    /// that file. `ShippedModelsTests` keeps the list, and with Stems shipping it
+    /// fails until an entry is in it.
     static let shipped = ModelCatalog(entries: [], revokedModelIDs: [], recommendedModelID: nil)
 
     /// `shipped.revokedModelIDs`.

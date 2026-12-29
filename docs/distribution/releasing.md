@@ -261,7 +261,8 @@ https://github.com/melissa-pereira-deel/home-rec/releases/latest
 `ModelCatalog.shipped` pins the model file that the app downloads. Once a release
 has offered it, people have that file and have agreed to its terms, and no update
 asks them again. `ShippedModelsTests` fails when a shipped entry is changed, or is
-removed without being withdrawn, and says what to do.
+removed without being withdrawn, or when Stems is switched off after a release
+offered it, and says what to do.
 
 No test can see the file itself, so these two are up to you:
 

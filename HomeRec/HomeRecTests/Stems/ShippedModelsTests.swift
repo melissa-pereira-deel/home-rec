@@ -17,7 +17,8 @@ struct ShippedModelsTests {
     /// `ShippedModels.all` to make it pass.
     @Test("The app's catalog keeps every promise that a release has made")
     func theAppsCatalog() {
-        let problems = ShippedModels.problems(in: .shipped, shipped: ShippedModels.all, supported: ModelContract.supported)
+        let problems = ShippedModels.problems(in: .shipped, shipped: ShippedModels.all, supported: ModelContract.supported,
+                                              isShipping: StemsFeature.isShipping)
         #expect(problems.isEmpty, "\n\(problems.joined(separator: "\n\n"))")
     }
 
@@ -27,9 +28,9 @@ struct ShippedModelsTests {
     private static let shipped = [ShippedModel(entry)]
 
     private func problems(_ entries: [ModelEntry], revoked: Set<String> = [], shipped: [ShippedModel] = shipped,
-                          supported: Set<String> = F.supported) -> [String] {
+                          supported: Set<String> = F.supported, isShipping: Bool = true) -> [String] {
         ShippedModels.problems(in: ModelCatalog(entries: entries, revokedModelIDs: revoked),
-                               shipped: shipped, supported: supported)
+                               shipped: shipped, supported: supported, isShipping: isShipping)
     }
 
     @Test("Nothing shipped, or an entry offered as it shipped, is fine")
@@ -113,6 +114,25 @@ struct ShippedModelsTests {
                          address: "https://example.com/first-1.0.0.aar", bytes: 84123456,
                          sha256: "\(F.sha("a"))"),
             """))
+    }
+
+    /// The model would stay on people's disks, and Stems On in their preferences.
+    @Test("Once a model has shipped, switching Stems off is a problem, however the catalog looks", arguments: [false, true])
+    func switchedOffAfterShipping(isWithdrawn: Bool) throws {
+        let found = isWithdrawn ? problems([], revoked: ["first"], isShipping: false)
+                                : problems([Self.entry], isShipping: false)
+        #expect(found.count == 1)
+        let problem = try #require(found.first)
+        #expect(problem.hasPrefix("StemsFeature.isShipping is false, but a release has offered first@1.0.0."))
+        #expect(problem.contains(#"add "first" to revokedModelIDs"#))
+        #expect(problem.contains(#""Turning Stems back" in docs/distribution/releasing.md"#))
+    }
+
+    @Test("Before the first release Stems is dark, with or without a model in the catalog; after it, all may be withdrawn")
+    func allowedStates() {
+        #expect(problems([], shipped: [], isShipping: false) == [], "today")
+        #expect(problems([Self.entry], shipped: [], isShipping: false) == [], "a model chosen before Stems is switched on")
+        #expect(problems([], revoked: ["first"], isShipping: true) == [], "turned back")
     }
 
     @Test("A model may be replaced by one with an id of its own, and the old one withdrawn")

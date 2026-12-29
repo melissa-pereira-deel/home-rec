@@ -10,8 +10,9 @@
 //  as it was, or its id is withdrawn. The catalog alone can't show that it was
 //  changed; this list, kept beside it, can.
 //
-//  Nobody has to remember the list: a model in `ModelCatalog.shipped` that isn't in
-//  it fails `ShippedModelsTests`, which prints the line to add.
+//  Nobody has to remember the list: with Stems shipping, a model in
+//  `ModelCatalog.shipped` that isn't in it fails `ShippedModelsTests`, which prints
+//  the line to add. While Stems is dark no release offers a model, so none is due.
 //
 //  Two promises about the file's address can't be checked from here. They are in
 //  docs/distribution/releasing.md.
@@ -43,7 +44,9 @@ nonisolated enum ShippedModels {
     static let all: [ShippedModel] = []
 
     /// What breaks a promise, and what to do about it; empty when all are kept.
-    static func problems(in catalog: ModelCatalog, shipped: [ShippedModel], supported: Set<String>) -> [String] {
+    /// - Parameter isShipping: `StemsFeature.isShipping`.
+    static func problems(in catalog: ModelCatalog, shipped: [ShippedModel], supported: Set<String>,
+                         isShipping: Bool) -> [String] {
         var problems: [String] = []
 
         for model in shipped {
@@ -97,7 +100,18 @@ nonisolated enum ShippedModels {
                 """)
         }
 
-        for entry in catalog.entries where !shipped.contains(where: { $0.reference == entry.reference }) {
+        if !isShipping, !shipped.isEmpty {
+            let names = shipped.map(\.reference).joined(separator: ", ")
+            let ids = Set(shipped.map(\.id)).sorted().map { "\"\($0)\"" }.joined(separator: ", ")
+            problems.append("""
+                StemsFeature.isShipping is false, but a release has offered \(names). With Stems switched off the app \
+                never deletes the model, and the people who have it keep it, with Stems still On in their preferences. \
+                To turn Stems back, leave isShipping true, take the entry out of the catalog and add \(ids) to \
+                revokedModelIDs. See "Turning Stems back" in docs/distribution/releasing.md.
+                """)
+        }
+
+        for entry in catalog.entries where isShipping && !shipped.contains(where: { $0.reference == entry.reference }) {
             problems.append("""
                 \(entry.reference) is in the catalog, but not in the list of what has shipped. Add this line to `all` \
                 in HomeRecTests/Stems/ShippedModels.swift, below the others, and change none of them:
