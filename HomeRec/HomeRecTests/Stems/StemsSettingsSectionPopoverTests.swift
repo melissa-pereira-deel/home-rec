@@ -3,8 +3,9 @@
 //  HomeRecTests
 //
 //  The gear and the popover it opens, which only a window on screen can have.
-//  What only this can show: that every way of closing it closes consent, and
-//  that the popover follows its content without the chips moving.
+//  What only this can show: that every way of closing it ends the question it
+//  asks, and that the popover follows its content without the panel moving. And
+//  that the menu bar popover holds still as the line under a recording goes.
 //
 //  Opt-in, because a test host shows no window (`TestHostLaunchTests`). Both
 //  windows here are transparent and let clicks through, so there is nothing to

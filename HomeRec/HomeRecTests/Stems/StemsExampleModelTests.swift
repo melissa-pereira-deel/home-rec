@@ -217,11 +217,11 @@ struct StemsExampleModelTests {
 
     private func pressDownload(_ rig: StemsAppRig) {
         rig.components.status.chooseOn(in: .settings)
-        guard case .consent(let consent) = rig.components.status.settings(in: .settings) else {
+        guard let entry = rig.components.status.entryAskedAbout(in: .settings) else {
             Issue.record("no terms")
             return
         }
-        #expect(consent.downloadTitle == StemsCopy.download(bytes: StemsExampleModel.archiveBytes))
+        #expect(StemsConsent(entry).downloadTitle == StemsCopy.download(bytes: StemsExampleModel.archiveBytes))
         rig.components.status.confirmDownload()
     }
 
@@ -261,7 +261,7 @@ struct StemsExampleModelTests {
         #expect(server.server.requests.isEmpty)
     }
 
-    @Test("Fail and missing: the download's own error reaches the manager, and Stems stays wanted",
+    @Test("Fail and missing: the download's own error reaches the manager, and Stems stays wanted until the next launch",
           arguments: [StemsExampleModel.Mode.fail, .missing])
     func failuresThroughTheApp(mode: StemsExampleModel.Mode) async throws {
         let (rig, server) = try await launched(mode)
@@ -279,6 +279,14 @@ struct StemsExampleModelTests {
         #expect(rig.defaults.bool(forKey: StemsExampleModel.preferenceKey(for: mode)))
         #expect(rig.defaults.object(forKey: StemsFeature.enabledPreferenceKey) == nil)
         #expect(server.server.requests.isEmpty)
+
+        // scripts/stems/try-example.sh counts on this: it stores no choice, and
+        // removes nothing for these two.
+        await rig.startNextLaunch()
+        await rig.launch()
+        await waitUntil("Off again") { rig.components.status.settings == .off }
+        #expect(!rig.defaults.bool(forKey: StemsExampleModel.preferenceKey(for: mode)))
+        #expect(!rig.components.status.isModelHere)
     }
 
     @Test("A wrong SHA-256 fails the example as a damaged download",
