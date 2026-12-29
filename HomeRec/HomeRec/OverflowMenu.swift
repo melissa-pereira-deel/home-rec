@@ -72,8 +72,6 @@ struct OverflowSubmenu: Identifiable {
     /// Folds the current selection into the row — "Ableton Live" rather than
     /// "App" — so the root answers "what am I recording?" without opening it.
     let title: String
-    /// Shown on hover in the AppKit menu, as on `OverflowAction`.
-    let toolTip: String?
     let isChecked: Bool
     let isEnabled: Bool
     let isSourceRow: Bool
@@ -85,7 +83,6 @@ struct OverflowSubmenu: Identifiable {
     init(
         id: String,
         title: String,
-        toolTip: String? = nil,
         isChecked: Bool = false,
         isEnabled: Bool = true,
         isSourceRow: Bool = true,
@@ -93,7 +90,6 @@ struct OverflowSubmenu: Identifiable {
     ) {
         self.id = id
         self.title = title
-        self.toolTip = toolTip
         self.isChecked = isChecked
         self.isEnabled = isEnabled
         self.isSourceRow = isSourceRow
@@ -561,7 +557,6 @@ extension OverflowMenu {
 
             case .submenu(let submenu):
                 let item = NSMenuItem(title: submenu.title, action: nil, keyEquivalent: "")
-                item.toolTip = submenu.toolTip
                 item.state = submenu.isChecked ? .on : .off
                 item.isEnabled = submenu.isEnabled
                 // Carries the builder's stable id, so a caller can find this row

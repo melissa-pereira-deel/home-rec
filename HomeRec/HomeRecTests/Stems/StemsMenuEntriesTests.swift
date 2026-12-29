@@ -51,7 +51,7 @@ enum MenuOutline {
                 ["\(row.id) | \(line(row.title, row.isChecked, row.isEnabled)) | \(row.toolTip ?? "no tooltip")"
                     + " | \(row.commandKey.map(String.init) ?? "no key") | \(row.isSourceRow ? "source" : "no source")"]
             case .submenu(let row):
-                ["\(row.id) | \(line(row.title + " >", row.isChecked, row.isEnabled)) | \(row.toolTip ?? "no tooltip")"
+                ["\(row.id) | \(line(row.title + " >", row.isChecked, row.isEnabled))"
                     + " | \(row.isSourceRow ? "source" : "no source")"] + everything(row.entries).map { "  " + $0 }
             }
         }
@@ -124,28 +124,39 @@ struct StemsMenuEntriesTests {
         #expect(MenuOutline.lines(OverflowMenu.entries(recording)) == stems + Self.appActions)
 
         let row = try #require(Self.stemsRow(idle))
-        #expect(row.toolTip == "Adds 4 files: vocals, drums, bass, other.")
         #expect(!row.isSourceRow)
         #expect(!OverflowMenu.actions(recording).contains { $0.isSourceRow })
     }
 
     /// VoiceOver reads the menu's own items: the tick from their state, and a
     /// grey row from their being disabled, as for the capture sources.
-    @Test("The menu itself has the same rows, ticks and grey rows, and the tooltip", arguments: states)
+    @Test("The menu itself has the same rows, ticks and grey rows, and New Recordings has the only tooltip",
+          arguments: states)
     func menuItems(_ state: State) throws {
         let context = OverflowContext(stems: state.stems)
         let menu = OverflowMenu.makeNSMenu(context, onStems: { _ in })
         #expect(MenuOutline.lines(menu) == MenuOutline.lines(OverflowMenu.entries(context)))
 
         let item = try #require(menu.items.first { $0.identifier?.rawValue == "stems" })
-        #expect(item.toolTip == "Adds 4 files: vocals, drums, bass, other.")
-        for row in try #require(item.submenu).items where !row.isSeparatorItem {
+        let rows = try #require(item.submenu).items
+        // macOS draws the tooltip of a row with a submenu over the submenu's
+        // first item. So that row has none, in this menu or any later one.
+        for parent in menu.items where parent.hasSubmenu {
+            #expect(parent.toolTip == nil, "\(parent.title)")
+        }
+        let adds = "Adds 4 files: vocals, drums, bass, other."
+        for row in rows {
+            let isOn = row.title.hasPrefix("New Recordings")
+            #expect(row.toolTip == (isOn ? adds : nil), "\(row.title)")
+        }
+        #expect(rows.count { $0.toolTip != nil } == 1)
+        // Nothing beside the tooltip says it, or VoiceOver could say it twice.
+        #expect((menu.items + rows).allSatisfy { $0.accessibilityHelp() == nil && $0.accessibilityLabel() ?? "" != adds })
+        for row in rows where !row.isSeparatorItem {
             // Without an action AppKit can't light a grey row again.
             #expect((row.action != nil) == row.isEnabled, "\(row.title)")
             #expect((row.target != nil) == row.isEnabled, "\(row.title)")
         }
-        // The rows from before have no tooltip that they didn't have.
-        #expect(menu.items.first { $0.identifier?.rawValue == "sourceMicrophone" }?.toolTip == nil)
     }
 
     // MARK: - Beside the panel
@@ -202,9 +213,10 @@ struct StemsMenuEntriesTests {
         if scene == .downloadNotAvailable { #expect(retries.isEmpty) }
 
         // The tooltip is the panel's own line, where nothing else is there.
+        let tips = OverflowMenu.actions(OverflowContext(stems: context.stems)).filter { $0.id == "stems.on" }.map(\.toolTip)
         let adds = panel.map(\.value).filter { $0.hasPrefix("Adds") }
         let namesTheModel = status.settings == .on(.ready) && status.installedModel != nil
-        #expect(adds == (status.settings.text == nil && !namesTheModel ? [row.toolTip] : []))
+        #expect(adds == (status.settings.text == nil && !namesTheModel ? tips : []))
     }
 
     // MARK: - Without Stems
@@ -228,9 +240,9 @@ struct StemsMenuEntriesTests {
         #expect(MenuOutline.everything(OverflowMenu.entries(OverflowContext(stems: nil))) == [
             "# Capture Source",
             "sourceSystemAll | ✓ All System Audio | no tooltip | no key | source",
-            "sourcePerApp | App > | no tooltip | source",
+            "sourcePerApp | App > | source",
             "  (Looking for open apps…)",
-            "sourceMicrophone | Microphone > | no tooltip | source",
+            "sourceMicrophone | Microphone > | source",
             "  (No microphones found)",
             "—",
         ] + app)

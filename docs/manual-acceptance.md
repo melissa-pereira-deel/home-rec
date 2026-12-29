@@ -736,8 +736,9 @@ model is in [`stems-dev.md`](stems-dev.md).
        closes either place
 2. [ ] **VoiceOver, every state.** The panel is one group, "Stems": the switch by
        its label, every line, the buttons, and progress in steps of ten. In the
-       menu: the tick, the grey rows, and "Adds 4 files…" for the row. The line
-       under a recording, with its ✕ as an action
+       menu: the tick and the grey rows. Record whether VoiceOver reads the tip
+       of New Recordings, "Adds 4 files…": once at most, and not on the Stems row.
+       The line under a recording, with its ✕ as an action
 3. [ ] **VoiceOver, what it says by itself.** Turn VoiceOver on. Each sentence is
        heard **once**, unless the step says otherwise. **The three steps marked
        MUST PASS have to pass before Stems ships**: no test can hear VoiceOver.
@@ -806,8 +807,9 @@ model is in [`stems-dev.md`](stems-dev.md).
        app in front. The popover closes, and the window is in front and takes
        Tab at once
 7. [ ] **The menu's looks:** the Stems row lines up with the rows around it, its
-       tick is in the tick column, grey rows look grey, and resting the pointer on
-       the row shows "Adds 4 files: vocals, drums, bass, other."
+       tick is in the tick column, and grey rows look grey. Resting the pointer on
+       the Stems row shows no tip over its submenu; resting it on New Recordings
+       shows "Adds 4 files: vocals, drums, bass, other." and leaves Off in sight
 8. [ ] **The switch in a window that isn't in front:** can you still tell On from
        Off?
 9. [ ] **Tests that open a real popover**, which CI skips. Run them and record the

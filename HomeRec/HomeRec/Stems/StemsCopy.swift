@@ -22,7 +22,7 @@ nonisolated enum StemsCopy {
 
     /// Also the switch's spoken name.
     static let panelLabel = "Split new recordings into stems"
-    /// Also the tooltip of the menu's row.
+    /// Also the tooltip of New Recordings in the menu.
     static let addsFiles = "Adds 4 files: vocals, drums, bass, other."
     /// Before the first download only. Afterwards it is in the switch's tooltip.
     static let noMicrophoneRecordings = "Microphone recordings aren't split."
