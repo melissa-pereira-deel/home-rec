@@ -34,7 +34,8 @@ struct CaptureSourceMenuTests {
         apps: [RunningAppInfo]? = nil,
         selectedAppName: String? = nil,
         devices: [InputDeviceInfo] = [],
-        selectedMicName: String? = nil
+        selectedMicName: String? = nil,
+        stems: StemsMenuSnapshot? = nil
     ) -> OverflowContext {
         OverflowContext(
             selectedSource: selected,
@@ -43,7 +44,8 @@ struct CaptureSourceMenuTests {
             apps: apps,
             selectedAppName: selectedAppName,
             inputDevices: devices,
-            selectedMicName: selectedMicName
+            selectedMicName: selectedMicName,
+            stems: stems
         )
     }
 
@@ -128,8 +130,11 @@ struct CaptureSourceMenuTests {
     /// That is a hierarchy, not two competing selections; macOS renders nested
     /// pickers exactly this way. What would be a real defect is two checkmarks
     /// *side by side* in one menu.
+    ///
+    /// Over the whole menu, where the Stems row can have a tick of its own that
+    /// is no source.
     private func checkedPerLevel(_ context: OverflowContext) -> (root: Int, submenu: Int) {
-        let entries = OverflowMenu.captureSourceEntries(context)
+        let entries = OverflowMenu.entries(context)
         var root = 0
         var submenu = 0
         for entry in entries {
@@ -137,7 +142,7 @@ struct CaptureSourceMenuTests {
             case .action(let action) where action.isSourceRow && action.isChecked:
                 root += 1
             case .submenu(let child):
-                if child.isChecked { root += 1 }
+                if child.isSourceRow, child.isChecked { root += 1 }
                 submenu += child.entries.filter { entry in
                     if case .action(let a) = entry { return a.isSourceRow && a.isChecked }
                     return false
@@ -155,11 +160,12 @@ struct CaptureSourceMenuTests {
             AudioSource.systemAll,
             .app(bundleID: "com.ableton.live"),
             .app(bundleID: "com.notrunning.app")
-        ]
+        ],
+        [nil, .on(.ready, offAsks: false)] as [StemsMenuSnapshot?]
     )
-    func exactlyOneSourceRowIsCheckedPerLevel(_ selected: AudioSource) {
+    func exactlyOneSourceRowIsCheckedPerLevel(_ selected: AudioSource, stems: StemsMenuSnapshot?) {
         let counts = checkedPerLevel(
-            context(selected: selected, apps: apps, selectedAppName: "Some App")
+            context(selected: selected, apps: apps, selectedAppName: "Some App", stems: stems)
         )
         #expect(counts.root == 1)
         // Zero inside when the selection isn't an app at all; never more than one.
