@@ -7,6 +7,10 @@
 //  for that session and says what is happening in the log. How to run it is in
 //  docs/stems-dev.md.
 //
+//  With `-HomeRecStemsDevExampleMode` it does neither: the app offers the
+//  example model instead (`StemsExampleModel`), and the arguments name the file
+//  its pretend download delivers.
+//
 //  Debug builds only, all of it. A shipped app installs nothing but the models
 //  it pins.
 //
@@ -33,10 +37,34 @@ final class StemsDevSession {
         /// No archive was named: Stems follows the user's preference.
         case none
         case install(LocalModelArchive)
+        /// Offer the example model. The archive is what a slow download
+        /// delivers; the other modes need none.
+        case example(StemsExampleModel.Mode, LocalModelArchive?)
         /// They can't be followed, with the reason to log.
         case refused(String)
 
-        init(path: String?, sha256: String?) {
+        init(path: String?, sha256: String?, exampleMode: String? = nil) {
+            guard let exampleMode else {
+                self.init(archivePath: path, sha256: sha256)
+                return
+            }
+            guard let mode = StemsExampleModel.Mode(rawValue: exampleMode) else {
+                self = .refused("the example mode must be slow, fail or missing")
+                return
+            }
+            switch Request(path: path, sha256: sha256) {
+            case .install(let archive):
+                self = .example(mode, archive)
+            case .none where mode == .slow:
+                self = .refused("the slow example needs the archive and its SHA-256")
+            case .none:
+                self = .example(mode, nil)
+            case let other:
+                self = other
+            }
+        }
+
+        private init(archivePath path: String?, sha256: String?) {
             switch (path, sha256) {
             case (nil, nil):
                 self = .none
@@ -71,7 +99,8 @@ final class StemsDevSession {
     init?(defaults: UserDefaults, write: @escaping @MainActor (String) -> Void) {
         let request = Request(
             path: defaults.string(forKey: StemsFeature.devArchivePathDefaultsKey),
-            sha256: defaults.string(forKey: StemsFeature.devArchiveSHA256DefaultsKey)
+            sha256: defaults.string(forKey: StemsFeature.devArchiveSHA256DefaultsKey),
+            exampleMode: defaults.string(forKey: StemsFeature.devExampleModeDefaultsKey)
         )
         guard request != .none else { return nil }
         self.request = request
@@ -88,6 +117,12 @@ final class StemsDevSession {
         return false
     }
 
+    /// The example model to offer in place of the shipped catalog, if asked.
+    var example: (mode: StemsExampleModel.Mode, archive: LocalModelArchive?)? {
+        if case .example(let mode, let archive) = request { return (mode, archive) }
+        return nil
+    }
+
     /// Asks for the install and starts reporting. Call before `models.start()`:
     /// the request then runs as soon as the store has been read.
     func begin(with models: ModelManager, queue: StemJobQueue) {
@@ -100,6 +135,8 @@ final class StemsDevSession {
         case .install(let archive):
             write("Stems is on for this session; takes are split once the model is ready")
             models.installLocalArchive(archive)
+        case .example(let mode, _):
+            write("an example model is offered, mode \(mode.rawValue). Nothing is downloaded, and Stems follows its preference")
         }
         changes = models.objectWillChange.merge(with: queue.objectWillChange).sink { [weak self, weak models, weak queue] _ in
             MainActor.assumeIsolated {

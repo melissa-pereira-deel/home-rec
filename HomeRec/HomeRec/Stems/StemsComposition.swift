@@ -164,11 +164,29 @@ final class StemsComponents {
         }
         self.isStemsWanted = isStemsWanted
 
-        let store = ModelStore(root: ModelStore.root(inAppDataFolder: applicationSupportDirectory))
+        var catalog = environment.catalog
+        var dataFolder = applicationSupportDirectory
+        #if DEBUG
+        // The example has a folder of its own, so that the developer's model
+        // and queue are left as they are.
+        if let example = devSession?.example {
+            catalog = StemsExampleModel.catalog(
+                archiveSHA256: example.archive?.expectedSHA256 ?? StemsExampleModel.noArchiveSHA256)
+            dataFolder = StemsExampleModel.dataFolder(inAppDataFolder: applicationSupportDirectory, mode: example.mode)
+        }
+        #endif
+        let store = ModelStore(root: ModelStore.root(inAppDataFolder: dataFolder))
+        var downloader: any ModelDownloading = ModelDownloader(store: store, environment: environment.download)
+        #if DEBUG
+        if let example = devSession?.example {
+            downloader = StemsExampleDownloader(store: store, mode: example.mode,
+                                                archive: example.archive?.url, clock: environment.clock)
+        }
+        #endif
         let models = ModelManager(
             store: store,
-            catalog: environment.catalog,
-            downloader: ModelDownloader(store: store, environment: environment.download),
+            catalog: catalog,
+            downloader: downloader,
             environment: environment.install,
             notificationCenter: environment.notificationCenter,
             wantsModel: isStemsWanted(),
@@ -181,7 +199,7 @@ final class StemsComponents {
         )
         self.models = models
 
-        let stemsDirectory = StemJobStore.directory(inAppDataFolder: applicationSupportDirectory)
+        let stemsDirectory = StemJobStore.directory(inAppDataFolder: dataFolder)
         processLock = StemsProcessLock(directory: stemsDirectory) {
             Log.stems.notice("Another running copy of the app is using Stems; waiting for it to quit")
         }
