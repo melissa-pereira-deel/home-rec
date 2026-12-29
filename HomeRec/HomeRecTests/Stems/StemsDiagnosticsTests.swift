@@ -143,6 +143,7 @@ struct StemsDiagnosticsTests {
             Row(snapshot: with { $0.installState = .preparing }, line: "Model: none, preparing"),
             Row(snapshot: with { $0.installState = .failed(.offline) }, line: "Model: none, failed (offline)"),
             Row(snapshot: with { $0.installState = .failed(.integrity) }, line: "Model: none, failed (integrity check failed)"),
+            Row(snapshot: with { $0.installState = .failed(.downloadNotAvailable) }, line: "Model: none, failed (download not available)"),
             Row(snapshot: with { _ in }, line: "Last install failure: none"),
             Row(snapshot: with { $0.lastInstallFailure = .other }, line: "Last install failure: other"),
             Row(snapshot: with { _ in }, line: "Queue: unknown"),

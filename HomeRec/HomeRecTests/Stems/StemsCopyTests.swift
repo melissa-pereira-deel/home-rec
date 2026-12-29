@@ -42,6 +42,9 @@ struct StemsCopyTests {
         SettingsRow(status: .on(.failed(.download)), text: "download failed", spoken: "Download failed", retries: true),
         SettingsRow(status: .on(.failed(.noConnection)), text: "no connection", spoken: "No internet connection", retries: true),
         SettingsRow(status: .on(.failed(.notEnoughSpace)), text: "not enough space", spoken: "Not enough disk space", retries: true),
+        // The panel's own item takes "Try again" away.
+        SettingsRow(status: .on(.failed(.downloadNotAvailable)), text: "Download not available",
+                    spoken: "Download not available", retries: true),
     ]
 
     @Test("Each Settings state has the design's words and controls", arguments: settingsRows)
@@ -170,6 +173,7 @@ struct StemsCopyTests {
         (.failed(.noSpace(requiredBytes: 1)), .on(.failed(.notEnoughSpace)), .off),
         (.failed(.integrity), .on(.failed(.download)), .off),
         (.failed(.other), .on(.failed(.download)), .off),
+        (.failed(.downloadNotAvailable), .on(.failed(.downloadNotAvailable)), .off),
     ] as [(ModelInstallState, StemsSettingsStatus, StemsSettingsStatus)])
     func settingsMapping(model: ModelInstallState, wanted: StemsSettingsStatus, notWanted: StemsSettingsStatus) {
         #expect(StemsSettingsStatus(Self.facts(model)) == wanted)
@@ -195,6 +199,7 @@ struct StemsCopyTests {
     @Test("On stays lit from the download through setting up and every failure", arguments: [
         ModelInstallState.downloading(received: 0, total: 1), .preparing, .installed(version: "1"),
         .failed(.offline), .failed(.noSpace(requiredBytes: 1)), .failed(.integrity), .failed(.other),
+        .failed(.downloadNotAvailable),
     ])
     func onStaysLit(_ model: ModelInstallState) {
         #expect(StemsSettingsStatus(Self.facts(model)).isOn == true)

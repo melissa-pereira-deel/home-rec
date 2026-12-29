@@ -50,7 +50,7 @@ struct ModelDownloaderPartsTests {
 
     @Test func everyFailureMapsToTheInstallStateTheRowShows() {
         #expect(ModelDownloadError.offline.installFailure == .offline)
-        #expect(ModelDownloadError.withdrawn.installFailure == .other)
+        #expect(ModelDownloadError.withdrawn.installFailure == .downloadNotAvailable)
         #expect(ModelDownloadError.noSpace(requiredBytes: 7).installFailure == .noSpace(requiredBytes: 7))
         #expect(ModelDownloadError.cancelled.installFailure == nil)
         for integrity in [ModelDownloadError.Integrity.insecureURL, .insecureRedirect, .oversize, .hash, .contentRange] {

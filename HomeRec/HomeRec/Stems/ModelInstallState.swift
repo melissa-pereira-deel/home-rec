@@ -29,14 +29,13 @@ nonisolated enum ModelInstallState: Equatable, Sendable {
 }
 
 /// Why an install failed, at the granularity the UI distinguishes.
-///
-/// A withdrawn download (the host answered 404 or 410) is reported as
-/// `.other`: it offers the same "Try again", and the distinction lives in the
-/// log line rather than in a state the UI would have to explain.
 nonisolated enum ModelInstallFailure: Equatable, Sendable {
     case offline
     case noSpace(requiredBytes: Int64)
     case integrity
+    /// The host answered 404 or 410: it no longer has the file. Apart from
+    /// `.other` because asking again can't help, only an update can.
+    case downloadNotAvailable
     case other
 }
 

@@ -131,14 +131,15 @@ nonisolated enum ModelDownloadError: Error, Equatable, Sendable {
     /// What the install state shows, or `nil` for a cancellation, which
     /// returns to `.notInstalled` rather than showing a failure.
     ///
-    /// A withdrawn asset is `.other`: the row offers the same "Try again",
-    /// and the distinction lives in the log line.
+    /// A withdrawn asset has a status of its own: asking again can't bring it
+    /// back, so the row says the download isn't available.
     var installFailure: ModelInstallFailure? {
         switch self {
         case .offline: .offline
         case .noSpace(let required): .noSpace(requiredBytes: required)
         case .integrity: .integrity
-        case .withdrawn, .other: .other
+        case .withdrawn: .downloadNotAvailable
+        case .other: .other
         case .cancelled: nil
         }
     }

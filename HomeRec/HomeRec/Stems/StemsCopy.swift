@@ -29,6 +29,8 @@ nonisolated enum StemsCopy {
     static let downloadFailed = "download failed"
     static let noConnection = "no connection"
     static let notEnoughSpace = "not enough space"
+    /// Shown and spoken.
+    static let downloadNotAvailable = "Download not available"
     static let tryAgain = "Try again"
 
     static func download(bytes: Int64) -> String { "Download \(size(bytes))" }
