@@ -56,7 +56,9 @@ nonisolated enum ShippedModels {
 
         for model in shipped {
             let name = model.reference
-            if !supported.contains(model.contract) {
+            let isWithdrawn = catalog.revokedModelIDs.contains(model.id)
+            // A withdrawn model is never run again, and deleted by its id alone.
+            if !isWithdrawn, !supported.contains(model.contract) {
                 problems.append("""
                     \(name) has shipped, but its contract "\(model.contract)" is not in supportedIDs any more. Stems \
                     would turn itself Off for everyone who has the model, and recordings that wait would not be split. \
@@ -64,7 +66,7 @@ nonisolated enum ShippedModels {
                     """)
             }
             guard let entry = catalog.entries.first(where: { $0.reference == name }) else {
-                if !catalog.revokedModelIDs.contains(model.id) {
+                if !isWithdrawn {
                     problems.append("""
                         \(name) has shipped, but it is not in the catalog any more and is not withdrawn. Whoever has \
                         it would keep using it. Add "\(model.id)" to revokedModelIDs, or put the entry back.

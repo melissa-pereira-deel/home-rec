@@ -96,12 +96,12 @@ struct ShippedModelsTests {
         #expect(try #require(found.first).hasPrefix("The catalog has 2 entries: first@1.0.0, second@1.0.0."))
     }
 
-    @Test("The contract of a shipped model stays one that this build can run, also once the model is withdrawn")
+    @Test("The contract of a shipped model stays one that this build can run, until the model is withdrawn")
     func missingContract() throws {
         let found = problems([Self.entry], supported: ["another-v1"])
         #expect(found.count == 1)
         #expect(try #require(found.first).contains(#"its contract "cac-stft-htdemucs-v1" is not in supportedIDs any more"#))
-        #expect(problems([], revoked: ["first"], supported: ["another-v1"]).count == 1)
+        #expect(problems([], revoked: ["first"], supported: ["another-v1"]) == [], "it is deleted by its id")
     }
 
     @Test("A model that is in the catalog alone is a problem, and the message has the line to add")
