@@ -160,6 +160,29 @@ struct StemsModelStripTests {
         #expect(status.strip == .downloading(Self.none))
     }
 
+    enum TryAgain: CaseIterable, Sendable { case strip, settings, window, menu }
+
+    /// Its split failed because the model wouldn't load, and it has no Try again
+    /// of its own.
+    @Test("Try again, wherever it is, puts the shown recording that failed with its model back in the queue",
+          arguments: TryAgain.allCases)
+    func putsTheRecordingBack(_ press: TryAgain) async throws {
+        let rig = try await StemsStatusLineRig()
+        defer { rig.cleanUp() }
+        try await rig.showTake(waitingFor: .failedWithItsModel)
+        let take = try #require(rig.take)
+        #expect(rig.queue.status(for: take) == .failed(.engine) && rig.status.recording == .nothing)
+        switch press {
+        case .strip: rig.status.runStripAction()
+        case .settings: rig.status.tryDownloadAgain(in: .settings)
+        case .window: rig.status.tryDownloadAgain(in: .window)
+        case .menu: rig.status.menuRowChosen(.tryAgain) { Issue.record("there was nothing to ask") }
+        }
+        #expect(rig.queue.status(for: take) == .queued)
+        #expect(rig.status.recording == .nothing && rig.status.strip == .downloading(Self.none))
+        await waitUntil("the second download") { rig.downloader.started == 2 }
+    }
+
     // MARK: - The least time
 
     @Test("A next try that fails at once is seen for 0.6 seconds, and only the strip waits for that")

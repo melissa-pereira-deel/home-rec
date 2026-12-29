@@ -822,6 +822,10 @@ final class StemsStatusModel {
     /// last place that Try again was pressed in, unless that place closed
     /// meanwhile: they would be there, unasked for, the next time.
     ///
+    /// The recording on show may have failed because the model wouldn't load. It
+    /// has no line then, and no Try again of its own, and is queued again with
+    /// this one.
+    ///
     /// Where the terms are asked already they stay, and a press elsewhere that
     /// still waits for its answer doesn't take them away: this one came later.
     ///
@@ -833,6 +837,7 @@ final class StemsStatusModel {
     @discardableResult
     func tryDownloadAgain(in place: StemsPlace, whenAsked: @escaping @MainActor () -> Void = {}) -> Task<Void, Never>? {
         guard settings.offersTryAgain else { return nil }
+        if let take, queue.status(for: take) == .failed(.engine) { act { queue.retry(mix: take) } }
         if entryAskedAbout(in: place) != nil {
             placeAwaitingAnswer = nil
             whenAsked()
@@ -919,14 +924,10 @@ final class StemsStatusModel {
 
     /// Try again is for the model, for every recording that waits. The strip has
     /// no room for the terms: where they have to be asked, the window opens with
-    /// them, as from the menu. The recording on show may have failed because the
-    /// model wouldn't load, and is queued again with the same press: it has no
-    /// line, and no button, of its own.
+    /// them, as from the menu.
     func runStripAction() {
         switch stripAction {
-        case .tryAgain:
-            if let take, queue.status(for: take) == .failed(.engine) { act { queue.retry(mix: take) } }
-            tryDownloadAgain(in: .window, whenAsked: showWindow)
+        case .tryAgain: tryDownloadAgain(in: .window, whenAsked: showWindow)
         case .checkForUpdates: checkForUpdates()
         case nil: break
         }
