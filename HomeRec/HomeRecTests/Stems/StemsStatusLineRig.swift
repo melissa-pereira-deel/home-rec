@@ -155,6 +155,14 @@ final class StemsStatusLineRig {
         await waitUntil("the failure") { status.settings.isFailure && news.said.count == news.expected }
     }
 
+    /// The popover keeps the height that something of stems has just freed until
+    /// this wait is over.
+    func letPopoverShrink() async {
+        await waitUntil("the popover's wait") { stripClock.sleeperCount > 0 }
+        stripClock.advance(by: 0.5)
+        await settle()
+    }
+
     /// Hands over an archive that will not extract, and is not tried.
     func stayInSetup() async throws {
         mayInstall.send(false)
@@ -705,6 +713,27 @@ struct RenderedSurface {
         }
         return CGFloat(brightest) / 255
     }
+
+    /// How far a pixel is from the one at `ground`, at the most in any color.
+    private func contrast(_ place: Int, with ground: Int) -> Int {
+        guard let data = rep.bitmapData else { return 0 }
+        return (0..<3).map { abs(Int(data[place + $0]) - Int(data[ground + $0])) }.max() ?? 0
+    }
+
+    /// Where, in the lowest `height` points, something is drawn here and nothing
+    /// in `other`.
+    func ink(inLowest height: CGFloat, notIn other: RenderedSurface) -> [Int] {
+        let first = (rep.pixelsHigh - Int(height * 2)) * rep.bytesPerRow, corner = lowestCorner
+        return stride(from: first, to: corner, by: rep.samplesPerPixel).filter {
+            contrast($0, with: corner) > 60 && other.contrast($0, with: corner) < 6
+        }
+    }
+
+    /// Whether any of `ink` can be seen here.
+    func shows(_ ink: [Int]) -> Bool { ink.contains { contrast($0, with: lowestCorner) > 14 } }
+
+    /// Only ever the ground, or the fill of what is there.
+    private var lowestCorner: Int { (rep.pixelsHigh - 3) * rep.bytesPerRow + 6 * rep.samplesPerPixel }
 
     /// A part of the surface, to compare with the same part of another.
     func part(_ area: CGRect) -> [Data] {

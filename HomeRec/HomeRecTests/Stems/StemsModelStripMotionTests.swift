@@ -24,7 +24,8 @@ struct StemsModelStripMotionTests {
     private static let longest = Duration.milliseconds(350)
 
     /// What is on show from now until every animation is over.
-    private func frames<T>(_ read: () -> T) async -> [T] {
+    private func frames<T>(after change: () -> Void = {}, _ read: () -> T) async -> [T] {
+        change()
         var seen: [T] = []
         let clock = ContinuousClock(), end = clock.now + Self.longest
         repeat {
@@ -119,6 +120,35 @@ struct StemsModelStripMotionTests {
             _ = await frames {}
         }
         #expect(between)
+    }
+
+    @Test("The old words and button are gone before the new ones come: no two sentences through each other",
+          arguments: StemsSurface.allCases, [false, true])
+    func oneSentenceAtATime(_ surface: StemsSurface, reduceMotion: Bool) async throws {
+        let rig = try await StemsStatusLineRig()
+        defer { rig.cleanUp() }
+        try await rig.showStrip(.noConnection)
+        let shown = await UnseenSurface(surface, rig, stems: rig.status, reduceMotion: reduceMotion)
+        defer { shown.close() }
+        let height = StemsModelStripSlot.height(compact: surface == .popover)
+        var both = 0, inBetween = 0
+        for _ in 0..<5 {
+            let failed = shown.render(), started = rig.downloader.started
+            let pictures = await frames(after: { rig.status.runStripAction() }) { shown.render() }
+            let downloading = try #require(pictures.last)
+            let old = failed.ink(inLowest: height, notIn: downloading), new = downloading.ink(inLowest: height, notIn: failed)
+            #expect(failed.shows(old) && downloading.shows(new) && !downloading.shows(old) && !failed.shows(new))
+            both += pictures.filter { $0.shows(old) && $0.shows(new) }.count
+            inBetween += pictures.filter { !$0.isSame(as: failed) && !$0.isSame(as: downloading) }.count
+            await waitUntil("the least time and the download") {
+                rig.stripClock.sleeperCount == 1 && rig.downloader.started == started + 1
+            }
+            rig.stripClock.advance(by: 1)
+            await rig.failDownload(.offline)
+            _ = await frames {}
+        }
+        #expect(both == 0, "both sentences in \(both) pictures")
+        #expect(inBetween > 0, "nothing was seen of the change")
     }
 
     @Test("Opened on a failure, and after a recording, it is there at once", arguments: StemsSurface.allCases)

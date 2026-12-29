@@ -92,13 +92,21 @@ private struct StemsModelStripRow: View {
         ZStack {
             content
                 .id(saying)
-                .transition(.opacity)
+                .transition(isOnScreen ? Self.oneAfterTheOther : .identity)
         }
         .padding(.horizontal, compact ? 16 : GlassSpacing.xl)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(fill)
         .animation(isOnScreen ? GlassMotionToken.quick.resolved(reduceMotion: reduceMotion) : nil, value: saying)
     }
+
+    /// The old words and button go before the new ones come: two sentences seen
+    /// through each other can't be read. Only opacity changes, so this is the
+    /// same with Reduce Motion.
+    private static let oneAfterTheOther = AnyTransition.asymmetric(
+        insertion: .opacity.animation(GlassMotionToken.quick.animation.delay(0.10)),
+        removal: .opacity.animation(GlassMotionToken.press.animation)
+    )
 
     private var fill: Color {
         isFailure ? NoticeTint.amber.opacity(contrast == .increased ? 0.20 : NoticeTint.fillOpacity) : .white.opacity(0.06)
