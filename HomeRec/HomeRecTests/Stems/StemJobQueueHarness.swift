@@ -14,6 +14,7 @@
 
 import Testing
 import Foundation
+import OSLog
 import AVFoundation
 @testable import HomeRec
 
@@ -169,6 +170,7 @@ final class StemJobQueueHarness {
     let saveDirectory: URL
     let stemsDirectory: URL
     let probe: FileSystemProbe
+    private let started = Date()
 
     var modelInstalled = true
     var modelReady = true
@@ -281,6 +283,14 @@ final class StemJobQueueHarness {
             try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: url.path)
         }
         return url.standardizedFileURL
+    }
+
+    /// The stems lines this process has logged about a job since the test began.
+    func logLines(about job: UUID) throws -> [String] {
+        let store = try OSLogStore(scope: .currentProcessIdentifier)
+        return try store.getEntries(at: store.position(date: started))
+            .compactMap { ($0 as? OSLogEntryLog)?.composedMessage }
+            .filter { $0.contains(StemsLogEvent.id(job)) }
     }
 
     func exists(_ url: URL) -> Bool {
