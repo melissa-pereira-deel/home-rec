@@ -2,7 +2,7 @@
 
 Stem separation is not shipped: `StemsFeature.isShipping` is `false`, and a
 Release build contains no way to turn it on. A Debug build can run it from three
-launch arguments, and shows its Settings section and the line under a recording.
+launch arguments (a fourth offers an example model, below), and shows its Settings section and the line under a recording.
 
 | Argument | Value |
 |---|---|
@@ -41,6 +41,42 @@ nothing with Stems until the first has quit, and logs that it is waiting.
 
 Keep the arguments on the command line. Written with `defaults write`, they
 would apply to every later launch, test runs included.
+
+## Try the download without a hosted model
+
+`-HomeRecStemsDevExampleMode` offers "Example model, 48 MB" in Settings, so the
+terms, the Download button and each way a download can end can be seen. Nothing
+is downloaded and no request is made.
+
+| Value | What the download does |
+|---|---|
+| `slow` | takes about 40 s, then installs the archive named by the two arguments above |
+| `fail` | gets a quarter of the way and fails |
+| `missing` | fails at once, as for a file taken off the host |
+
+Pass it with `-HomeRecStemsDevEnabled YES`. `slow` needs the archive and its
+SHA-256. With this argument the app does not install the archive by itself and
+does not turn Stems on: press Download. "Terms" opens `example.com` in your
+browser.
+
+```bash
+open /tmp/homerec-debug/Build/Products/Debug/HomeRec.app --args \
+  -HomeRecStemsDevEnabled YES \
+  -HomeRecStemsDevExampleMode slow \
+  -HomeRecStemsDevArchivePath "$MODEL" \
+  -HomeRecStemsDevArchiveSHA256 "$(shasum -a 256 "$MODEL" | cut -d' ' -f1)"
+```
+
+Each mode keeps its model and queue in `Example/<mode>` inside the Debug data
+folder, apart from your own. After a `slow` run the model stays installed; to
+see the terms again, delete that folder:
+
+```bash
+rm -r ~/Library/Application\ Support/Home\ Rec\ Debug/Example
+```
+
+The Stems choice itself is the Debug app's one preference. An example session
+that finds no model turns it Off.
 
 ## Watch it
 
