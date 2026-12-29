@@ -35,6 +35,8 @@ class MenuBarController: NSObject {
             if stems !== oldValue { fillPopover() }
         }
     }
+    /// The small Stems window. Nil until it is first asked for.
+    private var stemsWindow: StemsWindowController?
 
     init(viewModel: RecorderViewModel) {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
@@ -233,6 +235,24 @@ class MenuBarController: NSObject {
         statusItem.menu = makeOverflowMenu()
         statusItem.button?.performClick(nil)
         statusItem.menu = nil
+    }
+
+    /// Opens the small Stems window under the icon, or brings it forward. Does
+    /// nothing without Stems. For what to ask first, see
+    /// `StemsWindowController.show()`.
+    func showStemsWindow() {
+        stemsWindow = .reusing(stemsWindow, for: stems) { [weak self] in .now(icon: self?.iconFrame) }
+        guard let stemsWindow else { return }
+        // The "•••" menu leaves the popover open, and it would keep the keyboard.
+        if popover.isShown { popover.performClose(nil) }
+        stemsWindow.show()
+    }
+
+    /// The icon on screen, or nil while it is hidden.
+    private var iconFrame: CGRect? {
+        guard let button = statusItem.button, let window = button.window else { return nil }
+        return StemsWindowPlace.shownIcon(window.convertToScreen(button.convert(button.bounds, to: nil)),
+                                          isInMenuBar: statusItem.isVisible, occlusion: window.occlusionState)
     }
 
     private func togglePopover(_ sender: AnyObject?) {
