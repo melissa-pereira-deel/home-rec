@@ -248,12 +248,11 @@ class MenuBarController: NSObject {
         stemsWindow.show()
     }
 
-    /// The icon on screen. Nil while it is hidden: a full menu bar still has a
-    /// window for it, which nobody can see.
+    /// The icon on screen, or nil while it is hidden.
     private var iconFrame: CGRect? {
-        guard statusItem.isVisible, let button = statusItem.button, let window = button.window,
-              window.occlusionState.contains(.visible) else { return nil }
-        return window.convertToScreen(button.convert(button.bounds, to: nil))
+        guard let button = statusItem.button, let window = button.window else { return nil }
+        return StemsWindowPlace.shownIcon(window.convertToScreen(button.convert(button.bounds, to: nil)),
+                                          isInMenuBar: statusItem.isVisible, occlusion: window.occlusionState)
     }
 
     private func togglePopover(_ sender: AnyObject?) {

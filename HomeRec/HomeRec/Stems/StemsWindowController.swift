@@ -28,6 +28,8 @@ final class StemsWindowController: NSObject {
     private(set) var window: NSWindow?
     /// Not the window's `isVisible`, which is always false in a test host.
     private(set) var isOpen = false
+    /// As it was before its content last changed it.
+    private var height: CGFloat = 0
 
     private let place: @MainActor () -> StemsWindowPlace
     private let panel: Panel
@@ -57,7 +59,7 @@ final class StemsWindowController: NSObject {
     }
 
     /// Opens the window under the menu bar icon, or brings it forward where it
-    /// is. It asks nothing: it shows the question that is open for `.window`,
+    /// is, or just above if it hangs below its display. It asks nothing: it shows the question that is open for `.window`,
     /// or else the state.
     ///
     /// For a menu row that asks for something:
@@ -74,23 +76,36 @@ final class StemsWindowController: NSObject {
         guard stems.settings != .hidden else { return }
         let window = window ?? StemsWindow()
         self.window = window
-        if !isOpen { open(window) }
+        if isOpen { keepOffTheBottom(window) } else { open(window) }
         bringForward(window)
     }
 
     func close() { window?.close() }
 
     private func open(_ window: NSWindow) {
-        isOpen = true
         window.delegate = self
         // New each time, so that nothing is left of the last visit. It follows
-        // its content's height from here, with its top edge where it is.
+        // its content's height from here, with its top edge where it is as long
+        // as there is room below.
         let hosting = NSHostingController(rootView: StemsWindowContent(
             stems: stems, panel: panel(stems) { [weak self] in self?.close() }
         ) { [weak self] in self?.close() })
         window.contentViewController = hosting
         window.setContentSize(hosting.view.fittingSize)
         if let origin = place().origin(for: window.frame.size) { window.setFrameOrigin(origin) }
+        height = window.frame.height
+        // Only now: until it is in its place, its size is no reason to move it.
+        isOpen = true
+    }
+
+    /// The buttons are the last thing in the window, and must not end up where
+    /// nobody can press them.
+    private func keepOffTheBottom(_ window: NSWindow) {
+        let frame = window.frame
+        let before = CGRect(x: frame.minX, y: frame.maxY - height, width: frame.width, height: height)
+        height = frame.height
+        let origin = place().raised(frame, on: before)
+        if origin != frame.origin { window.setFrameOrigin(origin) }
     }
 
     /// As the main window and Recover Recordings do it. The app is often not in
@@ -119,6 +134,18 @@ extension StemsWindowController: NSWindowDelegate {
         guard isOpen else { return }
         isOpen = false
         stems.placeDidClose(.window)
+        // Unseen, the controls would go on following every percent of a
+        // download. Not in this turn: the button that closed the window may be
+        // one of them. Opened again before that, the window has new ones.
+        Task { [weak self] in
+            guard let self, !isOpen else { return }
+            window?.contentViewController = nil
+        }
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        guard isOpen, let window else { return }
+        if window.frame.height > height { keepOffTheBottom(window) } else { height = window.frame.height }
     }
 }
 
@@ -193,6 +220,14 @@ nonisolated struct StemsWindowPlace {
                          pointer: NSEvent.mouseLocation)
     }
 
+    /// The icon's rectangle, or nil if nobody can see it: the user has taken it
+    /// out of the menu bar, or the menu bar has no room for it. In the second
+    /// case it still has a window, somewhere, and only AppKit's word that it is
+    /// covered.
+    static func shownIcon(_ frame: CGRect?, isInMenuBar: Bool, occlusion: NSWindow.OcclusionState) -> CGRect? {
+        isInMenuBar && occlusion.contains(.visible) ? frame : nil
+    }
+
     /// From the icon, and from every edge of the display.
     private static let gap: CGFloat = 8
 
@@ -218,5 +253,21 @@ nonisolated struct StemsWindowPlace {
         }
         return CGPoint(x: max(area.minX, min(middle - size.width / 2, area.maxX - size.width)),
                        y: min(area.maxY, max(top, area.minY + size.height)) - size.height)
+    }
+
+    /// The bottom left corner of an open window: where it is, or as much higher
+    /// as it takes to end inside its display. Never so high that its top leaves
+    /// the display, and never moved in any other direction.
+    ///
+    /// - Parameter before: the window before it grew, which tells its display. A
+    ///   window that grows on to the display below has not moved there.
+    func raised(_ frame: CGRect, on before: CGRect) -> CGPoint {
+        func shared(_ display: Display) -> CGFloat {
+            let shared = display.frame.intersection(before)
+            return shared.width * shared.height
+        }
+        guard let display = displays.max(by: { shared($0) < shared($1) }), shared(display) > 0 else { return frame.origin }
+        let missing = display.visibleFrame.minY - frame.minY, room = display.visibleFrame.maxY - frame.maxY
+        return CGPoint(x: frame.minX, y: frame.minY + max(0, min(missing, room)))
     }
 }

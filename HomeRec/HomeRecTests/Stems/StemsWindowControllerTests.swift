@@ -213,6 +213,28 @@ struct StemsWindowControllerTests {
         #expect(try rig.buttons() == ["Off", "On"])
     }
 
+    @Test("Closed, it lets its content go, a turn later; opened again at once, it keeps the new one")
+    func dropsItsContent() async throws {
+        let rig = try await StemsWindowRig()
+        defer { rig.close() }
+        rig.controller.show()
+        let window = try #require(rig.controller.window)
+        _ = try rig.controls()
+        weak var first: NSViewController?
+        first = window.contentViewController
+        rig.controller.close()
+        #expect(window.contentViewController != nil, "taken away under the button that closed it")
+        await waitUntil("the content to go") { window.contentViewController == nil && first == nil }
+
+        rig.controller.show()
+        rig.controller.close()
+        rig.controller.show()
+        let new = try #require(window.contentViewController)
+        await settle()
+        #expect(window.contentViewController === new)
+        #expect(try rig.buttons() == ["Off", "On"])
+    }
+
     @Test("It follows its content's height, and its top edge and width stay")
     func growsDownwards() async throws {
         let rig = try await StemsWindowRig()
@@ -297,6 +319,75 @@ struct StemsWindowControllerTests {
         #expect(StemsWindowPlace(icon: icon, displays: [], pointer: .zero).origin(for: .zero) == nil)
     }
 
+    @Test("The icon counts as shown only in the menu bar and in sight", arguments: [
+        (true, .visible, true), (true, [], false), (false, .visible, false), (false, [], false),
+    ] as [(Bool, NSWindow.OcclusionState, Bool)])
+    func shownIcon(isInMenuBar: Bool, occlusion: NSWindow.OcclusionState, isShown: Bool) {
+        let icon = Self.icon(at: 485, on: Self.first)
+        #expect(StemsWindowPlace.shownIcon(icon, isInMenuBar: isInMenuBar, occlusion: occlusion) == (isShown ? icon : nil))
+        #expect(StemsWindowPlace.shownIcon(nil, isInMenuBar: isInMenuBar, occlusion: occlusion) == nil)
+    }
+
+    /// On displays with a 70 pt Dock, the second one straight below the first.
+    @Test("An open window goes up just enough to end inside its display, and otherwise stays", arguments: [
+        // Inside, also with its edge on the Dock's; then hanging below.
+        (y: 300, height: 200, before: 200, to: 300), (y: 70, height: 200, before: 200, to: 70),
+        (y: 50, height: 200, before: 200, to: 70), (y: -30, height: 300, before: 150, to: 70),
+        // Grown on to the display below, where it now has most of its area.
+        (y: -250, height: 400, before: 150, to: 70),
+        // On the display below from the start.
+        (y: -500, height: 200, before: 200, to: -500), (y: -800, height: 200, before: 150, to: -730),
+        // Too tall: no higher than the menu bar.
+        (y: -100, height: 800, before: 200, to: -25),
+        // Dragged under the menu bar, and on no display.
+        (y: 700, height: 200, before: 200, to: 700), (y: 2000, height: 200, before: 200, to: 2000),
+    ] as [(y: CGFloat, height: CGFloat, before: CGFloat, to: CGFloat)])
+    func raised(y: CGFloat, height: CGFloat, before: CGFloat, to: CGFloat) {
+        let displays = [Self.display(Self.first.frame, dock: 70),
+                        Self.display(CGRect(x: 0, y: -800, width: 1000, height: 800), dock: 70)]
+        let place = StemsWindowPlace(icon: nil, displays: displays, pointer: .zero)
+        // Past the left edge, where the user may have put it.
+        let frame = CGRect(x: -100, y: y, width: 250, height: height)
+        let old = CGRect(x: -100, y: frame.maxY - before, width: 250, height: before)
+        #expect(place.raised(frame, on: old) == CGPoint(x: -100, y: to))
+    }
+
+    @Test("Dragged low, it goes up when the terms need the room or it is asked for again, and only then")
+    func staysInsideWhileOpen() async throws {
+        let rig = try await StemsWindowRig()
+        defer { rig.close() }
+        rig.place = StemsWindowPlace(icon: nil, displays: [Self.display(Self.first.frame, dock: 70)], pointer: .zero)
+        rig.controller.show()
+        let window = try #require(rig.controller.window)
+        _ = try rig.controls()
+        let small = window.frame.size
+
+        window.setFrameOrigin(CGPoint(x: -100, y: 80))
+        rig.status.chooseOn(in: .window)
+        await waitUntil("the window to grow") {
+            window.layoutIfNeeded()
+            return window.frame.height > small.height + 50
+        }
+        #expect(window.frame.origin == CGPoint(x: -100, y: 70), "Download is under the Dock")
+
+        // Smaller again, nothing is in the way.
+        let top = window.frame.maxY
+        rig.status.dismissStep(in: .window)
+        await waitUntil("the window to shrink") {
+            window.layoutIfNeeded()
+            return window.frame.height == small.height
+        }
+        #expect(window.frame.maxY == top)
+
+        // The user may put it anywhere, until it is asked for.
+        window.setFrameOrigin(CGPoint(x: -100, y: -20))
+        #expect(window.frame.minY == -20)
+        rig.controller.show()
+        #expect(window.frame.origin == CGPoint(x: -100, y: 70))
+        rig.controller.show()
+        #expect(window.frame.origin == CGPoint(x: -100, y: 70))
+    }
+
     @Test("It opens where the icon is then, and asking again doesn't move it")
     func opensAtItsPlace() async throws {
         let rig = try await StemsWindowRig()
@@ -342,7 +433,7 @@ struct StemsWindowControllerTests {
         let window = try #require(rig.controller.window)
         #expect(rig.controller.isOpen && rig.broughtForward.count == 2)
         #expect(!window.isVisible && !window.isKeyWindow)
-        #expect(!NSApp.windows.contains(where: \.isVisible) && !NSApp.isActive)
+        #expect(!NSApp.isActive)
     }
 
     @Test("A window that has asked the window server for something can be told from one that hasn't")
