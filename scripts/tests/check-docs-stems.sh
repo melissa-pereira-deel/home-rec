@@ -50,6 +50,9 @@ empty_catalog="static let shipped = ModelCatalog(entries: [], revokedModelIDs: [
 empty_list="static let all: [ShippedModel] = []"
 security_dark="Home Rec makes exactly one kind of network request"
 readme_anchor="Sparkle checks for signed updates"
+runlog_file=docs/manual-acceptance.md
+runlog_template="- Stems: full, 8 GB M1 (MODEL, macOS VERSION) and 16 GB (MODEL, macOS VERSION)"
+runlog_anchor='- Tested source commit: `1111111111111111111111111111111111111111`'
 
 # rewrite FILE PATTERN NEW: replaces what the pattern finds, which must be there once.
 rewrite() {
@@ -78,6 +81,8 @@ to_start() {
   printf '# Changelog\n\n## [Unreleased]\n\n### Fixed\n\n- A take is saved.\n\n## [1.2.0]\n\n### Fixed\n\n- An old take.\n\n## [1.1.3]\n\n### Fixed\n\n- An older take.\n' \
     > "$1/CHANGELOG.md"
   rm -f "$1/HomeRec/HomeRec/Credits.rtf"
+  printf '# Manual acceptance\n\n%s\n\n# Run log\n\n## v%s — a pass, 2026-01-02\n\n%s\n- Tested DMG SHA-256: `%064d`\n\n## v1.2.0 — an older pass, 2026-01-01\n\nIt worked.\n' \
+    "$runlog_template" "$version" "$runlog_anchor" 2 > "$1/$runlog_file"
 }
 
 # The working tree's files in that state, as a git repository with everything
@@ -166,7 +171,10 @@ one_shipped="static let all: [ShippedModel] = [
 
 security_disclosed="Home Rec makes two kinds of network request"
 
-# Everything a shipping flip changes, in one place, as the flip commit would.
+# What the run log says once Stems was tried on real Macs.
+runlog_line="- Stems: full, 8 GB M1 (MacBook Air, macOS 15.7) and 16 GB (Mac mini, macOS 26.6)"
+
+# Everything a shipping release changes, in one place.
 flip_on() {
   replace "$catalog" "$empty_catalog" "$pinned_catalog"
   replace "$shipped_list" "$empty_list" "$one_shipped"
@@ -182,6 +190,8 @@ flip_on() {
 ### Added
 
 - **Stems** — Splits each new recording into four stems."
+  replace "$runlog_file" "$runlog_anchor" "$runlog_anchor
+$runlog_line"
   stage
 }
 
@@ -400,6 +410,61 @@ rm "$case_dir/$security"
 stage
 run_check "$checkdocs"
 expect "and without SECURITY.md" 1 "✗ Stems ships, but SECURITY.md is missing"
+
+# --- the run log -------------------------------------------------------------
+runlog_ok="✓ The newest run-log entry says on which Macs Stems was tried"
+runlog_bad="✗ Stems ships, but the newest run-log entry has no line"
+runlog_unfilled="✗ The Stems line of the newest run-log entry still has the template's words"
+
+# runlog_says NAME TEXT: a shipping tree whose newest entry has TEXT for the line.
+runlog_says() {
+  fresh_copy "$1"
+  flip_on
+  replace "$runlog_file" "$runlog_line" "$2"
+  run_check "$checkdocs"
+}
+
+fresh_copy runlog-full
+flip_on
+run_check "$checkdocs"
+expect "a run log that names the Macs passes" 0 "$runlog_ok" "✗"
+runlog_says runlog-short "- Stems: short, 16 GB (Mac mini, macOS 26.6)"
+expect "so does the short list" 0 "$runlog_ok" "✗"
+
+runlog_says runlog-template-only ""
+expect "the line in the template above the entries is not enough" 1 "$runlog_bad"
+replace "$runlog_file" "$runlog_template" ""
+run_check "$checkdocs"
+expect "nor is no line at all" 1 "$runlog_bad"
+replace "$runlog_file" "It worked." "$runlog_line"
+run_check "$checkdocs"
+expect "nor one in an older entry" 1 "$runlog_bad"
+runlog_says runlog-empty "- Stems: full,  "
+expect "an empty line says nothing" 1 "$runlog_bad"
+runlog_says runlog-other "- Stems: fine, on my Mac"
+expect "nor does one that names neither list" 1 "$runlog_bad"
+runlog_says runlog-placeholders "$runlog_template"
+expect "the template's line has to be filled in" 1 "$runlog_unfilled"
+runlog_says runlog-half-filled "- Stems: full, 8 GB M1 (MacBook Air, macOS 15.7) and 16 GB (Mac mini, macOS VERSION)"
+expect "all of it" 1 "$runlog_unfilled"
+
+fresh_copy runlog-withdrawal
+flip_on
+replace "$catalog" "$pinned_catalog" "$withdrawn_catalog"
+replace "$runlog_file" "$runlog_line" ""
+run_check "$checkdocs"
+expect "a release that only withdraws the model needs no line, and it says why" 0 \
+  "• This release only withdraws a model, so the run log needs no Stems line" "✗"
+fresh_copy runlog-replacement
+flip_on
+replace "$catalog" "], revokedModelIDs: []," "], revokedModelIDs: [\"older\"],"
+replace "$runlog_file" "$runlog_line" ""
+run_check "$checkdocs"
+expect "one that offers a replacement does" 1 "$runlog_bad"
+
+fresh_copy runlog-dark
+run_check "$checkdocs"
+expect "while Stems is off no line is asked for" 0 "• Stems is dark: the run log needs no Stems line yet" "✗"
 
 # --- CHANGELOG while dark ----------------------------------------------------
 fresh_copy changelog-dark
