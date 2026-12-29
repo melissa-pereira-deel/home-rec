@@ -165,6 +165,10 @@ Run this from the clean checkout at the release commit. The gate requires the
 local and published tags to resolve to the checked commit. GitHub's
 `--verify-tag` also requires a published tag.
 
+If this release offers a model for Stems, first check that its file is still at its
+address, with `scripts/stems/verify-model.sh` and that address
+([Offering a model for download](#offering-a-model-for-download)).
+
 ```bash
 scripts/check-docs.sh --release "$VERSION" "$RC_DIR/HomeRec.dmg" &&
   ( set -o pipefail; cd "$RC_DIR" && shasum -a 256 HomeRec.dmg | cmp - HomeRec.dmg.sha256 ) &&
