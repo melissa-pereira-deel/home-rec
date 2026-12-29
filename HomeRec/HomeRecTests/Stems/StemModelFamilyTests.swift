@@ -60,6 +60,15 @@ struct StemModelFamilyContractTests {
     @Test func aModelInOnePieceIsNotStaged() throws {
         #expect(try !contract("homerec.stages", nil).isStaged)
     }
+
+    /// Left out means one piece; there but empty is a mistake in the export, and
+    /// taking it for either would hide that.
+    @Test(arguments: ["", " ", "\n"])
+    func stagesThatNameNothingAreRefused(value: String) {
+        #expect(throws: StemModelContract.Violation.malformedMetadata(.stages)) {
+            try contract("homerec.stages", value)
+        }
+    }
 }
 
 /// The copy that a staged model's every output goes through, against one that

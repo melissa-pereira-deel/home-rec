@@ -258,7 +258,12 @@ nonisolated struct StemModelContract: Equatable, Sendable {
         } else {
             targetRMSDBFS = nil
         }
-        isStaged = metadata[MetadataKey.stages.rawValue] != nil
+        if let stages = metadata[MetadataKey.stages.rawValue] {
+            guard stages.contains(where: { !$0.isWhitespace }) else { throw Violation.malformedMetadata(.stages) }
+            isStaged = true
+        } else {
+            isStaged = false
+        }
 
         self.family = family
         self.sources = sources
