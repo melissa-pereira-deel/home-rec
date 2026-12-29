@@ -159,7 +159,7 @@ expect "the first design's Download button fails" 1 '"Download \(size(bytes))"'
 fresh_copy removed-words-gone
 replace HomeRec/HomeRec/Stems/StemsCopy.swift 'agree = "Agree and Download"' 'agree = "Download"'
 run_check "$checkdocs"
-expect "the button may still be called Download, in its one line" 0 "✓ None of the first Stems design's words are back"
+expect "the button may be called Download, in its one line" 0 "✓ None of the first Stems design's words are back"
 
 # --- flag against the docs ---------------------------------------------------
 fresh_copy flip-complete
@@ -363,9 +363,37 @@ printf '// The stems come later.\nlet seeded = (image.isTemplate, systemAudio)\n
 run_check "$checkdocs"
 expect "a comment, or a word with the letters in it, passes" 0 "✓ Recording code names nothing from stems"
 
+fresh_copy recording-file-trailing
+printf 'let seeded = 1 // The stems come later.\nlet page = "https://a.b" // Also for stems.\n' > "$case_dir/HomeRec/HomeRec/NewRecorder.swift"
+run_check "$checkdocs"
+expect "nor does a comment at the end of a line of code" 0 "✓ Recording code names nothing from stems"
+
+# recording_line NAME CODE: seeds a recording file with one line.
+recording_line() {
+  fresh_copy "$1"
+  printf '%s\n' "$2" > "$case_dir/HomeRec/HomeRec/NewRecorder.swift"
+  run_check "$checkdocs"
+}
+recording_line trailing-after-code 'let seeded = stemQueue.isRunning // Not now.'
+expect "code before such a comment is still read" 1 "HomeRec/HomeRec/NewRecorder.swift:1:"
+recording_line trailing-in-text 'log("a // b", stemQueue.isRunning)'
+expect "so is code after a // in a text" 1 "HomeRec/HomeRec/NewRecorder.swift:1:"
+recording_line trailing-in-nested-text 'log("\(ok ? "a // b" : stemQueue.name)")'
+expect "or in a text inside a text" 1 "HomeRec/HomeRec/NewRecorder.swift:1:"
+recording_line trailing-in-block '/* a // b */ stemQueue.stop()'
+expect "or in a comment that ends before the code" 1 "HomeRec/HomeRec/NewRecorder.swift:1:"
+
 recorder_names quit-drain HomeRecApp.swift "await viewModel?.finishForTermination()" "await viewModel?.finishForTermination()
                                 await stems?.finish()"
 expect "a quit that waits for stems after the take fails" 1 "✗ What Quit waits for refers to stems"
+
+recorder_names quit-drain-comment HomeRecApp.swift "await viewModel?.finishForTermination()" \
+  "await viewModel?.finishForTermination() // Never for stems."
+expect "a comment there that says it doesn't passes" 0 "✓ What Quit waits for names nothing from stems"
+
+recorder_names quit-drain-code HomeRecApp.swift "await viewModel?.finishForTermination()" \
+  "await viewModel?.finishForTermination(); await stems?.finish() // The take first."
+expect "code before a comment there does not" 1 "✗ What Quit waits for refers to stems"
 
 recorder_names quit-delegate AppDelegate.swift "guard let terminationCoordinator else { return .terminateNow }" \
   "guard let terminationCoordinator, stemsComponents == nil else { return .terminateNow }"
@@ -409,6 +437,29 @@ fresh_copy sixth-static-comment
 printf '\n// static var onStems, as a comment\n' >> "$case_dir/HomeRec/HomeRec/OverflowMenu.swift"
 run_check "$checkdocs"
 expect "a comment is not a static" 0 "OverflowMenu has 5 mutable statics"
+
+# menu_static NAME CODE: adds CODE to the menu.
+menu_static() {
+  fresh_copy "$1"
+  replace HomeRec/HomeRec/OverflowMenu.swift "    static var onCheckForUpdates: @MainActor () -> Void = {}" \
+    "    static var onCheckForUpdates: @MainActor () -> Void = {}
+$2"
+  run_check "$checkdocs"
+}
+menu_static sixth-static-computed '    static var isBusy: Bool { false }
+    private static var rows: Int { // = 2
+        2
+    }'
+expect "a computed one keeps nothing, and isn't counted" 0 "OverflowMenu has 5 mutable statics"
+menu_static sixth-static-optional '    static var last: Int? // { a comment }'
+expect "one with neither a value nor a brace is stored" 1 "OverflowMenu has 6 mutable statics, over the 5"
+menu_static sixth-static-observed '    static var last: Int? {
+        // Tells nobody.
+        didSet { print(1) }
+    }'
+expect "and so is one that is only observed" 1 "OverflowMenu has 6 mutable statics, over the 5"
+menu_static sixth-static-second '    static var isBusy: Bool { false }; static var last = 1'
+expect "a stored one after a computed one on its line counts" 1 "OverflowMenu has 6 mutable statics, over the 5"
 
 fresh_copy menu-renamed
 perl -pi -e 's/\bOverflowMenu\b/MoreMenu/g' "$case_dir"/HomeRec/HomeRec/*.swift "$case_dir"/HomeRec/HomeRec/Stems/*.swift

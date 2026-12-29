@@ -167,10 +167,27 @@ else
   printf '%s\n' "$nonthrowing_writes" | sed 's/^/      /'
 fi
 
+# For awk: code(LINE) is LINE without the comment at its end. A line where a "//"
+# might be something else is given back whole, so that no code is ever dropped:
+# the worst that can happen is a false alarm.
+awk_code='
+  function code(line,  i, c, quoted) {
+    if (line ~ /\\\(|"""|#"|\/\*|\*\//) return line
+    for (i = 1; i <= length(line); i++) {
+      c = substr(line, i, 1)
+      if (quoted) { if (c == "\\") i++; else if (c == "\"") quoted = 0 }
+      else if (c == "\"") quoted = 1
+      else if (substr(line, i, 2) == "//" && (i == 1 || substr(line, i - 1, 1) ~ /[ \t]/)) return substr(line, 1, i - 1)
+    }
+    return line
+  }
+'
+
 # The ••• menu keeps five closures in mutable statics, which any code can set and
 # no test can isolate (TD-010). A new row takes what it needs as a parameter, as
 # the Stems row does, so there must never be a sixth. An extension may add one
 # from another file, so every file that declares or extends the menu is counted.
+# A computed one keeps nothing and isn't counted; one with an observer is stored.
 menu_statics_limit=5
 menu_files=()
 while IFS= read -r f; do menu_files+=("$f"); done < <(
@@ -179,8 +196,21 @@ menu_statics=
 if [ "${#menu_files[@]}" -eq 0 ]; then
   bad "No file declares OverflowMenu, so its mutable statics cannot be counted (TD-010)"
 else
-  menu_static_lines=$(grep -HnE '(static|class)[[:space:]]+([a-z]+(\([a-z]+\))?[[:space:]]+)*var[[:space:]]' "${menu_files[@]}" \
-    | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//')
+  menu_static_lines=$(awk "$awk_code"'
+    BEGIN { declares = "(static|class)[ \t]+([a-z]+(\\([a-z]+\\))?[ \t]+)*var[ \t]" }
+    FNR == 1 { opened = "" }
+    { line = code($0) }
+    line ~ /^[ \t]*(\/\/.*)?$/ { next }
+    # The first line inside a brace that ended the line before.
+    opened != "" { if (line ~ /didSet|willSet|\/\*/) print opened; opened = "" }
+    line ~ declares {
+      here = FILENAME ":" FNR ":" $0
+      brace = index(line, "{"); equals = index(line, "=")
+      inside = substr(line, brace + 1)
+      if (!brace || (equals && equals < brace) || inside ~ /didSet|willSet/ || inside ~ declares) print here
+      else if (inside ~ /^[ \t]*$/) opened = here
+    }
+  ' "${menu_files[@]}")
   menu_statics=$(printf '%s' "$menu_static_lines" | grep -c .)
   if [ "$menu_statics" -le "$menu_statics_limit" ]; then
     ok "OverflowMenu has $menu_statics mutable statics (at most $menu_statics_limit, TD-010)"
@@ -334,7 +364,7 @@ fi
 # The words of the first Stems design. A test can only look at the constants it
 # names, so one that came back under a new name would go unseen. Whole string
 # literals, up to the number where they have one: "Download \(" may not come back,
-# and the button that agrees to the terms may still be called Download.
+# and the button that agrees to the terms may be called Download.
 #
 # This reads StemsCopy.swift only. A word written straight into a view or a menu
 # is not seen here.
@@ -665,13 +695,13 @@ pin_gate HomeRec/HomeRec/MenuBarController.swift isSafeToInstall isSafeToInstall
 # "isTemplate" has the letters of "stem" too.
 may_name_stems='AppDelegate|Diagnostics|DiskSpace|HomeRecApp|Log|MenuBarController|MenuBarPopoverView|OverflowContext|OverflowMenu|RecorderView|RecordingControls|DesignSystem/Adapters/SettingsPopover'
 stems_in_recorder=$(find HomeRec/HomeRec -name '*.swift' ! -path '*/Stems/*' ! -path '*/DesignSystem/Vendor/*' \
-  | grep -vE "^HomeRec/HomeRec/($may_name_stems)\\.swift\$" | sort | tr '\n' '\0' | xargs -0 awk '
+  | grep -vE "^HomeRec/HomeRec/($may_name_stems)\\.swift\$" | sort | tr '\n' '\0' | xargs -0 awk "$awk_code"'
   FNR == 1 { reveals = 0 }
   # The one thing the recorder does with them: Show in Finder selects the folder
   # it is handed, long after the take.
   /^    func revealInFinder\(/ { reveals = 1 }
   !reveals && !/^[[:space:]]*\/\// {
-    l = tolower($0); gsub(/system|istemplate/, "", l)
+    l = tolower(code($0)); gsub(/system|istemplate/, "", l)
     if (l ~ /stem/) print FILENAME ":" FNR ":" $0
   }
   /^    }[[:space:]]*$/ { reveals = 0 }
@@ -690,11 +720,11 @@ fi
 # START names nothing from stems. A START that is gone fails.
 stem_free() {
   local file=$1 start=$2 what=$3 hits
-  if ! hits=$(awk -v start="$start" '
+  if ! hits=$(awk -v start="$start" "$awk_code"'
     /^[[:space:]]*\/\// { next }
     !inside && index($0, start) { match($0, /^ */); indent = RLENGTH; first = FNR; inside = 1; found = 1 }
     inside {
-      l = tolower($0); gsub(/system|istemplate/, "", l)
+      l = tolower(code($0)); gsub(/system|istemplate/, "", l)
       if (l ~ /stem/) print FILENAME ":" FNR ":" $0
       match($0, /^ */)
       if (FNR > first && RLENGTH <= indent && $0 ~ /^ *}/) inside = 0
