@@ -734,13 +734,59 @@ model is in [`stems-dev.md`](stems-dev.md).
        its label, every line, the buttons, and progress in steps of ten. In the
        menu: the tick, the grey rows, and "Adds 4 files…" for the row. The line
        under a recording, with its ✕ as an action
-3. [ ] **VoiceOver, what it says by itself**, once each, with another app in front
-       and nothing of Home Rec open: a failed setup with its reason, "Stems setup
-       is finished." and the Off question as it opens. With the terms open in
-       Settings, the license link closes Settings, and it says "The stems terms
-       are waiting in Settings, in the Home Rec window."; the gear then opens them
-       again. Progress is never said by itself, and starting the app with a model
-       installed says nothing
+3. [ ] **VoiceOver, what it says by itself.** Turn VoiceOver on. Each sentence is
+       heard **once**, unless the step says otherwise. **The three steps marked
+       MUST PASS have to pass before Stems ships**: no test can hear VoiceOver.
+
+       Start with `scripts/stems/try-example.sh slow`:
+
+       - [ ] **MUST PASS. Terms, with the browser in front.** Main window, Settings,
+             Set up…, then the license link. Settings closes. Hear "The stems terms
+             are waiting in Settings, in the Home Rec window.", before or among the
+             browser's own speech. Open Settings again: the terms are there, and
+             nothing is announced
+       - [ ] **Terms, closed by you.** Now close Settings with Escape, without
+             following the link. Hear nothing about waiting terms
+       - [ ] **MUST PASS. Finished.** Set up… again, press Agree and Download, close
+             every window and go to another app. After about 40 seconds hear "Stems
+             setup is finished.", and no percentages before it
+       - [ ] **Launch, with the model installed.** Quit, and start it again with the
+             `open` command that `scripts/stems/try-example.sh --dry-run slow` prints
+             last (without `--dry-run` the script would remove the model). Hear
+             nothing about Stems
+       - [ ] **Off question, from the menu.** On battery, make two recordings of more
+             than 10 seconds and close every window. Choose Split into Stems →
+             Off…. Hear, in this order: "2 recordings aren't split yet. If you turn
+             this off, they can't be split later.", the window "Stems", "Keep on,
+             button". Choose Off… again with the window open: the question is said
+             again, once
+       - [ ] **Off question, in Settings.** Press Keep on, then the switch in
+             Settings: the question, then "Keep on, button". Press Turn off: that
+             Stems is off isn't announced
+
+       Quit, and start `scripts/stems/try-example.sh fail`:
+
+       - [ ] **MUST PASS. Failed.** Agree and download, close every window and go to
+             another app. After about 10 seconds hear "Stems download failed."
+             Choose Try Again in the menu: the same, once more
+       - [ ] **Failed, with Settings open** and the VoiceOver cursor on the status
+             words. Try again. If VoiceOver also reads the changed words by itself,
+             record it
+       - [ ] **Failed during a recording.** Try again, and start recording All System
+             Audio at once, for 20 seconds or more. Hear nothing about Stems until
+             you stop, then "Stems download failed." Play the file: **that sentence
+             is not in it**
+
+       Quit, and start `scripts/stems/try-example.sh missing`:
+
+       - [ ] **Not available.** Agree and download. Hear "Stems download not
+             available. Check for an update to Home Rec."
+
+       No example gives "No internet connection." or "Not enough disk space." after
+       "Stems download failed."; tests cover those words. *Known limit:* a sentence
+       that VoiceOver is already speaking when you press Record can be heard at the
+       start of that recording. The Off question and the waiting terms are said
+       during a recording too, because you have just asked for them
 4. [ ] **Where the window opens:** under the icon on a second display · with the
        icon hidden by a full menu bar, in the middle of the display with the
        pointer · with a menu bar that hides itself · over a full-screen app ·
