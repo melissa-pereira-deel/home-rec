@@ -717,8 +717,7 @@ struct StemsStatusModelWiringTests {
     }
 
     /// How Stems is taken back once people have a model: an update that offers
-    /// none and withdraws theirs, with the feature still in it. An update
-    /// without the feature would leave the model on their Macs.
+    /// none and withdraws theirs, with the feature still in it.
     @Test("An update that withdraws the model removes it, turns Stems off and leaves nothing of it but the finished files")
     func withdrawn() async throws {
         let rig = try await rigWithStemsOn()
@@ -773,6 +772,24 @@ struct StemsStatusModelWiringTests {
         #expect(rig.stemsFolders.count == 1)
         #expect(offer.server.requests.count == 1)
         #expect(rig.announced == announced)
+    }
+
+    /// The wrong way back, and why: with the feature off nothing of Stems runs at
+    /// launch, the clean-up included. The model stays on people's Macs, and
+    /// Stems is On again by itself in the next update that has the feature.
+    @Test("An update with the feature off leaves the withdrawn model where it is, and Stems turned on")
+    func switchedOffInstead() async throws {
+        let rig = try await rigWithStemsOn()
+        defer { Task { await rig.tearDown() } }
+        let offer = try #require(rig.offer)
+        await rig.startNextLaunch()
+        rig.catalog = ModelCatalog(entries: [], revokedModelIDs: [offer.entry.id])
+        rig.compose(isEnabled: false)
+        rig.delegate.connectStems(to: rig.recorder)
+        await settle()
+        #expect(rig.delegate.stemsComponents == nil)
+        #expect(rig.names(in: rig.modelsFolder)?.contains(offer.entry.id) == true)
+        #expect(rig.storedPreference == true)
     }
 
     @Test("In a developer session On is lit with nothing stored, and Off turns it off")
