@@ -2,7 +2,9 @@
 
 Stem separation is not shipped: `StemsFeature.isShipping` is `false`, and a
 Release build contains no way to turn it on. A Debug build can run it from three
-launch arguments (a fourth offers an example model, below), and shows its Settings section and the line under a recording.
+launch arguments; a fourth offers an example model, below. It then shows the
+Stems row of the ••• menu with its small window, the Stems panel in Settings, and
+the line under a recording.
 
 | Argument | Value |
 |---|---|
@@ -50,8 +52,16 @@ would apply to every later launch, test runs included.
 
 `-HomeRecStemsDevExampleMode` offers "Example model", 48 MB, so the terms, the
 Download button and each way a download can end can be seen. Nothing is
-downloaded and no request is made. Open Settings in the main window and press
-On to reach the terms.
+downloaded and no request is made. One command builds the app and starts it,
+beginning with Stems off and no model:
+
+```bash
+scripts/stems/try-example.sh slow      # or fail, or missing
+```
+
+It stops if Home Rec Debug is running, and `--dry-run` prints what it would do.
+To reach the terms, choose Split into Stems → "New Recordings…" in the ••• menu,
+or press "Set up…" in Settings, in the main window.
 
 | Value | What the download does |
 |---|---|
@@ -60,10 +70,11 @@ On to reach the terms.
 | `missing` | fails at once, as for a file taken off the host: "Download not available" |
 
 With this argument the app does not install the archive by itself and does not
-turn Stems on: press Download. The terms link opens `example.com` in your
-browser.
+turn Stems on: press "Agree and Download 48 MB". The terms link opens
+`example.com` in your browser.
 
-Build first, from the repository's folder:
+The long form, for another archive or a build of your own. Build first, from the
+repository's folder:
 
 ```bash
 xcodebuild build -project HomeRec/HomeRec.xcodeproj -scheme HomeRec \
@@ -111,7 +122,8 @@ audio or an app (not the microphone), with the Mac on mains power.
 A `slow` run that finished leaves its model installed, so the terms are not
 asked again, also when you run `slow` with another archive: the old model
 stays. To see the terms again, or to change the archive, quit the app and delete
-that mode's folder:
+that mode's folder, as the script does. It holds the model and the queue, and no
+recordings:
 
 ```bash
 rm -r ~/Library/Application\ Support/Home\ Rec\ Debug/Example/slow

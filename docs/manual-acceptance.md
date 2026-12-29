@@ -644,15 +644,21 @@ an **example model**: a pretend download of 40 seconds that uses no internet. Th
 four files it makes are there to be counted, not listened to: they are not really
 separated.
 
-The app to use is **Home Rec Debug**. Quit it before each start, or the old one
-just comes forward. The **icon** below is its icon in the menu bar at the top of
-the screen. macOS may ask for Screen Recording access before the first recording:
-allow it.
+The app to use is **Home Rec Debug**. The three commands below build it and start
+it. Paste one into Terminal, in the folder of the Home Rec project, and press
+Return. The first one takes a few minutes. Before each, finish your recording and
+quit Home Rec Debug; if you forget, the command says so and does nothing. Quit
+your normal Home Rec too, so that there is only one icon to look for.
 
-**Start A, the normal one**, with no example model on this Mac from an earlier
-try:
+The **icon** below is the app's icon in the menu bar at the top of the screen.
+macOS may ask for Screen Recording access before the first recording: allow it.
 
-> _One command goes here: start the example that downloads, from the beginning._
+**Start A, the normal one.** It always begins from the beginning: it removes the
+example model of an earlier try, and never your recordings.
+
+```bash
+scripts/stems/try-example.sh slow
+```
 
 1. [ ] **Find it.** Click the icon, then **•••**. Close that, and right-click the
        icon. Both menus have **Split into Stems**, in the same place: after the
@@ -691,7 +697,9 @@ try:
 
 **Start B, a download that fails:**
 
-> _One command goes here: start the example that fails._
+```bash
+scripts/stems/try-example.sh fail
+```
 
 8. [ ] **Read the words.** Choose New Recordings… and agree. After about 10
        seconds the window says **Download failed**, with **Try again**. Look at
@@ -700,7 +708,9 @@ try:
 
 **Start C, a file that is gone:**
 
-> _One command goes here: start the example whose file is missing._
+```bash
+scripts/stems/try-example.sh missing
+```
 
 9. [ ] **Read the words.** Do the same. The window says at once **Download not
        available**. There is no Try again. Rest the pointer on those words: a tip
