@@ -139,7 +139,7 @@ struct StemsStepTests {
             installed: StemsSettingsRig.receipt(name: "Model", publisher: "Maker", termsURL: url))
         defer { installed.cleanUp() }
         installed.status.chooseOn(in: .settings)
-        #expect(installed.status.installedModel?.termsURL == url)
+        #expect(installed.status.installedModel?.termsURL == (opens ? url : nil))
         installed.status.openInstalledTerms()
         #expect(installed.openedURLs == (opens ? [url] : []))
     }

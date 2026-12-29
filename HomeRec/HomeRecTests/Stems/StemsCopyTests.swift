@@ -88,20 +88,11 @@ struct StemsCopyTests {
         (StemsCopy.spokenFailed, "Failed"),
     ]
 
-    /// With the menu's own words, as the first design had them.
-    private static let removed = [
-        "stems", "On", "Splits each new recording into vocals, drums, bass and other, on this Mac.", "Read the terms",
-        "setting up…", "download failed", "no connection", "not enough space", "downloading 34%",
-        "Another recording's stems are being made first.", "Cancel download", "Off. Download available, 48 megabytes",
-        "Download 48 MB", "Download 48 megabytes",
-    ]
-
-    @Test("Every word is the approved one, and none of the first design's is left")
+    /// That none of the first design's words is back, whatever its name, is for
+    /// `scripts/check-docs.sh`: only that sees all of the file.
+    @Test("Every word is the approved one")
     func everyWord() {
-        for (word, approved) in Self.words {
-            #expect(word.replacing("\u{a0}", with: " ") == approved)
-            #expect(!Self.removed.contains(approved))
-        }
+        for (word, approved) in Self.words { #expect(word.replacing("\u{a0}", with: " ") == approved) }
     }
 
     /// Off keeps nothing for later, and On looks back for nothing: which
@@ -177,6 +168,10 @@ struct StemsCopyTests {
         #expect(model(nil, nil, nil) == nil)
         #expect(model(nil, "Maker", url) == nil && model("Model", nil, url) == nil && model("Model", "Maker", nil) == nil)
         #expect(model("", "Maker", url) == nil && model("Model", "", url) == nil)
+        // A link that opens nothing is no link.
+        for address in ["http://example.com/terms", "file:///etc/hosts", "terms.html"] {
+            #expect(model("Model", "Maker", URL(string: address)) == nil, "\(address)")
+        }
     }
 
     @Test("The Off question counts the recordings it is about, and says what they lose", arguments: [

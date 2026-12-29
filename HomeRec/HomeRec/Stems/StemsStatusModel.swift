@@ -156,11 +156,12 @@ nonisolated struct StemsInstalledModel: Equatable, Sendable {
     let termsURL: URL
 
     /// Nil for a receipt that doesn't have all of it: one from before the facts
-    /// were kept, or of a developer's own archive.
+    /// were kept, or of a developer's own archive. Nor for one whose terms are at
+    /// an address that would not be opened: its link would do nothing.
     init?(_ receipt: ModelReceipt) {
         guard let name = receipt.displayName, !name.isEmpty,
               let publisher = receipt.publisher, !publisher.isEmpty,
-              let termsURL = receipt.termsURL else { return nil }
+              let termsURL = receipt.termsURL, termsURL.scheme?.lowercased() == "https" else { return nil }
         credit = StemsCopy.credit(model: name, publisher: publisher)
         self.termsURL = termsURL
     }
