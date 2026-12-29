@@ -59,6 +59,10 @@ struct StemsAnnouncementTests {
         for (before, _) in Self.ends {
             let old = Moment(settings: before, awaitsSetup: true)
             #expect(StemsAnnouncement.due(from: old, to: Moment(settings: status, awaitsSetup: true)) == [news].compactMap { $0 })
+            // While a recording's file is open.
+            let held = Moment(settings: status, awaitsSetup: true, isSetupNewsHeld: true)
+            #expect(StemsAnnouncement.due(from: old, to: held).isEmpty)
+            #expect(held.isSetupStillToTell == (news != nil || Moment(settings: status, awaitsSetup: true).isSetupStillToTell))
             // As after a launch, or a warm-up.
             #expect(StemsAnnouncement.due(from: Moment(settings: before), to: Moment(settings: status)).isEmpty)
         }
@@ -70,37 +74,42 @@ struct StemsAnnouncementTests {
         case .notKnownYet: "notKnownYet"
         default: "over"
         }
-        #expect(Moment(settings: status, awaitsSetup: true).isSetupGoingOn == isGoingOn.contains(name))
-        #expect(!Moment(settings: status).isSetupGoingOn)
+        #expect(Moment(settings: status, awaitsSetup: true).isSetupStillToTell == isGoingOn.contains(name))
+        #expect(!Moment(settings: status, isSetupNewsHeld: true).isSetupStillToTell)
     }
 
-    @Test("The Off question is news when it appears, and not when it moves or its number changes")
-    func appearingQuestion() {
-        func moment(_ step: StemsStep?, _ count: Int = 2) -> Moment {
-            Moment(settings: .on(.ready), step: step, unfinishedCount: count)
+    @Test("The Off question is news each time Off asks it, in the same place or the other, and not when its number changes")
+    func askedQuestion() {
+        func moment(_ step: StemsStep?, asked times: Int, _ count: Int = 2, held: Bool = false) -> Moment {
+            Moment(settings: .on(.ready), isSetupNewsHeld: held, step: step, unfinishedCount: count, timesOffAsked: times)
         }
         let inSettings = StemsStep(place: .settings, kind: .offQuestion), inWindow = StemsStep(place: .window, kind: .offQuestion)
         let terms = StemsStep(place: .settings, kind: .terms(Self.entry))
         for asked in [inSettings, inWindow] {
-            #expect(StemsAnnouncement.due(from: moment(nil), to: moment(asked)) == [.offQuestion(count: 2)])
-            #expect(StemsAnnouncement.due(from: moment(terms), to: moment(asked)) == [.offQuestion(count: 2)])
-            #expect(StemsAnnouncement.due(from: moment(asked), to: moment(asked, 1)).isEmpty)
-            #expect(StemsAnnouncement.due(from: moment(asked), to: moment(nil)).isEmpty)
+            for before in [nil, terms, inSettings, inWindow] {
+                #expect(StemsAnnouncement.due(from: moment(before, asked: 1), to: moment(asked, asked: 2)) == [.offQuestion(count: 2)])
+            }
+            #expect(StemsAnnouncement.due(from: moment(nil, asked: 0), to: moment(asked, asked: 1, held: true)) == [.offQuestion(count: 2)])
+            #expect(StemsAnnouncement.due(from: moment(asked, asked: 1), to: moment(asked, asked: 1, 1)).isEmpty)
+            #expect(StemsAnnouncement.due(from: moment(asked, asked: 1), to: moment(nil, asked: 1)).isEmpty)
         }
-        #expect(StemsAnnouncement.due(from: moment(inSettings), to: moment(inWindow)).isEmpty)
-        #expect(StemsAnnouncement.due(from: moment(nil), to: moment(terms)).isEmpty)
+        // Over before it could be shown: the last recording was just finished.
+        #expect(StemsAnnouncement.due(from: moment(nil, asked: 0), to: moment(nil, asked: 1)).isEmpty)
+        #expect(StemsAnnouncement.due(from: moment(nil, asked: 0), to: moment(terms, asked: 0)).isEmpty)
     }
 
-    @Test("Terms that wait are news once the browser has closed Settings over them, and only Settings")
+    @Test("Terms that wait are news each time the browser closes Settings over them, and only Settings")
     func waitingTerms() {
-        func moment(_ step: StemsStep?, isClosed: Bool = true) -> Moment {
-            Moment(settings: .off, step: step, hasBrowserClosedSettings: isClosed)
+        func moment(_ step: StemsStep?, hidden times: Int) -> Moment {
+            Moment(settings: .off, isSetupNewsHeld: true, step: step, timesTermsHidden: times)
         }
         let terms = StemsStep(place: .settings, kind: .terms(Self.entry))
-        #expect(StemsAnnouncement.due(from: moment(terms, isClosed: false), to: moment(terms)) == [.termsWaitInSettings])
-        #expect(StemsAnnouncement.due(from: moment(terms), to: moment(terms)).isEmpty)
+        for times in 0...1 {
+            #expect(StemsAnnouncement.due(from: moment(terms, hidden: times), to: moment(terms, hidden: times + 1)) == [.termsWaitInSettings])
+        }
+        #expect(StemsAnnouncement.due(from: moment(terms, hidden: 1), to: moment(terms, hidden: 1)).isEmpty)
         for step in [nil, StemsStep(place: .window, kind: .terms(Self.entry)), StemsStep(place: .settings, kind: .offQuestion)] {
-            #expect(!StemsAnnouncement.due(from: moment(terms, isClosed: false), to: moment(step)).contains(.termsWaitInSettings))
+            #expect(!StemsAnnouncement.due(from: moment(terms, hidden: 0), to: moment(step, hidden: 1)).contains(.termsWaitInSettings))
         }
     }
 
@@ -261,25 +270,29 @@ struct StemsAnnouncementTests {
             rig.status.chooseOff(in: place)
             #expect(rig.announced == [Self.twoWait])
 
-            // On show in a second place, asked again, and with another number.
+            // Off again, where it asks and in the other place: the user asks.
             rig.status.chooseOff(in: place)
+            #expect(rig.announced == [Self.twoWait, Self.twoWait])
             rig.status.chooseOff(in: Self.other(than: place))
+            #expect(rig.announced == Array(repeating: Self.twoWait, count: 3))
+            // Another number, and read again: nobody asked.
             await settle()
+            rig.status.refresh()
             try await rig.finish(rig.queue.jobs[0], with: .done(folder: rig.harness.saveDirectory))
             #expect(rig.status.unfinishedCount == 1 && rig.status.isAskingOff(in: Self.other(than: place)))
-            #expect(rig.announced == [Self.twoWait])
+            #expect(rig.announced.count == 3)
 
             // Kept on, it can be asked again. That is news, and Off isn't.
             rig.status.dismissStep(in: Self.other(than: place))
             rig.status.chooseOff(in: place)
             let one = "1 recording isn't split yet. If you turn this off, it can't be split later."
-            #expect(rig.announced == [Self.twoWait, one])
+            #expect(rig.announced.dropFirst(3) == [one])
             rig.status.placeDidClose(place)
             rig.status.chooseOff(in: place)
             rig.status.confirmOff()
             await settle()
             #expect(rig.status.settings == .off)
-            #expect(rig.announced == [Self.twoWait, one, one])
+            #expect(rig.announced.dropFirst(3) == [one, one])
         }
 
         let rig = try await StemsSettingsRig()
@@ -349,7 +362,7 @@ struct StemsAnnouncementTests {
 
     /// The panel gives Keep on the keyboard, and VoiceOver reads what has it. If
     /// the button carried the question too, it would be heard twice.
-    @Test("Off… in the menu: said once, before the window shows it, and no control in it repeats it")
+    @Test("Off… in the menu: said once for each click, before the window shows it, and no control in it repeats it")
     func questionFromTheMenu() async throws {
         let rig = try await StemsSettingsRig.showing(.on)
         defer { rig.cleanUp() }
@@ -371,10 +384,13 @@ struct StemsAnnouncementTests {
         let buttons = panel.spoken.filter { !$0.hasPrefix("text ") }
         #expect(buttons.contains("button Keep on"))
         #expect(!buttons.contains { $0.contains("split yet") || $0.contains("If you turn this off") })
-        // Again, over the open window.
-        choose()
         await settle()
         #expect(rig.announced == [Self.twoWait])
+        // Again, over the window that asks already: heard again, not only
+        // "Stems, Keep on".
+        choose()
+        await settle()
+        #expect(rig.announced == [Self.twoWait, Self.twoWait])
     }
 
     // MARK: - Never said
@@ -399,16 +415,39 @@ struct StemsAnnouncementTests {
         #expect(rig.announced.isEmpty)
     }
 
-    /// `post` is a stand-in: the app's own would reach VoiceOver.
-    @Test("The app says it so that nothing cuts it short, and a test host says nothing")
+    /// What the app's own way out hands to macOS. The last step, macOS's own, is
+    /// for a person with VoiceOver on: nothing here may make a sound.
+    private func posted(in context: LaunchContext = .app, by body: () -> Void) -> [AttributedString] {
+        let door = Door()
+        StemsAnnouncement.Voice.$current.withValue(.init(context: context, post: { door.posted.append($0) })) { body() }
+        return door.posted
+    }
+
+    @MainActor
+    private final class Door { var posted: [AttributedString] = [] }
+
+    @Test("What the app announces with reaches VoiceOver's door, not to be cut short, and a test host says nothing")
     func sayingIt() {
-        #expect(LaunchContext.current == .testHost)
-        var posted: [AttributedString] = []
-        StemsAnnouncement.say("Words.", post: { posted.append($0) })
-        #expect(posted.isEmpty)
-        StemsAnnouncement.say("Words.", in: .app, post: { posted.append($0) })
-        #expect(posted.map { String($0.characters) } == ["Words."])
-        #expect(posted.first?.accessibilitySpeechAnnouncementPriority == .high)
+        let said = posted { StemsEnvironment().announce("Words.") }
+        #expect(said.map { String($0.characters) } == ["Words."])
+        #expect(said.first?.accessibilitySpeechAnnouncementPriority == .high)
+        #expect(posted(in: .testHost) { StemsEnvironment().announce("Words.") }.isEmpty)
+        #expect(StemsAnnouncement.Voice.current.context == .testHost, "this process could speak")
+    }
+
+    /// `NSApp` can't be active here, so its one method is replaced and put back
+    /// before anything else on the main actor can run.
+    @Test("Whether Home Rec is in front is what AppKit says", arguments: [true, false])
+    func isInFront(answer: Bool) throws {
+        let method = try #require(class_getInstanceMethod(NSApplication.self, #selector(getter: NSApplication.isActive)))
+        let replacement: @convention(block) (AnyObject) -> Bool = { _ in answer }
+        let implementation = imp_implementationWithBlock(replacement)
+        let original = method_setImplementation(method, implementation)
+        defer {
+            method_setImplementation(method, original)
+            imp_removeBlock(implementation)
+        }
+        #expect(StemsEnvironment().isAppActive() == answer)
     }
 }
 

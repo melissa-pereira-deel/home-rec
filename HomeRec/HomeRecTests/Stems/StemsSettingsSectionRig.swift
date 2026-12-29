@@ -218,6 +218,7 @@ final class StemsSettingsRig {
             audioSource: MockAudioSourceProviding(), installLocation: MockInstallLocationProviding(.applications),
             defaults: defaults, notificationCenter: NotificationCenter()
         )
+        status.bind(recordingGate: isFileClosed.eraseToAnyPublisher(), isQuitting: { [answers] in answers.isQuitting })
         status.follow(lastRecording: Empty<URL?, Never>())
         if launches {
             models.start()
@@ -248,6 +249,7 @@ final class StemsSettingsRig {
     func makeStatus(over queue: StemJobQueue,
                     lastRecording: some Publisher<URL?, Never> = Empty<URL?, Never>()) -> StemsStatusModel {
         let status = Self.makeStatus(models, queue, answers)
+        status.bind(recordingGate: isFileClosed.eraseToAnyPublisher(), isQuitting: { [answers] in answers.isQuitting })
         status.follow(lastRecording: lastRecording)
         status.refresh()
         return status

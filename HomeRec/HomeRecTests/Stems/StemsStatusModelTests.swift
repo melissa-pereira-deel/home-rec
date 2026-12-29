@@ -49,6 +49,7 @@ private final class LineRig {
             isAppActive: { true },
             announce: { Issue.record("announced: \($0)") }
         )
+        status.bind(recordingGate: Just(true).eraseToAnyPublisher(), isQuitting: { false })
         status.follow(lastRecording: lastRecording)
         lastRecording.send(url)
         await queue.load()

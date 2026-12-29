@@ -441,9 +441,13 @@ final class StemsStatusModel {
     /// The model the user agreed to since launch. Try again asks no second time
     /// for it, and never starts any other without asking.
     @ObservationIgnored private var agreedTo: ModelEntry?
-    /// Both as in `StemsAnnouncement.Moment`.
+    /// These three as in `StemsAnnouncement.Moment`.
     @ObservationIgnored private var awaitsSetup = false
-    @ObservationIgnored private var hasBrowserClosedSettings = false
+    @ObservationIgnored private var timesOffAsked = 0
+    @ObservationIgnored private var timesTermsHidden = 0
+    @ObservationIgnored private var isRecordingFileOpen = true
+    @ObservationIgnored private var isQuitting: @MainActor () -> Bool = { false }
+    @ObservationIgnored private var recordingGateCancellable: AnyCancellable?
     /// How things were when it was last decided whether to announce something.
     @ObservationIgnored private var lastMoment = StemsAnnouncement.Moment()
     /// The job of the recording on show was last seen waiting or running.
@@ -481,6 +485,28 @@ final class StemsStatusModel {
         lastRecording.sink { [weak self] url in
             MainActor.assumeIsolated { self?.show(url) }
         }.store(in: &subscriptions)
+    }
+
+    /// Keeps how a setup ended to itself while a recording's file is open:
+    /// VoiceOver would be heard in it. Pass
+    /// `RecorderViewModel.allowsProcessTerminationPublisher` as it is, with no
+    /// `receive(on:)`, which would let something be said after a take had
+    /// begun. Until the first value a file counts as open.
+    ///
+    /// In the recorder's own turn this only takes note. The rest is a turn
+    /// later, when the next recording may have begun already.
+    ///
+    /// - Parameter isQuitting: a recording that Quit closes opens the gate too,
+    ///   and nothing is said then.
+    func bind(recordingGate: AnyPublisher<Bool, Never>, isQuitting: @escaping @MainActor () -> Bool) {
+        self.isQuitting = isQuitting
+        recordingGateCancellable = recordingGate.sink { [weak self] isOpen in
+            MainActor.assumeIsolated {
+                self?.isRecordingFileOpen = !isOpen
+                guard isOpen else { return }
+                Task { [weak self] in self?.announceNews() }
+            }
+        }
     }
 
     // MARK: Following
@@ -576,21 +602,14 @@ final class StemsStatusModel {
 
     // MARK: Announcing
 
-    /// Has VoiceOver say what is new since the last call. To be called after
-    /// every change of what a `Moment` holds, or a question that ends and is
-    /// asked again would look like one that stayed.
+    /// Has VoiceOver say what is new since the last call.
     private func announceNews() {
-        var now = StemsAnnouncement.Moment(
-            settings: settings, awaitsSetup: awaitsSetup, step: step, unfinishedCount: unfinishedCount,
-            hasBrowserClosedSettings: hasBrowserClosedSettings
+        let now = StemsAnnouncement.Moment(
+            settings: settings, awaitsSetup: awaitsSetup, isSetupNewsHeld: isRecordingFileOpen || isQuitting(), step: step,
+            unfinishedCount: unfinishedCount, timesOffAsked: timesOffAsked, timesTermsHidden: timesTermsHidden
         )
         let news = StemsAnnouncement.due(from: lastMoment, to: now)
-        // Each is over once it has been told, or has ended some other way: the
-        // next setup and the next terms are news of their own.
-        awaitsSetup = now.isSetupGoingOn
-        hasBrowserClosedSettings = now.areTermsWaiting
-        now.awaitsSetup = awaitsSetup
-        now.hasBrowserClosedSettings = hasBrowserClosedSettings
+        awaitsSetup = now.isSetupStillToTell
         lastMoment = now
         for announcement in news { announce(announcement.words) }
     }
@@ -619,7 +638,6 @@ final class StemsStatusModel {
     func dismissStep(in place: StemsPlace) {
         guard step?.place == place else { return }
         step = nil
-        announceNews()
     }
 
     /// `place` closed, in whatever way. Its question ends with it, unanswered,
@@ -635,12 +653,11 @@ final class StemsStatusModel {
             // calls the app inactive.
             Task {
                 guard !isAppActive() else { return }
-                hasBrowserClosedSettings = true
+                timesTermsHidden += 1
                 announceNews()
             }
         } else {
             self.step = nil
-            announceNews()
         }
     }
 
@@ -672,6 +689,7 @@ final class StemsStatusModel {
             // The queue is asked, not `unfinishedCount`, which is a turn behind.
             if isOn, !queue.unfinishedJobs.isEmpty {
                 ask(.offQuestion, in: place)
+                timesOffAsked += 1
             } else {
                 turnOff()
             }
@@ -745,7 +763,6 @@ final class StemsStatusModel {
             let terms = StemsStep.Kind.terms(entry)
             guard terms.hasReason(with: models.state, unfinishedJobs: unfinishedCount) else { return }
             ask(terms, in: place)
-            announceNews()
             whenAsked?()
         }
     }
@@ -755,11 +772,7 @@ final class StemsStatusModel {
     func openTerms() {
         guard let step, case .terms(let entry) = step.kind, openPage(entry.licence.url) else { return }
         // The window stays open behind the browser, and has no close to outlive.
-        guard step.place == .settings else { return }
-        self.step?.outlivesNextClose = true
-        // Settings is on screen: the link is in it.
-        hasBrowserClosedSettings = false
-        announceNews()
+        if step.place == .settings { self.step?.outlivesNextClose = true }
     }
 
     /// "Terms", beside the name of the model in use.

@@ -10,6 +10,7 @@
 //
 
 import AppKit
+import Combine
 import SwiftUI
 import Testing
 @testable import HomeRec
@@ -60,6 +61,7 @@ final class StemsStatusLineRig {
             isAppActive: { true },
             announce: { Issue.record("announced: \($0)") }
         )
+        status.bind(recordingGate: Just(true).eraseToAnyPublisher(), isQuitting: { false })
         status.follow(lastRecording: recorder.$lastRecordingURL)
         await queue.load()
         await settle()

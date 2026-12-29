@@ -255,6 +255,8 @@ final class StemsComponents {
                     isQuitting: { [weak recorder] in recorder?.isQuitting ?? true })
         runner.bind(recordingGate: recorder.allowsProcessTerminationPublisher)
         recorder.onTakeFinalized = { [weak queue] take in queue?.takeDidFinalize(take) }
+        status.bind(recordingGate: recorder.allowsProcessTerminationPublisher,
+                    isQuitting: { [weak recorder] in recorder?.isQuitting ?? true })
         status.follow(lastRecording: recorder.$lastRecordingURL)
 
         let readHardware = environment.readHardware

@@ -531,6 +531,7 @@ private final class StemsWindowRig {
             canSplitStems: { choice.canSplitStems }, openURL: { _ in },
             isAppActive: { true }, announce: { choice.announced.append($0) }
         )
+        status.bind(recordingGate: Just(true).eraseToAnyPublisher(), isQuitting: { false })
         status.follow(lastRecording: Empty<URL?, Never>())
         status.refresh()
         observer = NotificationCenter.default.addObserver(
