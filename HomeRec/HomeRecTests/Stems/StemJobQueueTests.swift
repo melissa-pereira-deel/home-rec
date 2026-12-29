@@ -669,6 +669,88 @@ struct StemJobQueueTests {
         #expect(try h.readQueueFile().jobs.map(\.takePath) == [new.path])
     }
 
+    /// Stems at launch, and then what the user chooses while the file is read.
+    @Test("Off at any time while the file is being read forgets its jobs, and only a take that finishes with Stems on is kept",
+          arguments: [[true, false], [false, true], [true, false, true]])
+    func offWhileTheFileIsRead(_ choices: [Bool]) async throws {
+        let h = try StemJobQueueHarness()
+        defer { h.cleanUp() }
+        let seed = await h.makeLoadedQueue()
+        for _ in 0..<2 { try await h.finalizeNewTake(into: seed) }
+        let new = try h.makeTakeFile()
+
+        let queue = h.makeQueue(isEnabled: choices[0])
+        // The file itself: its reads wait their turn behind its writes.
+        queue.holdWrites()
+        let load = Task { await queue.load() }
+        await settle()
+        for isOn in choices.dropFirst() { queue.setEnabled(isOn) }
+        queue.takeDidFinalize(h.take(at: new))
+        #expect(!queue.hasReadFile)
+        queue.releaseWrites()
+        await load.value
+        await queue.waitUntilSettled()
+
+        let kept = choices.last == true ? [new.path] : []
+        #expect(queue.jobs.map(\.takePath) == kept)
+        #expect(try h.readQueueFile().jobs.map(\.takePath) == kept)
+        #expect(queue.lastOutcome?.reason == "off")
+        #expect(await h.makeLoadedQueue().jobs.map(\.takePath) == kept)
+    }
+
+    @Test("A take that finishes during the launch scan is on disk after the jobs of the file, before the scan has answered")
+    func takeDuringTheLaunchScan() async throws {
+        let h = try StemJobQueueHarness()
+        defer { h.cleanUp() }
+        let seed = await h.makeLoadedQueue()
+        var takes: [String] = []
+        for _ in 0..<2 { takes.append(try await h.finalizeNewTake(into: seed).path) }
+        let sweeps = h.probe.sweeps.count
+
+        let queue = h.makeQueue()
+        h.probe.holdSweeps()
+        let load = Task { await queue.load() }
+        await waitUntil("the look") { queue.hasReadFile && h.probe.sweeps.count > sweeps }
+        takes.append(try await h.finalizeNewTake(into: queue).path)
+        #expect(!queue.isLoaded)
+        #expect(try h.readQueueFile().jobs.map(\.takePath) == takes)
+
+        h.probe.release()
+        await load.value
+        await queue.waitUntilSettled()
+        #expect(queue.jobs.map(\.takePath) == takes)
+        #expect(try h.readQueueFile().jobs.map(\.takePath) == takes)
+    }
+
+    @Test("A take that finishes during the launch scan pushes out the oldest only if 50 others still have their takes",
+          arguments: [true, false])
+    func capacityDuringTheLaunchScan(isOneGone: Bool) async throws {
+        let h = try StemJobQueueHarness()
+        defer { h.cleanUp() }
+        let seed = await h.makeLoadedQueue()
+        var takes: [URL] = []
+        for _ in 0..<StemsPolicy.maximumJobs { takes.append(try await h.finalizeNewTake(into: seed)) }
+        // Not the oldest, which is the one that would be dropped for it.
+        if isOneGone { try FileManager.default.removeItem(at: takes[10]) }
+        let sweeps = h.probe.sweeps.count
+
+        let queue = h.makeQueue()
+        h.probe.holdSweeps()
+        let load = Task { await queue.load() }
+        await waitUntil("the look") { queue.hasReadFile && h.probe.sweeps.count > sweeps }
+        takes.append(try await h.finalizeNewTake(into: queue))
+        #expect(!queue.isLoaded)
+        #expect(try h.readQueueFile().jobs.map(\.takePath) == takes.map(\.path))
+
+        h.probe.release()
+        await load.value
+        await queue.waitUntilSettled()
+        takes.remove(at: isOneGone ? 10 : 0)
+        #expect(queue.jobs.map(\.takePath) == takes.map(\.path))
+        #expect(try h.readQueueFile().jobs.map(\.takePath) == takes.map(\.path))
+        #expect(queue.lastOutcome?.reason == (isOneGone ? "moved" : "limit"))
+    }
+
     /// What a launch asks of the user's folders, and what may never answer: a
     /// hung share, or macOS asking for access to a folder and nobody replying.
     enum HungLook: CaseIterable, Sendable {
