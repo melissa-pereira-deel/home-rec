@@ -85,10 +85,13 @@ struct StemsDevSessionTests {
         #expect(rig.devLines.allSatisfy { !$0.contains("/") && !$0.contains("secret") && !$0.contains(".aar") })
         #expect(rig.spy.compileCount == 0)
 
-        // A take then is refused like any without a model.
+        // A take then isn't split. Whether it waits, as after any failed setup,
+        // depends on which was read first at launch: with the queue's file
+        // before the store, Stems was off by the time the archive was tried.
         let take = try await rig.recordTake()
         await rig.queue.waitUntilSettled()
-        #expect(rig.queue.jobs.isEmpty)
+        #expect(!rig.models.isModelInstalled)
+        #expect(rig.queue.jobs.allSatisfy { $0.phase == .queued } && rig.queue.currentAttempt == nil)
         #expect(rig.names(in: rig.saveDirectory) == [take.lastPathComponent])
     }
 
