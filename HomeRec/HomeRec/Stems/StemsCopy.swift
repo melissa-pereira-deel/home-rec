@@ -118,6 +118,16 @@ nonisolated enum StemsCopy {
     static let spokenPaused = "Paused"
     static let spokenFailed = "Failed"
 
+    // Said by itself, in whole sentences: nothing on screen gives the context.
+    static let announcedDownloadFailed = "Stems download failed."
+    static let announcedNoConnection = "\(announcedDownloadFailed) \(spokenNoConnection)."
+    static let announcedNotEnoughSpace = "\(announcedDownloadFailed) \(spokenNotEnoughSpace)."
+    static let announcedDownloadNotAvailable = "Stems download not available. \(downloadNotAvailableTooltip)"
+    static let announcedSetupFinished = "Stems setup is finished."
+    static let announcedTermsWaiting = "The stems terms are waiting in Settings, in the Home Rec window."
+    /// The Off question as it is shown.
+    static func announcedOffQuestion(_ count: Int) -> String { "\(notSplitYet(count)) \(lostByTurningOff(count))" }
+
     static func spokenDownloading(_ percent: StemsPercent) -> String { "Downloading, \(spokenPercent(percent))" }
 
     /// In steps of ten, so that VoiceOver doesn't read out every percent.
