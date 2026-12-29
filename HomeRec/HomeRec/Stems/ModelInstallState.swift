@@ -28,6 +28,27 @@ nonisolated enum ModelInstallState: Equatable, Sendable {
     case failed(ModelInstallFailure)
 }
 
+// Exhaustive with no `default`, both of them: a new state has to be decided.
+nonisolated extension ModelInstallState {
+    /// A model was asked for and is still coming, so recordings that end now
+    /// are kept for it. Not after a failure, which only the user can end.
+    var isOnItsWay: Bool {
+        switch self {
+        case .downloading, .preparing: true
+        case .unavailable, .notInstalled, .installed, .failed: false
+        }
+    }
+
+    /// What waiting recordings are waiting for is the setup: it goes on, or it
+    /// failed and waits for the user.
+    var isSetupUnfinished: Bool {
+        switch self {
+        case .downloading, .preparing, .failed: true
+        case .unavailable, .notInstalled, .installed: false
+        }
+    }
+}
+
 /// Why an install failed, at the granularity the UI distinguishes.
 nonisolated enum ModelInstallFailure: Equatable, Sendable {
     case offline

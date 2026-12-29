@@ -189,7 +189,7 @@ final class StemsComponents {
             directory: stemsDirectory,
             isEnabled: isStemsWanted(),
             dependencies: StemJobQueue.Dependencies(
-                isModelInstalled: { [weak models] in models?.isModelInstalled ?? false },
+                isModelInstalled: { [weak models] in models?.isModelInstalledOrOnItsWay ?? false },
                 // Whoever turns either of the two true tells the runner.
                 isModelReady: { [links, weak models] in links.hasFolderToItself && models?.isModelReady ?? false },
                 sessionURL: { [links] in links.recordingURL() },
@@ -296,6 +296,8 @@ final class StemsComponents {
         Task(priority: .utility) { [weak self, queue] in
             await queue.load()
             self?.applyModelState()
+            // Only now can Settings say what Off would cost.
+            self?.status.refresh()
         }
     }
 
@@ -364,7 +366,7 @@ final class StemsComponents {
     /// Nothing is said before the queue has read its own file. Clearing an
     /// empty queue would leave the jobs on disk to be dropped a moment later
     /// for the wrong reason. Nothing is lost meanwhile: an unread queue starts
-    /// no attempt, and refuses takes itself when there is no model.
+    /// no attempt, and refuses takes itself when no model is here or on its way.
     private func applyModelState() {
         guard queue.isLoaded, models.isStateKnown else { return }
         switch models.state {

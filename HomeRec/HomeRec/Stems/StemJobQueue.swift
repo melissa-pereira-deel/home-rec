@@ -237,12 +237,12 @@ final class StemJobQueue: ObservableObject {
     /// driven from a test.
     struct Dependencies {
         /// A usable model is on this Mac, whether or not it can be loaded at
-        /// this moment. An in-memory read. While false a finished take is
-        /// refused for good; waiting jobs stay.
+        /// this moment, or is on its way: being downloaded or set up. An
+        /// in-memory read. While false a finished take is refused for good;
+        /// waiting jobs stay.
         ///
-        /// Apart from `isModelReady` because the two differ for as long as a
-        /// model is being warmed after an OS update, and a take recorded
-        /// meanwhile must still get its stems.
+        /// Apart from `isModelReady` because a take recorded while a model is
+        /// set up, or warmed after an OS update, must still get its stems.
         var isModelInstalled: @MainActor () -> Bool
         /// An attempt may load the model now. An in-memory read. While false
         /// no attempt starts and jobs wait; whoever turns it true tells the
@@ -320,9 +320,9 @@ final class StemJobQueue: ObservableObject {
     /// Called by the recorder once per take whose file closed cleanly, before
     /// it reports the stop.
     ///
-    /// No file-system call: the cheap checks (Stems on, model installed, not a
-    /// microphone, long enough, made from a file the recorder knows) run on values alone, and an eligible take is
-    /// added as a provisional job with no identity. Its write and its
+    /// No file-system call: the cheap checks (Stems on, a model here or on its way,
+    /// not a microphone, long enough, made from a file the recorder knows) run
+    /// on values alone, and an eligible take is added as a provisional job with no identity. Its write and its
     /// identity read both happen off the main actor afterwards; a take whose
     /// identity can't be read, or not in time, is dropped then. Never calls
     /// out to the runner.
@@ -632,15 +632,29 @@ final class StemJobQueue: ObservableObject {
     /// False if there was nothing to forget. A finished job stays: Show in
     /// Finder finds the stems by it, and they are the user's with Stems on or off.
     private func forgetUnfinished(in list: inout [StemJob], reason: String) -> Bool {
-        let dropped = list.filter { !$0.isDone }
+        let dropped = Self.takeUnfinished(from: &list)
         guard !dropped.isEmpty else { return false }
-        list.removeAll { !$0.isDone }
         for job in dropped where job.phase == .queued { logCancel(job, reason: reason) }
         lastOutcome = StemLastOutcome(.cancelled, reason: reason, date: dependencies.now())
         return true
     }
 
     // MARK: - UI API
+
+    /// The jobs that turning Stems off forgets: waiting, running or failed.
+    /// How many there are is what the user is told before it.
+    var unfinishedJobs: [StemJob] {
+        var list = jobs
+        return Self.takeUnfinished(from: &list)
+    }
+
+    /// Takes the unfinished jobs out of `list` and returns them. The only place
+    /// that says which those are, so that the number shown is the number lost.
+    private static func takeUnfinished(from list: inout [StemJob]) -> [StemJob] {
+        let unfinished = list.filter { !$0.isDone }
+        list.removeAll { !$0.isDone }
+        return unfinished
+    }
 
     /// What the UI shows for `mix`.
     func status(for mix: URL) -> StemJobStatus {
@@ -1027,10 +1041,9 @@ final class StemJobQueue: ObservableObject {
     }
 
     private func removeUnfinishedJobs(reason: String) {
-        guard currentAttempt != nil || jobs.contains(where: { !$0.isDone }) else { return }
+        guard currentAttempt != nil || !unfinishedJobs.isEmpty else { return }
         let attempt = takeCurrentAttempt()
-        let cancelled = jobs.filter { $0.phase == .queued }
-        jobs.removeAll { !$0.isDone }
+        let cancelled = Self.takeUnfinished(from: &jobs).filter { $0.phase == .queued }
         if !cancelled.isEmpty {
             lastOutcome = StemLastOutcome(.cancelled, reason: reason, date: dependencies.now())
         }
