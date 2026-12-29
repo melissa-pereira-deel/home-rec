@@ -16,6 +16,7 @@
 //  answers with an error, so nothing ever leaves the process.
 //
 
+import Combine
 import Testing
 import Foundation
 import os
@@ -123,6 +124,7 @@ struct ModelDownloaderConsentTests {
         defer { h.cleanup() }
         let models = ModelManager(store: h.store, catalog: h.catalog, downloader: h.downloader(),
                                   notificationCenter: NotificationCenter(), wantsModel: false, clock: ManualPollClock())
+        models.bind(downloadGate: Just(true).eraseToAnyPublisher(), isQuitting: { false })
         models.start()
         await waitUntil("the store to be read") { models.isStateKnown }
         let changedTerms = ModelFixtures.entry(archiveBytes: h.entry.archiveBytes, sha256: h.entry.archiveSHA256,

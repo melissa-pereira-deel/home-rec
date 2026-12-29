@@ -190,13 +190,39 @@ struct StemsStepTests {
         #expect(rig.preferenceWrites.isEmpty)
     }
 
-    @Test("The model decides about the terms, and never about the Off question", arguments: [
-        (nil, false), (.unavailable, false), (.notInstalled, true), (.downloading(received: 0, total: 1), false),
+    @Test("Once no recording is left to lose, the Off question is gone, for good, and Stems is still on",
+          arguments: StemsPlace.allCases)
+    func offQuestionEndsWithItsJobs(place: StemsPlace) async throws {
+        let rig = try await StemsSettingsRig.showing(.on)
+        defer { rig.cleanUp() }
+        let writes = rig.preferenceWrites
+        let jobs = try await rig.finishTakes(2)
+        rig.status.chooseOff(in: place)
+        #expect(rig.status.step == StemsStep(place: place, kind: .offQuestion))
+        #expect(rig.status.unfinishedCount == 2)
+
+        try await rig.finish(jobs[0], with: .done(folder: rig.harness.saveDirectory))
+        #expect(rig.status.unfinishedCount == 1)
+        #expect(rig.status.step?.kind == .offQuestion)
+        try await rig.finish(jobs[1], with: .done(folder: rig.harness.saveDirectory))
+        #expect(rig.status.unfinishedCount == 0)
+        #expect(rig.status.step == nil)
+        #expect(rig.status.settings(in: place) == .on(.ready))
+
+        try await rig.finishTakes()
+        #expect(rig.status.step == nil, "the question came back by itself")
+        #expect(rig.isOn && rig.preferenceWrites == writes)
+    }
+
+    @Test("The model decides about the terms, and the waiting recordings about the Off question", arguments: [
+        (nil, false), (.unavailable, false), (.notInstalled, true), (.waitingForRecording, false), (.downloading(received: 0, total: 1), false),
         (.preparing, false), (.installed(version: "1"), false), (.failed(.other), true),
     ] as [(ModelInstallState?, Bool)])
     func reasonToAsk(model: ModelInstallState?, asksForTheTerms: Bool) {
-        #expect(StemsStep.Kind.terms(Self.entry).hasReason(with: model) == asksForTheTerms)
-        #expect(StemsStep.Kind.offQuestion.hasReason(with: model))
+        for jobs in [0, 1] {
+            #expect(StemsStep.Kind.terms(Self.entry).hasReason(with: model, unfinishedJobs: jobs) == asksForTheTerms)
+            #expect(StemsStep.Kind.offQuestion.hasReason(with: model, unfinishedJobs: jobs) == (jobs > 0))
+        }
     }
 
     // MARK: - Try again, before the disk has answered
@@ -284,7 +310,7 @@ struct StemsStepTests {
 
         let next = rig.statusOfTheNextLaunch()
         answer = try #require(next.tryDownloadAgain(in: .window))
-        next.chooseOff()
+        next.chooseOff(in: .settings)
         await answer.value
         #expect(next.step == nil && next.settings == .off && !rig.isOn)
     }

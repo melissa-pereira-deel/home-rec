@@ -15,6 +15,9 @@
 //  Opening waits out what `StemsRunPolicy` says is owed after a take, so a
 //  quick retake doesn't land on a Core ML call that can't be interrupted.
 //
+//  `ModelManager` has a second gate with no keeper, for the start of a download:
+//  that waits only until the take's file is closed.
+//
 
 import Foundation
 import os

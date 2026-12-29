@@ -193,7 +193,7 @@ final class StemsComponents {
             directory: stemsDirectory,
             isEnabled: isStemsWanted(),
             dependencies: StemJobQueue.Dependencies(
-                isModelInstalled: { [weak models] in models?.isModelInstalled ?? false },
+                isModelInstalledOrOnItsWay: { [weak models] in models?.isModelInstalledOrOnItsWay ?? false },
                 // Whoever turns either of the two true tells the runner.
                 isModelReady: { [links, weak models] in links.hasFolderToItself && models?.isModelReady ?? false },
                 sessionURL: { [links] in links.recordingURL() },
@@ -230,8 +230,9 @@ final class StemsComponents {
     /// the app has one recorder.
     ///
     /// The gates are subscribed before this returns, with the recorder's
-    /// publisher as it is. A `receive(on:)` would move both out of the
-    /// transition that opens a take, and let a model load start beside it.
+    /// publisher as it is. A `receive(on:)` would move them out of the
+    /// transition that opens a take, and let a model load or a download start
+    /// beside it.
     ///
     /// The hook is set in the same turn, before anything is known about this
     /// Mac: the recorder looks for it as a take starts, so one started a moment
@@ -243,6 +244,8 @@ final class StemsComponents {
         isConnected = true
         links.recordingURL = recorder.recordingURLProvider
         models.bind(recordingGate: recorder.allowsProcessTerminationPublisher)
+        models.bind(downloadGate: recorder.allowsProcessTerminationPublisher,
+                    isQuitting: { [weak recorder] in recorder?.isQuitting ?? true })
         runner.bind(recordingGate: recorder.allowsProcessTerminationPublisher)
         recorder.onTakeFinalized = { [weak queue] take in queue?.takeDidFinalize(take) }
         status.follow(lastRecording: recorder.$lastRecordingURL)
@@ -298,8 +301,13 @@ final class StemsComponents {
         models.start()
         runner.start()
         Task(priority: .utility) { [weak self, queue] in
-            await queue.load()
+            await queue.readFile()
             self?.applyModelState()
+            // The preference may just have been taken back, which nothing else
+            // tells Settings in the same turn.
+            self?.status.refresh()
+            // Last, because it may never return: it asks the user's folders.
+            await queue.checkJobs()
         }
     }
 
@@ -360,17 +368,17 @@ final class StemsComponents {
     /// that turned up later would start splitting takes unasked. The queue is
     /// on again when a model the user has just turned Stems on for arrives.
     ///
-    /// Only a model that is really gone clears the queue. While one is being
-    /// prepared, or has failed in a way that may pass, the jobs wait. The
+    /// Only a model that is really gone clears the queue. While one is on its
+    /// way, or has failed in a way that may pass, the jobs wait. The
     /// manager is silent until it has read its store, so "not read yet" is
     /// never taken for "gone".
     ///
     /// Nothing is said before the queue has read its own file. Clearing an
     /// empty queue would leave the jobs on disk to be dropped a moment later
     /// for the wrong reason. Nothing is lost meanwhile: an unread queue starts
-    /// no attempt, and refuses takes itself when there is no model.
+    /// no attempt, and refuses takes itself when no model is here or on its way.
     private func applyModelState() {
-        guard queue.isLoaded, models.isStateKnown else { return }
+        guard queue.hasReadFile, models.isStateKnown else { return }
         switch models.state {
         case .notInstalled, .unavailable:
             // The queue first, for the right reason in its log.
@@ -380,7 +388,7 @@ final class StemsComponents {
             if isStemsWanted(), !queue.isEnabled { queue.setEnabled(true) }
             claimFolderIfNeeded()
             runner.jobsDidBecomeRunnable()
-        case .downloading, .preparing, .failed:
+        case .waitingForRecording, .downloading, .preparing, .failed:
             break
         }
     }

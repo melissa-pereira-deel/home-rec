@@ -138,6 +138,7 @@ struct StemsDiagnosticsTests {
             Row(snapshot: with { _ in }, line: "Model: none, state unknown"),
             Row(snapshot: with { $0.installState = .unavailable }, line: "Model: none, unavailable"),
             Row(snapshot: with { $0.modelReference = "htdemucs@2"; $0.installState = .notInstalled }, line: "Model: htdemucs@2, not installed"),
+            Row(snapshot: with { $0.installState = .waitingForRecording }, line: "Model: none, download waiting for a recording to end"),
             Row(snapshot: with { $0.installState = .downloading(received: 425, total: 1_000) }, line: "Model: none, downloading 42%"),
             Row(snapshot: with { $0.installState = .downloading(received: 5, total: 0) }, line: "Model: none, downloading"),
             Row(snapshot: with { $0.installState = .preparing }, line: "Model: none, preparing"),

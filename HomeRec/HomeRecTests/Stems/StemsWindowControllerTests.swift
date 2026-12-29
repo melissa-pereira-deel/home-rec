@@ -494,7 +494,7 @@ private final class StemsWindowRig {
         choice.isOn = settings.isOn
         self.choice = choice
         status = StemsStatusModel(
-            models: settings.models, queue: queue.makeQueue(),
+            models: settings.models, queue: await queue.makeLoadedQueue(),
             preference: .init(isOn: { choice.isOn }, set: { choice.isOn = $0; choice.writes.append($0) }),
             canSplitStems: { choice.canSplitStems }, openURL: { _ in }
         )

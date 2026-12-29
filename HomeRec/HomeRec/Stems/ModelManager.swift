@@ -20,6 +20,8 @@
 //                        → failed(other)   the store could not be read; asked
 //                                          again at the next `refresh`
 //      startDownload     → downloading → preparing → installed(v)
+//                        → waitingForRecording, then the same: a take's file
+//                          is open
 //      a local archive   → preparing → installed(v)            (Debug only)
 //      any step fails    → failed(reason)
 //      cancel            → notInstalled, at once; or, if a usable model was
@@ -48,15 +50,19 @@
 //  `preparing` until that work has returned: at most one Core ML call, and
 //  nothing at all while it only waits.
 //
-//  Timing. `ModelInstallGateKeeper` holds every step back during a take, for a
-//  few seconds after it, and while the Mac is short of memory, hot or asleep.
-//  The delay after launch applies only to the warm-up an OS update makes
-//  necessary, which nobody is waiting for; a download the user starts then
-//  isn't held up by it.
+//  Timing. A download pressed while a take is open waits until the recorder
+//  says that its file is closed, and for nothing else; one that has begun goes
+//  on beside the next take. `ModelInstallGateKeeper` holds every step after it
+//  back during a take, for a few seconds after it, and while the Mac is short of
+//  memory, hot or asleep. The delay after launch applies only to the warm-up an
+//  OS update makes necessary, which nobody is waiting for; a download the user
+//  starts then isn't held up by it.
 //
 //  Quit and updates never wait for any of this: nothing here is registered
 //  with either gate. On `willTerminate` the download is told to stop and no
 //  further step may start; what is left on disk is swept at the next launch.
+//  A quit that has a take to close announces it closed like any other, so a
+//  waiting download also asks whether the app is quitting.
 //
 
 import AppKit
@@ -75,11 +81,15 @@ final class ModelManager: ObservableObject, ModelInstalling {
     private let downloader: any ModelDownloading
     private let gate: ModelInstallGate
     private let gateKeeper: ModelInstallGateKeeper
+    /// Open while no take's file is, for the start of a download.
+    private let downloadGate = ModelInstallGate()
+    private var isQuitting: @MainActor () -> Bool = { false }
     private let installer: ModelInstaller
     private let isModelInUse: @MainActor () -> Bool
     private let notificationCenter: NotificationCenter
 
     private var gateCancellable: AnyCancellable?
+    private var downloadGateCancellable: AnyCancellable?
     private var terminationObserver: (any NSObjectProtocol)?
     private var isStarted = false
     private var isTerminating = false
@@ -176,6 +186,18 @@ final class ModelManager: ObservableObject, ModelInstalling {
         }
     }
 
+    /// Subscribes the start of a download to the recorder's gate: a take's file
+    /// closed is all it waits for. Pass the same publisher as to
+    /// `bind(recordingGate:)`, as it is. Until the first value the gate is
+    /// closed.
+    ///
+    /// - Parameter isQuitting: whether the app is quitting. A take that Quit
+    ///   closes opens the gate too, and must not start anything.
+    func bind(downloadGate publisher: AnyPublisher<Bool, Never>, isQuitting: @escaping @MainActor () -> Bool) {
+        self.isQuitting = isQuitting
+        downloadGateCancellable = publisher.sink { [downloadGate] in downloadGate.set(isOpen: $0) }
+    }
+
     /// Every machine condition in force, as `StemsMachineStatePolicy` reports
     /// them to the runner. Memory pressure, heat and sleep hold every step of
     /// an install and every model load back, like a take does; the other
@@ -198,6 +220,10 @@ final class ModelManager: ObservableObject, ModelInstalling {
     /// Whether a step of an install, or a model load, could start now: no take
     /// is open, none has just ended, and no machine state forbids it.
     var mayStartWork: Bool { gate.isOpen }
+
+    /// Whether a download could start now: no take's file is open, and the app
+    /// isn't quitting.
+    var mayStartDownload: Bool { downloadGate.isOpen && !isQuitting() }
 
     /// Sweeps the store and reads what is installed, off the main actor. Call
     /// once, after `bind`.
@@ -256,12 +282,15 @@ final class ModelManager: ObservableObject, ModelInstalling {
     /// False beside `.installed` only while Stems is off and the model cold.
     var isModelReady: Bool { readyModel != nil }
 
-    /// Whether a usable model is on this Mac, for the queue's
-    /// `isModelInstalled`. Also true while that model is being warmed after an
-    /// OS update or a replacement for it is being prepared: it is not ready
-    /// then, but it will be, so a take that finishes meanwhile is worth
-    /// queueing. False for a model that would not load in this launch.
+    /// Whether a usable model is on this Mac. Also true while that model is
+    /// being warmed after an OS update or a replacement for it is being
+    /// prepared: it is not ready then, but it will be. False for a model that
+    /// would not load in this launch.
     var isModelInstalled: Bool { usable != nil }
+
+    /// Whether a recording that ends now is worth queueing: a model is here,
+    /// or on its way. An in-memory read, made as a recording stops.
+    var isModelInstalledOrOnItsWay: Bool { isModelInstalled || state.isOnItsWay }
 
     /// For the support report: the installed model, or the one offered when
     /// none is.
@@ -332,12 +361,22 @@ final class ModelManager: ObservableObject, ModelInstalling {
         guard !isTerminating, canStartDownload,
               catalog.entry(id: entry.id, version: entry.version, supported: supported) == entry else { return }
         let (installer, catalog, supported, downloader) = (installer, catalog, supported, downloader)
-        begin(.install, showing: .downloading(received: 0, total: entry.archiveBytes)) { id, previous in
+        let atStart = ModelInstallState.downloading(received: 0, total: entry.archiveBytes)
+        // Decided at the click: one that finds no take open has begun, and a
+        // take that starts next doesn't hold it.
+        let waits = !mayStartDownload
+        begin(.install, showing: waits ? .waitingForRecording : atStart) { id, previous in
             let permit: ModelDownloadPermit
             do throws(ModelInstallError) {
                 permit = try await installer.permit(for: entry, in: catalog, supported: supported)
             } catch {
                 return self.failed(id, error.installFailure)
+            }
+            if waits {
+                do { try await self.downloadGate.waitUntilOpen() } catch { return self.failed(id, nil) }
+                // Never while quitting. The state stays as it is, and Off works.
+                guard !self.isQuitting() else { return }
+                self.publish(atStart)
             }
             let archive: DownloadedModelArchive
             do throws(ModelDownloadError) {
@@ -358,7 +397,7 @@ final class ModelManager: ObservableObject, ModelInstalling {
     private var canStartDownload: Bool {
         switch subject.value {
         case .notInstalled, .failed: true
-        default: false
+        case .unavailable, .waitingForRecording, .downloading, .preparing, .installed, nil: false
         }
     }
 
@@ -544,6 +583,7 @@ final class ModelManager: ObservableObject, ModelInstalling {
     private func applicationWillTerminate() {
         isTerminating = true
         gate.shutDown()
+        downloadGate.shutDown()
         downloader.cancel()
     }
 }

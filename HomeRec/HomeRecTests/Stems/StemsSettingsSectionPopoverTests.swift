@@ -159,7 +159,7 @@ struct StemsSettingsSectionPopoverTests {
         #expect(consent > height + 100)
         let downloading = try await watch { rig.status.confirmDownload() }
         #expect(downloading == height + 28)
-        let off = try await watch { rig.status.cancelDownload() }
+        let off = try await watch { rig.status.cancelDownload(in: .settings) }
         #expect(off == height)
         #expect((moved.max() ?? .infinity) < 1)
     }
