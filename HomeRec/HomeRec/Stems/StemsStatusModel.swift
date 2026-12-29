@@ -4,8 +4,10 @@
 //
 //  What the stems surfaces show, and what their controls do. The panel, in
 //  Settings and in the window, reads `settings` and what `step` asks in its
-//  place; the line under a recording reads `recording`. Neither reads the
-//  manager or the queue.
+//  place; the line under a recording reads `recording`; the ••• menu reads
+//  `menuSnapshot` as it opens. None of them reads the manager or the queue.
+//  What VoiceOver says by itself is decided here too, from the same values
+//  (`StemsAnnouncement`).
 //
 //  The model manager and the job queue know far more than is on screen, and
 //  report it several times a second while they work. This turns it into two
@@ -17,8 +19,11 @@
 //  object down without reading it, so stems at work never redraw it, and a
 //  percent on the line doesn't redraw Settings.
 //
-//  Nothing here touches a file, a volume or the recorder's work. While a take
-//  is recorded no stems are made. Only a download already under way goes on.
+//  Nothing here touches a file, a volume or the recorder's work. During a
+//  recording there is no line, no stems are made and no model is set up. The
+//  menu's row and the small window go on working: a download already under way
+//  continues, and one asked for then waits until the recording is saved. How a
+//  setup ended is announced only after that too.
 //
 
 import AppKit
