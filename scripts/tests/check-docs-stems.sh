@@ -12,6 +12,12 @@
 # check-docs.sh and asserts both the exit status and the message that names
 # the violation. The paired passing cases show the same inputs, fixed, pass.
 #
+# The cases don't start from the state the checkout happens to be in, or adding a
+# model, switching Stems on and withdrawing the model would each fail them all on
+# the day that matters. to_start puts the copy into one state first: Stems off,
+# no model, nothing shipped, and short documents of its own. Whether the real
+# documents and catalog are right is for check-docs.sh itself, which CI runs too.
+#
 # Release mode is exercised against local URLs only (a file:// page, and a
 # closed port for the fetch failure), so this never touches the network. Its
 # cases assert the Stems lines only: the rest of --release needs a real DMG
@@ -34,27 +40,71 @@ case_dir=
 output=
 status=
 
-# A fresh copy of the working tree's files, as a git repository with
-# everything staged, so `git ls-files` sees what the real checkout would.
+# What the cases start from. They look for these exact texts.
+catalog=HomeRec/HomeRec/Stems/ModelCatalog.swift
+shipped_list=HomeRec/HomeRecTests/Stems/ShippedModels.swift
+stems_feature=HomeRec/HomeRec/Stems/StemsFeature.swift
+security=SECURITY.md
+empty_catalog="static let shipped = ModelCatalog(entries: [], revokedModelIDs: [], recommendedModelID: nil)"
+empty_list="static let all: [ShippedModel] = []"
+security_dark="Home Rec makes exactly one kind of network request"
+readme_anchor="Sparkle checks for signed updates"
+
+# rewrite FILE PATTERN NEW: replaces what the pattern finds, which must be there once.
+rewrite() {
+  PATTERN="$2" NEW="$3" perl -0777 -pi -e '
+    BEGIN { $n = 0 } $n += s/$ENV{PATTERN}/$ENV{NEW}/gm; END { $? = 1 if $n != 1 }' "$1" \
+    || { echo "The cases can't start: $1 has no single $3"; exit 2; }
+}
+
+# A comment, a string, or anything else that is no bracket; then the brackets
+# around them. Group 1 is what calls itself, so it must come first in a pattern.
+apart='//[^\n]*|/\*(?s:.*?)\*/|"(?:[^"\\\n]|\\.)*"|[^()\[\]"]'
+brackets="([(\\[](?:$apart|(?1))*[)\\]])"
+
+# to_start DIR: puts a copy of the repository, in whatever state, into the first one.
+to_start() {
+  local version
+  version=$(sed -n 's/.*MARKETING_VERSION = \([0-9.]*\);.*/\1/p' "$1/HomeRec/HomeRec.xcodeproj/project.pbxproj" | head -1)
+  rewrite "$1/$catalog" "static let shipped\\b[^=\\n]*=\\s*(?:ModelCatalog|\\.init)\\s*$brackets" "$empty_catalog"
+  rewrite "$1/$shipped_list" "static let all\\b[^=\\n]*=\\s*$brackets" "$empty_list"
+  rewrite "$1/$stems_feature" '^[ \t]*static let isShipping\s*=.*$' "    static let isShipping = false"
+  rewrite "$1/scripts/check-docs.sh" '^stems_model_line=.*$' 'stems_model_line=""'
+  printf '# Home Rec\n\nbadge/Version-%s-blue\n\nRecords audio. %s.\n\n**Version:** %s |\n' \
+    "$version" "$readme_anchor" "$version" > "$1/README.md"
+  printf '# Security\n\n%s: it checks for updates.\n' "$security_dark" > "$1/$security"
+  printf 'Home Rec\n' > "$1/NOTICE"
+  printf '# Changelog\n\n## [Unreleased]\n\n### Fixed\n\n- A take is saved.\n\n## [1.2.0]\n\n### Fixed\n\n- An old take.\n\n## [1.1.3]\n\n### Fixed\n\n- An older take.\n' \
+    > "$1/CHANGELOG.md"
+  rm -f "$1/HomeRec/HomeRec/Credits.rtf"
+}
+
+# The working tree's files in that state, as a git repository with everything
+# staged, so `git ls-files` sees what the real checkout would.
+start="$work/start"
+mkdir "$start"
+git -C "$repo" ls-files -z --cached --others --exclude-standard \
+  | while IFS= read -r -d '' f; do [ -e "$repo/$f" ] && printf '%s\0' "$f"; done \
+  | (cd "$repo" && tar -cf - --null -T -) \
+  | (cd "$start" && tar -xf -)
+to_start "$start"
+(cd "$start" && git init -q && git add -A) || exit 2
+
+# A copy of it for one case.
 fresh_copy() {
   case_dir="$work/$1"
-  mkdir -p "$case_dir"
-  git -C "$repo" ls-files -z --cached --others --exclude-standard \
-    | while IFS= read -r -d '' f; do [ -e "$repo/$f" ] && printf '%s\0' "$f"; done \
-    | (cd "$repo" && tar -cf - --null -T -) \
-    | (cd "$case_dir" && tar -xf -)
-  (cd "$case_dir" && git init -q && git add -A) || exit 2
+  cp -R "$start" "$case_dir" || exit 2
 }
 
 # Literal, in-place replacement; sed -i differs between GNU and BSD.
 replace() {
   # Text that is no longer there would leave the copy unchanged, and a case
   # that expects a failure would then blame the guard, or pass for no reason.
-  if ! grep -qF -- "$(printf '%s\n' "$2" | head -1)" "$case_dir/$1"; then
+  if ! OLD="$2" NEW="$3" perl -0777 -pi -e '
+      BEGIN { $n = 0 } $n += s/\Q$ENV{OLD}\E/$ENV{NEW}/g; END { $? = 1 if !$n }' "$case_dir/$1"; then
     echo "  FAIL  $1 no longer contains: $2"
     failed=$((failed + 1))
   fi
-  OLD="$2" NEW="$3" perl -0pi -e 's/\Q$ENV{OLD}\E/$ENV{NEW}/g' "$case_dir/$1"
 }
 
 stage() { (cd "$case_dir" && git add -A); }
@@ -88,13 +138,10 @@ expect() {
 
 model_line="Separation model: test-model 1.0 (harness line)"
 
-# README's sentence about what goes over the network, and what the flip adds.
-readme_anchor="Sparkle checks for signed updates"
+# What the flip adds to README's sentence about what goes over the network.
 readme_disclosed="The model is downloaded only if you turn on Stems and press Download. Sparkle checks for signed updates"
 
-# The catalog as it is, and with one model pinned.
-catalog=HomeRec/HomeRec/Stems/ModelCatalog.swift
-empty_catalog="static let shipped = ModelCatalog(entries: [], revokedModelIDs: [], recommendedModelID: nil)"
+# The catalog with one model pinned, and with that one withdrawn.
 pinned_entry='ModelEntry(
             id: "test-model", version: "1.0.0", contract: ModelContract.cacSTFTHTDemucsV1, // One, not [].
             displayName: "Test (model)", url: URL(string: "https://example.com/test-model-1.0.0.aar")!,
@@ -106,16 +153,24 @@ pinned_entry='ModelEntry(
 pinned_catalog="static let shipped = ModelCatalog(entries: [
         $pinned_entry,
     ], revokedModelIDs: [], recommendedModelID: nil)"
+withdrawn_catalog='static let shipped = ModelCatalog(entries: [], revokedModelIDs: ["test-model"], recommendedModelID: nil)'
 
-security=SECURITY.md
-security_dark="Home Rec makes exactly one kind of network request"
+# The same model in the list of what has shipped.
+one_shipped="static let all: [ShippedModel] = [
+        ShippedModel(id: \"test-model\", version: \"1.0.0\", contract: \"cac-stft-htdemucs-v1\",
+                     terms: \"MIT license\", termsAddress: \"https://example.com/terms\", termsHash: \"1\",
+                     address: \"https://example.com/test-model-1.0.0.aar\", bytes: 48000000, // Not [0].
+                     sha256: \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"),
+    ]"
+
 security_disclosed="Home Rec makes two kinds of network request"
 
 # Everything a shipping flip changes, in one place, as the flip commit would.
 flip_on() {
   replace "$catalog" "$empty_catalog" "$pinned_catalog"
+  replace "$shipped_list" "$empty_list" "$one_shipped"
   replace "$security" "$security_dark" "$security_disclosed"
-  replace HomeRec/HomeRec/Stems/StemsFeature.swift \
+  replace "$stems_feature" \
     "static let isShipping = false" "static let isShipping = true"
   replace scripts/check-docs.sh 'stems_model_line=""' "stems_model_line=\"$model_line\""
   replace README.md "$readme_anchor" "$readme_disclosed"
@@ -135,16 +190,41 @@ echo "Stems and menu guards in check-docs.sh:"
 
 fresh_copy baseline
 run_check "$checkdocs"
-expect "unchanged tree passes" 0 "No semaphores, sleeps or blocking waits"
+expect "the state that the cases start from passes" 0 "No semaphores, sleeps or blocking waits"
+
+# --- the checkout, in each state it will be in -------------------------------
+# starts_alike NAME: the copy, as another checkout, still gives the same start.
+starts_alike() {
+  to_start "$case_dir"
+  output=$(diff -r --exclude=.git "$start" "$case_dir" 2>&1 && echo "the same start")
+  status=$?
+  expect "$1" 0 "the same start"
+}
+
+fresh_copy state-pinned
+replace "$catalog" "$empty_catalog" "$pinned_catalog"
+run_check "$checkdocs"
+expect "a model may be in the catalog before Stems is switched on" 0 \
+  "✓ ModelCatalog.shipped can be read: 1 pinned, 0 withdrawn" "✗"
+starts_alike "a checkout with a model pinned doesn't change what the cases start from"
+
+fresh_copy state-shipping
+flip_on
+starts_alike "nor does one in which Stems ships"
+
+fresh_copy state-withdrawn
+flip_on
+replace "$catalog" "$pinned_catalog" "$withdrawn_catalog"
+starts_alike "nor one that has withdrawn its only model"
 
 # --- the flag ----------------------------------------------------------------
 fresh_copy flag-renamed
-replace HomeRec/HomeRec/Stems/StemsFeature.swift "static let isShipping = false" "static let isShippingNow = false"
+replace "$stems_feature" "static let isShipping = false" "static let isShippingNow = false"
 run_check "$checkdocs"
 expect "renamed flag fails loudly" 1 "Could not read one \`static let isShipping = true|false\` line"
 
 fresh_copy flag-computed
-replace HomeRec/HomeRec/Stems/StemsFeature.swift "static let isShipping = false" "static let isShipping = Bool(\"false\")!"
+replace "$stems_feature" "static let isShipping = false" "static let isShipping = Bool(\"false\")!"
 run_check "$checkdocs"
 expect "non-literal flag fails loudly" 1 "Could not read one"
 
@@ -275,8 +355,7 @@ expect "an entry in a comment is not one" 1 "✗ Stems ships, but the catalog of
 
 fresh_copy catalog-withdraws
 flip_on
-replace "$catalog" "$pinned_catalog" \
-  'static let shipped = ModelCatalog(entries: [], revokedModelIDs: ["test-model"], recommendedModelID: nil)'
+replace "$catalog" "$pinned_catalog" "$withdrawn_catalog"
 run_check "$checkdocs"
 expect "a build that only withdraws a model passes" 0 "$catalog_ok" "✗"
 
@@ -343,11 +422,13 @@ expect "a description in [Unreleased] that avoids the word fails" 1 \
   "CHANGELOG [Unreleased] describes Stems while it is dark, without naming it"
 
 fresh_copy changelog-system
-replace CHANGELOG.md "### Fixed" "### Changed
+replace CHANGELOG.md "## [Unreleased]
+" "## [Unreleased]
+
+### Changed
 
 - **System audio** — filesystem and ecosystem changes; each word contains the letters of the singular noun.
-
-### Fixed"
+"
 run_check "$checkdocs"
 expect "\"system\" in [Unreleased] is not a Stems mention" 0 "does not mention Stems while it is dark"
 
@@ -559,24 +640,24 @@ expect "a menu that can't be found fails" 1 "No file declares OverflowMenu"
 
 # --- the Release-binary check's needle ---------------------------------------
 fresh_copy dev-key-renamed
-replace HomeRec/HomeRec/Stems/StemsFeature.swift '"HomeRecStemsDevEnabled"' '"HomeRecStemsDeveloperMode"'
+replace "$stems_feature" '"HomeRecStemsDevEnabled"' '"HomeRecStemsDeveloperMode"'
 run_check "$checkdocs"
 expect "renaming the developer key in Swift alone fails" 1 "does not list the developer key \"HomeRecStemsDeveloperMode\""
 
 fresh_copy dev-key-both-renamed
-replace HomeRec/HomeRec/Stems/StemsFeature.swift '"HomeRecStemsDevEnabled"' '"HomeRecStemsDeveloperMode"'
+replace "$stems_feature" '"HomeRecStemsDevEnabled"' '"HomeRecStemsDeveloperMode"'
 replace scripts/check-release-binary.sh "  HomeRecStemsDevEnabled" "  HomeRecStemsDeveloperMode"
 run_check "$checkdocs"
 expect "renaming it in both places passes" 0 "searches for the developer key \"HomeRecStemsDeveloperMode\""
 
 fresh_copy dev-key-added
-replace HomeRec/HomeRec/Stems/StemsFeature.swift '    static let devArchivePathDefaultsKey = ' '    static let devSomethingNewDefaultsKey = "HomeRecStemsDevSomethingNew"
+replace "$stems_feature" '    static let devArchivePathDefaultsKey = ' '    static let devSomethingNewDefaultsKey = "HomeRecStemsDevSomethingNew"
     static let devArchivePathDefaultsKey = '
 run_check "$checkdocs"
 expect "a new developer key the binary check doesn't search for fails" 1 "does not list the developer key \"HomeRecStemsDevSomethingNew\""
 
 fresh_copy dev-key-computed
-replace HomeRec/HomeRec/Stems/StemsFeature.swift '"HomeRecStemsDevArchivePath"' '"HomeRecStems" + "DevArchivePath"'
+replace "$stems_feature" '"HomeRecStemsDevArchivePath"' '"HomeRecStems" + "DevArchivePath"'
 run_check "$checkdocs"
 expect "a developer key that can't be read fails" 1 "A developer key in"
 

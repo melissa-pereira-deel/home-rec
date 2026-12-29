@@ -4,7 +4,7 @@
 #
 #   scripts/tests/verify-model.sh
 #
-# In a pretend checkout, whose catalog pins a stand-in archive from the tests. `curl`
+# In a pretend checkout, whose own small catalog pins a stand-in archive from the tests. `curl`
 # is a stub that copies a local file, so nothing here uses the network. Needs no Xcode.
 # Plain shell for bash 3.2 (macOS) and GNU tools (CI).
 
@@ -28,10 +28,11 @@ cp "$repo/scripts/stems/verify-model.sh" "$repo/scripts/stems/read-catalog.pl" "
 bytes=$(wc -c < "$model" | tr -d '[:space:]')
 sha256=$(shasum -a 256 < "$model" | cut -d' ' -f1)
 
-# pin ENTRIES: the app's real catalog file, with these entries in it.
+# pin ENTRIES: a catalog of its own with these entries, because the app's real one
+# changes when a model is added or withdrawn. That one is read by check-docs.sh.
 pin() {
-  ENTRIES=$1 perl -0777 -pe 's/(static let shipped = ModelCatalog\(entries: \[)\]/$1$ENV{ENTRIES}]/ or die' \
-    "$repo/HomeRec/HomeRec/Stems/ModelCatalog.swift" > "$catalog" || { echo "  FAIL  the catalog could not be pinned"; exit 1; }
+  printf 'struct ModelCatalog {\n    static let shipped = ModelCatalog(entries: [%s], revokedModelIDs: [], recommendedModelID: nil)\n}\n' \
+    "$1" > "$catalog"
 }
 entry="
         ModelEntry(
