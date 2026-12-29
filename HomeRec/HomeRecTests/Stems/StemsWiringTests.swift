@@ -335,7 +335,7 @@ struct StemsModelWiringTests {
 
     /// As Settings does it: the preference is stored once a download has begun.
     private func turnOn(_ rig: StemsAppRig) async throws {
-        rig.components.status.chooseOn()
+        rig.components.status.chooseOn(in: .settings)
         rig.components.status.confirmDownload()
         await waitUntil("the model", timeout: ModelInstallRig.coreMLTimeout) { rig.models.isModelReady }
     }
@@ -364,7 +364,7 @@ struct StemsModelWiringTests {
                 reply.pauseAfter = 1000
                 return reply
             }
-            rig.components.status.chooseOn()
+            rig.components.status.chooseOn(in: .settings)
             rig.components.status.confirmDownload()
             await waitUntil("the transfer") { offer.server.pauses == 1 }
             rig.models.cancel()

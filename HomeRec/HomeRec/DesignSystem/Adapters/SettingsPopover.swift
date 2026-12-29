@@ -58,7 +58,7 @@ struct SettingsPopover: View {
                 .heldToTop(over: GlassWindowGround())
                 .homeRecTheme()
         }
-        .onPopoverClose(isPresented: isPresented) { stems?.settingsDidClose() }
+        .onPopoverClose(isPresented: isPresented) { stems?.placeDidClose(.settings) }
     }
 }
 
@@ -172,7 +172,7 @@ struct StemsOrSaveLocationSection: View {
         if stems.settings == .hidden {
             SaveLocationSection()
         } else {
-            StemsSettingsSection(stems: stems)
+            StemsSettingsSection(stems: stems, place: .settings)
         }
     }
 }

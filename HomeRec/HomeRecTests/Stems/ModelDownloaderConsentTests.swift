@@ -117,6 +117,38 @@ struct ModelDownloaderConsentTests {
         #expect(h.server.requests.isEmpty)
     }
 
+    @Test("Download gets the model whose terms were on show, and no other")
+    func downloadsOnlyWhatWasShown() async throws {
+        let h = DownloadHarness(payload: syntheticArchive(1024))
+        defer { h.cleanup() }
+        let models = ModelManager(store: h.store, catalog: h.catalog, downloader: h.downloader(),
+                                  notificationCenter: NotificationCenter(), wantsModel: false, clock: ManualPollClock())
+        models.start()
+        await waitUntil("the store to be read") { models.isStateKnown }
+        let changedTerms = ModelFixtures.entry(archiveBytes: h.entry.archiveBytes, sha256: h.entry.archiveSHA256,
+                                               termsHash: "terms-2", url: h.entry.url.absoluteString)
+        #expect(changedTerms.reference == h.entry.reference)
+
+        // Neither starts, and neither is written down as agreed to.
+        for refused in [ModelFixtures.entry(id: "another", url: h.entry.url.absoluteString), changedTerms] {
+            models.startDownload(refused)
+            #expect(models.state == .notInstalled)
+        }
+        await settle()
+        #expect(h.server.requests.isEmpty)
+        #expect(h.store.acknowledgment(for: h.entry.id) == nil && h.store.acknowledgment(for: "another") == nil)
+
+        models.startDownload(h.entry)
+        await waitUntil("the request") { h.server.requests.count == 1 }
+        #expect(h.store.acknowledgment(for: h.entry.id)?.termsHash == h.entry.licence.termsHash)
+        models.cancel()
+
+        // Agreed to, and the app is updated: the new terms were never on show.
+        #expect(throws: ModelDownloadRefusal.termsNotAcknowledged) {
+            try h.store.downloadPermit(for: changedTerms, in: ModelCatalog(entries: [changedTerms]))
+        }
+    }
+
     @Test func theShippedCatalogOffersNothingSoNothingCanBeDownloaded() throws {
         let h = DownloadHarness(payload: syntheticArchive(1024))
         defer { h.cleanup() }

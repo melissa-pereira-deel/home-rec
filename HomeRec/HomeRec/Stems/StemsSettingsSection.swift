@@ -19,6 +19,8 @@ import SwiftUI
 struct StemsSettingsSection: View {
 
     let stems: StemsStatusModel
+    /// Where this section is: it asks only what is asked there.
+    let place: StemsPlace
     @FocusState private var focus: StemsFocus.Control?
     /// Where the keyboard goes once the pressed control is gone.
     @State private var nextFocus: StemsFocus.Control?
@@ -28,7 +30,7 @@ struct StemsSettingsSection: View {
     private static let consentWidth: CGFloat = 214
 
     var body: some View {
-        let status = stems.settings
+        let status = stems.settings(in: place)
         if status != .hidden {
             VStack(alignment: .leading, spacing: GlassSpacing.s) {
                 GlassEyebrow(StemsCopy.settingsLabel)
@@ -49,7 +51,9 @@ struct StemsSettingsSection: View {
         HStack(spacing: GlassSpacing.sm) {
             GlassChip(StemsCopy.off, isSelected: status.isOn == false) { stems.chooseOff() }
                 .focused($focus, equals: .off)
-            GlassChip(StemsCopy.on, isSelected: status.isOn == true, help: StemsCopy.onTooltip) { stems.chooseOn() }
+            GlassChip(StemsCopy.on, isSelected: status.isOn == true, help: StemsCopy.onTooltip) {
+                stems.chooseOn(in: place)
+            }
         }
         // While neither is known to be true, a click could not be honoured.
         .disabled(status == .notKnownYet)
@@ -104,7 +108,7 @@ struct StemsSettingsSection: View {
             }
             if status.offersTryAgain {
                 GlassNavLink(StemsCopy.tryAgain, accessibilityHint: StemsCopy.spokenTryDownloadAgainHint) {
-                    press(.tryDownloadAgain) { stems.tryDownloadAgain() }
+                    press(.tryDownloadAgain) { stems.tryDownloadAgain(in: place) }
                 }
                 .focused($focus, equals: .tryDownloadAgain)
             }

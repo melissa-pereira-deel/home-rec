@@ -114,16 +114,16 @@ final class StemsSettingsRig {
     /// The size in the approved design.
     static let entry = entry(terms: "MIT license")
 
-    static func entry(terms: String) -> ModelEntry { ModelEntry(
+    static func entry(terms: String, at url: URL = URL(string: "https://example.com/terms")!) -> ModelEntry { ModelEntry(
         id: "model", version: "1.0.0", contract: ModelContract.cacSTFTHTDemucsV1, displayName: "Model",
         url: URL(string: "https://example.com/model.aar")!, archiveBytes: 84_300_000,
         archiveSHA256: ModelFixtures.sha("a"), installedBytes: 176_000_000,
-        licence: ModelLicence(statement: terms, url: URL(string: "https://example.com/terms")!, termsHash: "terms-1"),
+        licence: ModelLicence(statement: terms, url: url, termsHash: "terms-1"),
         publisher: "[maker]", trainingData: "[training data]"
     ) }
 
     /// Of a model this build can use.
-    private static let receipt = ModelReceipt(
+    static let receipt = ModelReceipt(
         id: entry.id, version: entry.version, contract: entry.contract, archiveSHA256: entry.archiveSHA256,
         source: .catalog, compiledOnOSBuild: "25A100", installedAt: ModelFixtures.fixedDate,
         contractMetadata: [
@@ -147,11 +147,14 @@ final class StemsSettingsRig {
     private final class Answers {
         var canSplitStems = true
         var isOn = false
+        var preferenceWrites: [Bool] = []
         var openedURLs: [URL] = []
     }
 
     var openedURLs: [URL] { answers.openedURLs }
     var isOn: Bool { answers.isOn }
+    /// Everything stored as the user's choice, in order.
+    var preferenceWrites: [Bool] { answers.preferenceWrites }
 
     /// - Parameter launches: false leaves the store unread, as while another
     ///   copy of the app has it.
@@ -168,11 +171,7 @@ final class StemsSettingsRig {
                               notificationCenter: NotificationCenter(), wantsModel: false,
                               policy: StemsRunPolicy(delayAtLaunch: 0, delayAfterTake: 0), clock: ManualPollClock())
         models.bind(recordingGate: mayInstall.eraseToAnyPublisher())
-        status = StemsStatusModel(
-            models: models, queue: harness.makeQueue(),
-            preference: .init(isOn: { answers.isOn }, set: { answers.isOn = $0 }),
-            canSplitStems: { answers.canSplitStems }, openURL: { answers.openedURLs.append($0) }
-        )
+        status = Self.makeStatus(models, harness, answers)
         let defaults = try #require(UserDefaults(suiteName: defaultsDomain))
         saveLocation.configuredDirectory = nil
         recorder = RecorderViewModel(
@@ -187,6 +186,24 @@ final class StemsSettingsRig {
             await waitUntil("the store to be read") { models.isStateKnown }
         }
         status.refresh()
+    }
+
+    private static func makeStatus(_ models: ModelManager, _ harness: StemJobQueueHarness, _ answers: Answers)
+        -> StemsStatusModel {
+        StemsStatusModel(
+            models: models, queue: harness.makeQueue(),
+            preference: .init(isOn: { answers.isOn }, set: { answers.isOn = $0; answers.preferenceWrites.append($0) }),
+            canSplitStems: { answers.canSplitStems }, openURL: { answers.openedURLs.append($0) }
+        )
+    }
+
+    /// Over the same model and the same choice, and with no memory of what was
+    /// agreed to: a failure on show is one from before this launch.
+    func statusOfTheNextLaunch() -> StemsStatusModel {
+        let status = Self.makeStatus(models, harness, answers)
+        status.follow(lastRecording: Empty<URL?, Never>())
+        status.refresh()
+        return status
     }
 
     func cleanUp() {
@@ -218,7 +235,7 @@ final class StemsSettingsRig {
                                              launches: scene != .notKnownYet)
         switch scene {
         case .off, .hidden, .notKnownYet: break
-        case .consent, .on: rig.status.chooseOn()
+        case .consent, .on: rig.status.chooseOn(in: .settings)
         case .downloading: await rig.startDownload(reaching: 0.34)
         case .settingUp:
             rig.mayInstall.send(false)
@@ -234,7 +251,7 @@ final class StemsSettingsRig {
 
     func startDownload(reaching fraction: Double) async {
         let before = downloader.started
-        status.chooseOn()
+        status.chooseOn(in: .settings)
         status.confirmDownload()
         await waitUntil("the download") { downloader.started == before + 1 }
         downloader.reach(fraction, of: Self.entry)

@@ -2,9 +2,9 @@
 //  StemsStatusModel.swift
 //  HomeRec
 //
-//  What the two stems surfaces show, and what their controls do. The Settings
-//  section reads `settings`, the line under a recording reads `recording`, and
-//  neither needs any other stems type.
+//  What the stems surfaces show, and what their controls do. The section with
+//  the controls reads `settings(in:)` for the place it is in, the line under a
+//  recording reads `recording`, and neither reads the manager or the queue.
 //
 //  The model manager and the job queue know far more than is on screen, and
 //  report it several times a second while they work. This turns it into two
@@ -269,6 +269,50 @@ nonisolated extension StemsRecordingStatus {
     }
 }
 
+// MARK: - The question
+
+/// A place that shows the stems controls, and can ask a question in them.
+nonisolated enum StemsPlace: CaseIterable, Sendable {
+    /// The popover behind the main window's gear.
+    case settings
+    /// The small window that the menu opens.
+    case window
+}
+
+/// What the controls are asking, and where.
+///
+/// The question and its place are one value, so that two places can never ask
+/// at once. A place that isn't asking shows the state under the question.
+nonisolated struct StemsStep: Equatable, Sendable {
+    nonisolated enum Kind: Equatable, Sendable {
+        /// Whether to agree to this model's terms and download it: what is
+        /// agreed to is what is downloaded.
+        case terms(ModelEntry)
+        /// Whether to turn Stems off although recordings are waiting for it.
+        case offQuestion
+
+        /// Whether there is still something to ask, with the model like this.
+        /// Nil is "not known yet".
+        func hasReason(with model: ModelInstallState?) -> Bool {
+            switch self {
+            case .terms:
+                switch model {
+                case .notInstalled, .failed: true
+                case .unavailable, .downloading, .preparing, .installed, nil: false
+                }
+            // The reason for this one is in the queue.
+            case .offQuestion: true
+            }
+        }
+    }
+
+    let place: StemsPlace
+    let kind: Kind
+    /// The terms were opened from Settings. The browser that shows them comes
+    /// forward, and Settings closes by itself: that close is no answer.
+    fileprivate(set) var outlivesNextClose = false
+}
+
 // MARK: - The model
 
 /// One for the whole app, made by `StemsComponents` and shared by the window
@@ -285,7 +329,13 @@ final class StemsStatusModel {
         var set: @MainActor (Bool) -> Void
     }
 
+    /// The same for every place. While a question is open it is the state under
+    /// it; `settings(in:)` is what a place shows.
     private(set) var settings = StemsSettingsStatus.hidden
+    /// The open question, if there is one. Set only here: a place opens one with
+    /// `chooseOn(in:)` or `tryDownloadAgain(in:)`, and ends it with
+    /// `dismissStep(in:)` or by closing, `placeDidClose(_:)`.
+    private(set) var step: StemsStep?
     private(set) var recording = StemsRecordingStatus.nothing
     /// Goes up when the stems of the recording on show are finished, while this
     /// app watched. The moment to call `claimSavedAnnouncement()`.
@@ -312,13 +362,10 @@ final class StemsStatusModel {
 
     /// The recording on show.
     @ObservationIgnored private var take: URL?
-    /// The model consent is open for: what is agreed to is what is downloaded.
-    @ObservationIgnored private var asking: ModelEntry? {
-        didSet { if asking != oldValue { isReadingTerms = false } }
-    }
-    /// The terms were opened from consent, which has not been closed since.
-    @ObservationIgnored private var isReadingTerms = false
-    @ObservationIgnored private var settingsCloseCount = 0
+    /// Where Try again was pressed last, while the disk is read to learn whether
+    /// the terms have to be asked. Nil once that place has closed or the user
+    /// has settled it some other way: the answer then opens nothing.
+    @ObservationIgnored private var placeAwaitingAnswer: StemsPlace?
     /// The model the user agreed to since launch. Try again asks no second time
     /// for it, and never starts any other without asking.
     @ObservationIgnored private var agreedTo: ModelEntry?
@@ -389,17 +436,13 @@ final class StemsStatusModel {
 
     private func refreshSettings() {
         let state = models.isStateKnown ? models.state : nil
-        switch state {
-        case .notInstalled, .failed: break
         // Nothing left to ask, and the question must not come back later.
-        case .unavailable, .downloading, .preparing, .installed, nil: asking = nil
-        }
+        if let step, !step.kind.hasReason(with: state) { self.step = nil }
         let new = StemsSettingsStatus(.init(
             canSplitStems: canSplitStems(),
             model: state,
             isWanted: preference.isOn(),
-            isDownloadOffered: models.offeredEntry != nil,
-            asking: asking
+            isDownloadOffered: models.offeredEntry != nil
         ))
         if new != settings { settings = new }
     }
@@ -440,26 +483,64 @@ final class StemsStatusModel {
         refresh()
     }
 
+    // MARK: The question
+
+    /// What the controls in `place` show: the terms if they are asked there,
+    /// otherwise the state that every place shares.
+    func settings(in place: StemsPlace) -> StemsSettingsStatus {
+        guard let step, step.place == place, case .terms(let entry) = step.kind else { return settings }
+        return .consent(StemsConsent(entry))
+    }
+
+    /// Asks in `place`, and no longer anywhere else. Asking again where it is
+    /// asked already changes nothing.
+    private func ask(_ kind: StemsStep.Kind, in place: StemsPlace) {
+        placeAwaitingAnswer = nil
+        guard step?.place != place || step?.kind != kind else { return }
+        step = StemsStep(place: place, kind: kind)
+    }
+
+    /// Not now, or Escape: ends the question asked in `place`. It is no answer,
+    /// so nothing is stored.
+    func dismissStep(in place: StemsPlace) {
+        guard step?.place == place else { return }
+        step = nil
+    }
+
+    /// `place` closed, in whatever way. Its question ends with it, unanswered,
+    /// except the first time after the terms were opened from Settings; one
+    /// asked elsewhere stays, and a download goes on.
+    func placeDidClose(_ place: StemsPlace) {
+        if placeAwaitingAnswer == place { placeAwaitingAnswer = nil }
+        guard let step, step.place == place else { return }
+        if step.outlivesNextClose {
+            self.step?.outlivesNextClose = false
+        } else {
+            self.step = nil
+        }
+    }
+
     // MARK: Settings actions
 
-    /// The On chip. With a model on this Mac Stems is on at once, for new
-    /// recordings; without one this only opens consent.
-    func chooseOn() {
+    /// The On chip in `place`. With a model on this Mac Stems is on at once, for
+    /// new recordings; without one this only asks for the terms there.
+    func chooseOn(in place: StemsPlace) {
         guard settings == .off else { return }
         act {
             if models.isModelInstalled {
                 preference.set(true)
-            } else {
-                asking = models.offeredEntry
+            } else if let entry = models.offeredEntry {
+                ask(.terms(entry), in: place)
             }
         }
     }
 
-    /// The Off chip. Closes consent, stops a download or the setting up, and
+    /// The Off chip. Ends the question, stops a download or the setting up, and
     /// drops every job. The model and finished stems stay.
     func chooseOff() {
         act {
-            asking = nil
+            placeAwaitingAnswer = nil
+            step = nil
             // First, so that the queue is cleared because of the user's choice
             // and not because the cancelled model went away.
             preference.set(false)
@@ -469,10 +550,11 @@ final class StemsStatusModel {
         }
     }
 
-    /// The Download button in consent. Stems is on from here, through the
-    /// download, the setting up and any failure.
+    /// The Download button under the terms, for exactly the model they are of.
+    /// Stems is on from here, through the download, the setting up and any
+    /// failure.
     func confirmDownload() {
-        guard case .consent = settings, let entry = asking else { return }
+        guard case .terms(let entry) = step?.kind else { return }
         act { startDownload(of: entry) }
     }
 
@@ -482,51 +564,43 @@ final class StemsStatusModel {
         chooseOff()
     }
 
-    /// Try again after a failed download.
+    /// Try again after a failed download, pressed in `place`.
     ///
     /// Without asking for a model agreed to since launch. A failure left from
     /// before that may only be a store that could not be read, so that is read
-    /// again first; if a download is what it takes, consent opens, unless
-    /// Settings was closed meanwhile: it would be there, unasked for, next time.
+    /// again first. If a download is what it takes, the terms are asked in the
+    /// last place that Try again was pressed in, unless that place closed
+    /// meanwhile: they would be there, unasked for, the next time.
     ///
     /// - Returns: that reading, or nil if there was none to do.
     @discardableResult
-    func tryDownloadAgain() -> Task<Void, Never>? {
-        guard settings.offersTryAgain else { return nil }
+    func tryDownloadAgain(in place: StemsPlace) -> Task<Void, Never>? {
+        guard settings(in: place).offersTryAgain else { return nil }
         if let agreedTo, agreedTo == models.offeredEntry {
             act { startDownload(of: agreedTo) }
             return nil
         }
-        let closeCount = settingsCloseCount
+        placeAwaitingAnswer = place
         return Task {
             await models.refresh()
-            act {
-                if case .failed = models.state, settings.offersTryAgain, closeCount == settingsCloseCount {
-                    asking = models.offeredEntry
-                }
-            }
+            // Any reading answers for the last press, and only once.
+            guard let place = placeAwaitingAnswer else { return }
+            placeAwaitingAnswer = nil
+            guard let entry = models.offeredEntry else { return }
+            let terms = StemsStep.Kind.terms(entry)
+            if terms.hasReason(with: models.state) { ask(terms, in: place) }
         }
     }
 
-    /// The terms link in consent, in the user's browser. The browser comes
-    /// forward and Settings closes by itself, so consent stays open for the
+    /// The link under the terms, in the user's browser, and only to a web page
+    /// that can't be tampered with on the way. The question stays open for the
     /// user to come back to.
     func openTerms() {
-        guard case .consent = settings, let asking else { return }
-        isReadingTerms = true
-        openURL(asking.licence.url)
-    }
-
-    /// The Settings popover closed. Consent closes with it, except the first
-    /// time after the terms were opened; a download goes on.
-    func settingsDidClose() {
-        settingsCloseCount += 1
-        guard asking != nil else { return }
-        guard !isReadingTerms else {
-            isReadingTerms = false
-            return
-        }
-        act { asking = nil }
+        guard let step, case .terms(let entry) = step.kind,
+              entry.licence.url.scheme?.lowercased() == "https" else { return }
+        // The window stays open behind the browser, and has no close to outlive.
+        if step.place == .settings { self.step?.outlivesNextClose = true }
+        openURL(entry.licence.url)
     }
 
     /// The preference is stored only once a download has begun: with no model
@@ -534,7 +608,9 @@ final class StemsStatusModel {
     private func startDownload(of entry: ModelEntry) {
         models.startDownload(entry)
         guard case .downloading = models.state else { return }
-        asking = nil
+        placeAwaitingAnswer = nil
+        // Not the Off question: a download is no answer to that one.
+        if case .terms = step?.kind { step = nil }
         agreedTo = entry
         preference.set(true)
     }
