@@ -584,7 +584,10 @@ final class UnseenSurface {
     /// The line itself, not its buttons.
     var line: LiveSpokenElement? { element(StemsCopy.spokenLabel) }
     var cancelButton: LiveSpokenElement? { element(StemsCopy.spokenCancelStems) }
-    var tryAgainButton: LiveSpokenElement? { element(StemsCopy.tryAgain) }
+    /// The line's, not the strip's.
+    var tryAgainButton: LiveSpokenElement? {
+        elements.first { $0.label == StemsCopy.tryAgain && $0.help != StemsCopy.spokenTryDownloadAgainHint }
+    }
     var showInFinder: LiveSpokenElement? { element("Show in Finder") }
 
     /// What the strip says, and its button. Try again there and on the line
