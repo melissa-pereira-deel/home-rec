@@ -683,19 +683,20 @@ scripts/stems/try-example.sh slow
        **Downloads after this recording**. Record for at least 10 seconds more,
        and stop. Now it says "Downloading".
 6. [ ] **Look at the result.** Wait until the small window no longer says
-       "Downloading" or "Setting up…". Then click the icon. If there is a small
-       line about stems under **Show in Finder**, wait until it is gone. Press Show
-       in Finder. Beside your recording is a folder with the same name and the word
-       "stems", with four files in it: vocals, drums, bass and other. Play the
-       recording itself: it sounds as your recordings always do, from start to end.
+       "Downloading" or "Setting up…". Then click the icon. After a few seconds a
+       small line, **Stems** with a percent, comes under **Show in Finder**. Wait
+       until it is gone. Press Show in Finder. Beside your recording is a folder
+       with the same name and the word "stems", with four files in it: vocals,
+       drums, bass and other. Play the recording itself: it sounds as your
+       recordings always do, from start to end.
 7. [ ] **Turn it off with recordings waiting.** Unplug the charger (on a Mac
        without a battery, turn on Low Power Mode in System Settings). Make two
        recordings of more than 10 seconds each. After the first, the line under
        Show in Finder says **Stems paused on battery** (or "in Low Power Mode", if
-       that is on). After the second it says **Stems waiting**, because the first
-       one's turn comes before it. Choose Split into Stems → **Off…**. The window
-       says **2 recordings aren't split yet**, and that they can't be split later.
-       Press **Keep on**: the switch is still on. Choose Off… again and press
+       that is on). After the second there is no line: the first one's turn comes
+       first, and there is nothing for you to do. Choose Split into Stems →
+       **Off…**. The window says **2 recordings aren't split yet**, and that they
+       can't be split later. Press **Keep on**: the switch is still on. Choose Off… again and press
        **Turn off**: it is off. Plug the charger in again. Both recordings are
        still there, and get no stems folder.
 
@@ -747,8 +748,10 @@ model is in [`stems-dev.md`](stems-dev.md).
        moves on: Agree and Download → the switch · Not now in Settings → Set up… ·
        Try again → the switch · Keep on and Turn off → the switch · the ✕ of the
        line under a recording → Show in Finder · Try again on the strip → Show in
-       Finder. The strip's button comes last, after the line's, and its ring is
-       the capsule's shape. A click never moves it. Escape closes either place
+       Finder · Try again on the line → Show in Finder. The strip's button comes
+       last, and its ring is the capsule's shape. While the strip shows there is
+       no line under the recording. A click never moves the ring. Escape closes
+       either place
 2. [ ] **VoiceOver, every state.** The panel is one group, "Stems": the switch by
        its label, every line, the buttons, and progress in steps of ten. In the
        menu: the tick and the grey rows. Record whether VoiceOver reads the tip

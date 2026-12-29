@@ -105,27 +105,33 @@ hover. Keep the hover lift independent of tooltip placement.
 
 ### Stems line
 
-One line at most, third in the stack, and only while there is something to say.
+One line at most, third in the stack, and only while there is something to say:
+progress, a pause, or this recording's own failure. A recording that waits, for
+its turn, for another recording or for the model, has no line: nothing is wrong
+and nothing is asked. While the
+[strip](design-system.md#the-strip-for-a-stems-model-that-didnt-download) shows
+there is no line either: one message about stems at a time.
 Reserve no space for it. The window has room below, and the popover grows by
 32 pt and shrinks back, so Record and everything above the line stay where they
 are. Every word comes from [StemsCopy](../HomeRec/HomeRec/Stems/StemsCopy.swift).
 Letter the text like the filename and **Try again** like Show in Finder, in the
 same inks. Use fixed-width digits so a new percent doesn't shift the text. Add
-no color, badge or animation. The line is about this recording alone. A model that
-didn't download is on the
-[strip](design-system.md#the-strip-for-a-stems-model-that-didnt-download), and the
-line then only waits.
+no color, badge or animation.
 
 | State | Line | Buttons |
 |---|---|---|
-| Waiting, being made, paused | “Stems waiting”, “Stems 34%”, “Stems paused on battery” | ✕ |
+| Being made, paused | “Stems 34%”, “Stems paused on battery” | ✕ |
 | Failed, or no space | “Stems failed”, “No space for stems” | Try again, ✕ |
-| Finished, cancelled, or never queued | None | None |
+| Waiting, finished, cancelled, or never queued | None | None |
 
 The ✕ drops the stems of this recording only. It appears while the pointer is
 over the line or the keyboard is on one of its buttons, in room that is always
 kept for it, so the text stays centered and still. Keep it in the view at rest,
 only invisible, or the keyboard can't reach it.
+
+Before the split begins there is no ✕: turning Stems off is the way out then.
+**Try again** takes the line away until the split begins again. After either
+button **Show in Finder** gets the keyboard.
 
 Hide the line without recording permission, so that it can't move the
 permission buttons. It goes with the rest of the group during a recording.

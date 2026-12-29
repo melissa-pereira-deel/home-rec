@@ -136,7 +136,9 @@ What it says is one value, `StemsStatusModel.strip`, the same for both.
   next try, until the model is ready, Stems is off, or nothing of Stems may show.
   A first download has none. It is hidden with the file controls: during a
   recording, and without recording permission or a usable place for the app. In
-  the window it also waits for the "Applications folder" notice to go.
+  the window it also waits for the "Applications folder" notice to go. While it
+  shows, the [line under a recording](action-buttons.md#stems-line) is gone: one
+  message about stems at a time.
 - **Words** come from `StemsCopy`. The reason follows in the window and is on a
   second line in the popover. "Try again" downloads the model again. A model that
   is gone from the host gets "Check for updates", where the menu's row is live.
@@ -159,7 +161,7 @@ What it says is one value, `StemsStatusModel.strip`, the same for both.
   percent is never animated. With Reduce Motion there are only fades. What
   changed while a surface was closed, or behind a recording, is simply there.
 - **Keyboard and VoiceOver.** The text and the button are two elements, after
-  everything else. When Try again goes away under the keyboard, Show in Finder
+  everything else on the surface. When Try again goes away under the keyboard, Show in Finder
   gets it. The strip announces nothing; `StemsAnnouncement` already has.
 
 `StemsModelStripSnapshots` photographs every state, and five moments of each way
