@@ -36,7 +36,9 @@ class MenuBarController: NSObject {
             stems?.follow(popover)
             stems?.showWindow = { [weak self] in self?.showStemsWindow() }
             stems?.checkForUpdates = { [weak self] in self?.updater.checkForUpdates() }
-            stems?.canCheckForUpdates = { [weak self] in self.map { OverflowMenu.isUpdateRowLive($0.currentContext()) } ?? false }
+            stems?.canCheckForUpdates = { [weak self] in
+                self.map { Self.canCheckForUpdates(for: $0.viewModel, updaterIsUsable: $0.updater.isUsable) } ?? false
+            }
         }
     }
     /// The small Stems window. Nil until it is first asked for.
@@ -177,6 +179,14 @@ class MenuBarController: NSObject {
     /// what keeps a plain right-click free of permission prompts.
     private func currentContext() -> OverflowContext {
         Self.context(for: viewModel, apps: appListCache.apps, updaterIsUsable: updater.isUsable, stems: stems)
+    }
+
+    /// What "Check for Updates…" in the menu goes by, without the rest of the menu:
+    /// that asks for the microphones, and this is asked whenever a view is drawn.
+    static func canCheckForUpdates(for viewModel: RecorderViewModel, updaterIsUsable: Bool) -> Bool {
+        OverflowMenu.isUpdateRowLive(installLocation: viewModel.installLocation,
+                                     allowsUpdateInstall: viewModel.allowsProcessTermination,
+                                     updaterIsUsable: updaterIsUsable)
     }
 
     /// Static so a test can build the context exactly as the menu does, without

@@ -277,8 +277,11 @@ final class MockAudioSourceProviding: AudioSourceProviding {
 
     var availableInputDevicesResult: [InputDeviceInfo] = []
 
+    private(set) var availableInputDevicesCallCount = 0
+
     func availableInputDevices() -> [InputDeviceInfo] {
-        availableInputDevicesResult
+        availableInputDevicesCallCount += 1
+        return availableInputDevicesResult
     }
 
     var knownAppNamesResult: [String: String] = [:]

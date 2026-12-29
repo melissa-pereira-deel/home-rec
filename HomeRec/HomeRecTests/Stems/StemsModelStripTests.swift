@@ -274,9 +274,13 @@ struct StemsModelStripTests {
         let rig = try await StemsStatusLineRig(install: install)
         defer { rig.cleanUp() }
         var isLive: Bool {
-            OverflowMenu.isUpdateRowLive(
-                MenuBarController.context(for: rig.recorder, apps: nil, updaterIsUsable: isUsable, stems: rig.status)
-            )
+            let menu = MenuBarController.context(for: rig.recorder, apps: nil, updaterIsUsable: isUsable, stems: rig.status)
+            let row = OverflowMenu.actions(menu).first { $0.id == "checkForUpdates" }
+            let asked = rig.audioSource.availableInputDevicesCallCount
+            let canCheck = MenuBarController.canCheckForUpdates(for: rig.recorder, updaterIsUsable: isUsable)
+            #expect(rig.audioSource.availableInputDevicesCallCount == asked, "it asked for the microphones")
+            #expect(row?.isEnabled == canCheck)
+            return canCheck
         }
         let isLiveAtRest = isUsable && !install.blocksUpdates
         #expect(isLive == isLiveAtRest)

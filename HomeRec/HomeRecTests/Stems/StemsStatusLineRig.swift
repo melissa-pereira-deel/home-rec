@@ -30,6 +30,7 @@ final class StemsStatusLineRig {
     /// The recording on show, once `showTake` has been called.
     private(set) var take: URL?
 
+    let audioSource = MockAudioSourceProviding()
     let models: ModelManager
     let downloader = ScriptedModelDownloader()
     /// How long the strip shows what it has to.
@@ -74,7 +75,7 @@ final class StemsStatusLineRig {
         permissions = MockPermissionProviding(permission)
         recorder = CountingRecorder(
             controller: controller, permissions: permissions, clock: ManualClock(),
-            saveLocation: location, audioSource: MockAudioSourceProviding(),
+            saveLocation: location, audioSource: audioSource,
             installLocation: MockInstallLocationProviding(install), defaults: defaults,
             installNoticePresenter: {}, notificationCenter: NotificationCenter()
         )
