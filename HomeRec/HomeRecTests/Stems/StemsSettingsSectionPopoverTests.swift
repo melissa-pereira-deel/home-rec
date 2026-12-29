@@ -205,8 +205,10 @@ struct StemsSettingsSectionPopoverTests {
         var moved: [CGFloat] = []
         func watch(_ change: () async throws -> Void) async throws -> CGFloat {
             try await change()
-            for _ in 0..<60 {
+            for step in 0..<60 {
                 if let now = top("Start recording") { moved.append(abs(now - start)) }
+                // What has gone gives its height back after a while.
+                if step == 20 { rig.stripClock.advance(by: 1) }
                 try await Task.sleep(for: .milliseconds(10))
             }
             return try #require(content.window?.frame.height)

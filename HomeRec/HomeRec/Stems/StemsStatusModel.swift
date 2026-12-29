@@ -459,7 +459,8 @@ final class StemsStatusModel {
     @ObservationIgnored private let openURL: @MainActor (URL) -> Void
     @ObservationIgnored private let isAppActive: @MainActor () -> Bool
     @ObservationIgnored private let announce: @MainActor (String) -> Void
-    @ObservationIgnored private let clock: any PollClock
+    /// Also what the popover waits by.
+    @ObservationIgnored let clock: any PollClock
 
     /// The recording on show.
     @ObservationIgnored private var take: URL?

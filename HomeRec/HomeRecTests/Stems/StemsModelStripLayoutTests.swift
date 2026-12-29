@@ -88,6 +88,7 @@ struct StemsModelStripLayoutTests {
         rig.turnOff()
         await waitUntil("the strip to have gone") { shown.strip == nil }
         #expect(rig.status.strip == nil)
+        if surface == .popover { await rig.letPopoverShrink() }
         #expect(shown.hosting.fittingSize == size, "a gap is left")
     }
 

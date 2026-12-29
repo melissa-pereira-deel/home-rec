@@ -61,6 +61,7 @@ struct StemsStatusLineLayoutTests {
         await rig.finish(attempt, with: .failed(.insufficientSpace(requiredBytes: 1_200_000_000)))
         try await check("no space")
         rig.status.tryStemsAgain()
+        if surface == .popover { await rig.letPopoverShrink() }
         await shown.update()
         #expect(shown.render().isSame(as: without), "it only waits, and there is a line")
         #expect(Set(lines).count == 6, "every state was meant to be on show: \(lines)")
@@ -168,6 +169,8 @@ struct StemsStatusLineLayoutTests {
         #expect(await size() == withLine)
 
         rig.status.cancelStems()
+        #expect(await size() == withLine, "it gives the height back at once")
+        await rig.letPopoverShrink()
         #expect(await size() == waiting)
     }
 

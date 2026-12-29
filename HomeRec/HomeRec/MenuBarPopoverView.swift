@@ -35,6 +35,7 @@ struct MenuBarPopoverView: View {
                 content
                 if viewModel.canRecord && viewModel.showsRecordingControls {
                     StemsModelStripSlot(stems: stems, compact: true) { isShowInFinderFocused = true }
+                    StemsPopoverRoom(stems: stems, hasRecording: viewModel.lastRecordingURL != nil)
                 }
             }
             // Also the strip's, whose words wrap: left to their own width they
