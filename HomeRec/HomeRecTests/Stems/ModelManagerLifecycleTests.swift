@@ -106,7 +106,7 @@ struct ModelManagerLifecycleTests {
         #expect(rig.names() == [ModelStore.acknowledgmentsName])
     }
 
-    enum BriefDownload: CaseIterable, Sendable { case fails, isCancelled }
+    enum BriefDownload: CaseIterable, Sendable { case fails, isCancelled, isCancelledWhileHeld }
 
     /// A download that ends before it needs Core ML waits for nothing, so its
     /// own end says nothing about the install before it.
@@ -128,6 +128,7 @@ struct ModelManagerLifecycleTests {
             if download == .fails { reply.failure = .notConnectedToInternet } else { reply.pauseAfter = 1000 }
             return reply
         }
+        if download == .isCancelledWhileHeld { rig.downloadGate.send(false) }
         rig.manager.startDownload(rig.entry)
         switch download {
         case .fails: await waitUntil("the failure") { rig.manager.state == .failed(.offline) }
@@ -135,6 +136,11 @@ struct ModelManagerLifecycleTests {
             await waitUntil("the transfer") { server.pauses == 1 }
             rig.manager.cancel()
             server.release()
+        case .isCancelledWhileHeld:
+            #expect(rig.manager.state == .waitingForRecording)
+            await settle()
+            rig.manager.cancel()
+            await settle()
         }
         // Until the brief one has returned, a refresh waits for that anyway.
         await waitUntil("its files to go") { rig.names() == [rig.entry.id, ModelStore.acknowledgmentsName] }

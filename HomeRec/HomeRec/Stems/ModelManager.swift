@@ -110,8 +110,8 @@ final class ModelManager: ObservableObject, ModelInstalling {
     /// The operation the state describes. Work that outlives a cancel no
     /// longer matches it, and its results are dropped.
     private var current: Operation?
-    /// The last operation begun, finished or not. The next one prepares only
-    /// after it, so two never write the same folders.
+    /// The last operation begun and all before it, finished or not. The next one
+    /// prepares only after them, so two never write the same folders.
     private var lastTask: Task<Void, Never>?
     /// The usable model on disk, whatever the state shows. During an install
     /// it is the one that was there before.
