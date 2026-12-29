@@ -50,7 +50,7 @@ final class CoreMLSeparationEngineTests {
         #expect(config.transitionPower == geometry.transitionPower)
         #expect(config.nfft == geometry.nfft)
         #expect(config.hop == geometry.hop)
-        #expect(config.framing.rawValue == geometry.framing.rawValue)
+        #expect(config.framing == geometry.framing)
         #expect(config.sourceCount == geometry.sourceCount)
         #expect(config.audioChannels == geometry.audioChannels)
         #expect(config.frequencyBins == geometry.frequencyBins)

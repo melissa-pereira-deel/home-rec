@@ -22,6 +22,11 @@
 //  own, measured 22–48 dB and 0–14 dB against Demucs; this order measured
 //  100–130 dB.
 //
+//  That is HTDemucs. In a family without a waveform the model has no `mix`
+//  input and there is no `wave_out` to add; in one with a loudness target,
+//  `m = 0` and `s` is what brings the track to it (`Summary.level`). The STFT
+//  is the framing's. Everything else is the same for all.
+//
 //  Memory: the input window holds one segment plus one read's worth of
 //  resampled audio, the output ring one segment per stem and channel, and the
 //  runner and STFT scratch are sized by the segment. None of it depends on the
@@ -74,11 +79,13 @@ nonisolated final class CoreMLSeparationJob {
     // Pass 1
     private var statistics = TrackStatistics()
     private var summary: TrackStatistics.Summary?
+    /// What the model's input is normalised with and its stems restored with.
+    private var level = (offset: 0.0, scale: 1.0)
 
     // Pass 2
     private var plan: SegmentPlan?
     private var runner: CoreMLSegmentRunner?
-    private var spectrogram: HTDemucsSpectrogram?
+    private var spectrogram: (any SegmentSpectrogram)?
     /// Normalised model-rate input; frame `inputStart + i` at index `i`.
     private var input: PlanarFloats?
     private var inputStart = 0
@@ -315,6 +322,7 @@ nonisolated final class CoreMLSeparationJob {
         readBuffer = nil
         let summary = statistics.summary
         self.summary = summary
+        level = summary.level(targetRMSDBFS: contract.targetRMSDBFS)
         guard summary.frameCount == expected else { throw SeparationError.resamplingFailed }
         // Ruling #16: decided before any model loads, so no block precedes it.
         if summary.isSilent { throw SeparationError.silentInput }
@@ -353,11 +361,11 @@ nonisolated final class CoreMLSeparationJob {
         // inferred `@concurrent` and would run the call on the global pool
         // instead of this actor's queue.
         let runnerCall: CoreMLSegmentRunner.PredictionCall? = predictionCall.map { PredictionForwarder(call: $0).forward }
-        let runner = try CoreMLSegmentRunner(model: model, predictionCall: runnerCall)
+        let runner = try CoreMLSegmentRunner(model: model, families: [contract.family], predictionCall: runnerCall)
         guard runner.contract == contract else { throw SeparationError.modelContractMismatch }
         self.runner = runner
         do {
-            spectrogram = try HTDemucsSpectrogram(config: config)
+            spectrogram = try config.framing.makeSpectrogram(config)
         } catch {
             throw SeparationError.modelContractMismatch
         }
@@ -469,9 +477,9 @@ nonisolated final class CoreMLSeparationJob {
 
     /// Reads, resamples and normalises until the input reaches `frame`.
     private func fillInput(through frame: Int) throws {
-        guard let input, let summary else { throw SeparationError.resamplingFailed }
-        var negativeMean = Float(-summary.mean)
-        var scale = Float(summary.scale)
+        guard let input else { throw SeparationError.resamplingFailed }
+        var negativeOffset = Float(-level.offset)
+        var scale = Float(level.scale)
         while inputStart + inputCount < frame {
             guard let block = try nextModelRateBlock() else {
                 // Pass 2 produced fewer frames than pass 1 measured.
@@ -482,7 +490,7 @@ nonisolated final class CoreMLSeparationJob {
             guard inputCount + count <= input.capacity else { throw SeparationError.resamplingFailed }
             for channel in 0..<2 {
                 let destination = input.channel(channel) + inputCount
-                vDSP_vsadd(data[channel], 1, &negativeMean, destination, 1, vDSP_Length(count))
+                vDSP_vsadd(data[channel], 1, &negativeOffset, destination, 1, vDSP_Length(count))
                 vDSP_vsdiv(destination, 1, &scale, destination, 1, vDSP_Length(count))
             }
             inputCount += count
@@ -492,14 +500,13 @@ nonisolated final class CoreMLSeparationJob {
     /// Adds one segment's de-normalised, gained, weighted stems to the ring.
     private func addToRing(_ chunk: SegmentPlan.Chunk, specOut: UnsafeBufferPointer<Float>,
                            waveOut: UnsafeBufferPointer<Float>) {
-        guard let spectrogram, let stemScratch, let weightSums, let plan, let summary,
-              let waves = waveOut.baseAddress else { return }
+        guard let spectrogram, let stemScratch, let weightSums, let plan else { return }
         let length = config.segmentFrames
         let start = chunk.offset - outputBase   // always 0: the ring starts at the oldest unfinished frame
         let count = vDSP_Length(chunk.length)
         let gain = Double(request.outputGain)
-        var multiplier = Float(summary.scale * gain)
-        var offset = Float(summary.mean * gain)
+        var multiplier = Float(level.scale * gain)
+        var offset = Float(level.offset * gain)
         let scratch = UnsafeMutableBufferPointer(start: stemScratch.channel(0), count: 2 * length)
 
         plan.weights.withUnsafeBufferPointer { weights in
@@ -509,9 +516,12 @@ nonisolated final class CoreMLSeparationJob {
                 for channel in 0..<2 {
                     let y = stemScratch.channel(channel)
                     let used = y + chunk.trimLeft
-                    let wave = waves + (source * 2 + channel) * length + chunk.trimLeft
                     let sum = accumulators[stem].channel(channel) + start
-                    vDSP_vadd(used, 1, wave, 1, used, 1, count)
+                    // Empty in a family without a waveform.
+                    if let waves = waveOut.baseAddress {
+                        let wave = waves + (source * 2 + channel) * length + chunk.trimLeft
+                        vDSP_vadd(used, 1, wave, 1, used, 1, count)
+                    }
                     vDSP_vsmsa(used, 1, &multiplier, &offset, used, 1, count)
                     vDSP_vma(used, 1, w, 1, sum, 1, sum, 1, count)
                 }

@@ -34,6 +34,7 @@ nonisolated final class InstallSpy: Sendable {
         var afterCompile: (@Sendable () async throws -> Void)?
         var beforeLoad: (@Sendable (URL) async throws -> Void)?
         var osBuild = "25A100"
+        var families = StemModelFamily.shipped
         var available: @Sendable () -> Int64? = { 1 << 50 }
         var onNow: (@Sendable () -> Void)?
         /// Read when an environment is made. Nil: Core ML itself.
@@ -93,6 +94,7 @@ nonisolated final class InstallSpy: Sendable {
     var environment: ModelInstallEnvironment {
         var environment = ModelInstallEnvironment.live
         environment.computeUnits = .cpuOnly
+        environment.families = state.withLock { $0.families }
         environment.compile = compile
         environment.load = load
         environment.predictionCall = state.withLock { $0.predictionCall }
@@ -153,7 +155,7 @@ final class ModelInstallRig {
     /// itself.
     var policy = StemsRunPolicy(delayAtLaunch: 0, delayAfterTake: 0)
     var isModelInUse = false
-    private(set) var manager: ModelManager!
+    var manager: ModelManager!
     /// For any wait on a real compile or load: CI's runner has about three
     /// cores and takes many times longer over one than a developer's Mac.
     nonisolated static let coreMLTimeout: Duration = .seconds(30)
@@ -162,13 +164,16 @@ final class ModelInstallRig {
     ///   - standIn: the archive the server has and the catalog pins.
     ///   - handler: how the server answers; serves the archive by default.
     ///   - policy: the delays of the managers it makes.
+    ///   - families: the kinds of model this build runs; the entry has the
+    ///     contract of the first.
     init(_ standIn: String = "identity", isGateOpen: Bool = true, policy: StemsRunPolicy? = nil,
-         handler: StubServer.Handler? = nil) throws {
+         families: [StemModelFamily] = StemModelFamily.shipped, handler: StubServer.Handler? = nil) throws {
         if let policy { self.policy = policy }
         let payload = try Data(contentsOf: StemFixtures.url(of: "standin-\(standIn).aar"))
-        harness = DownloadHarness(payload: payload, handler: handler)
+        harness = DownloadHarness(payload: payload, contract: families[0].id, handler: handler)
         takeGate = CurrentValueSubject(isGateOpen)
-        manager = makeManager()
+        spy.set { $0.families = families }
+        manager = makeManager(supported: Set(families.map(\.id)))
     }
 
     var store: ModelStore { harness.store }

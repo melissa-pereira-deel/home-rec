@@ -39,7 +39,7 @@ import Foundation
 /// Explicitly `nonisolated`: the app target builds with
 /// `SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor`, and this runs inside the engine
 /// actor, never on the main actor.
-nonisolated final class HTDemucsSpectrogram {
+nonisolated final class HTDemucsSpectrogram: SegmentSpectrogram {
 
     let config: SpectrogramConfig
 

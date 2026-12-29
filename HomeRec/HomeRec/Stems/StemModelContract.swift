@@ -2,9 +2,15 @@
 //  StemModelContract.swift
 //  HomeRec
 //
-//  The fixed I/O contract between a separation model and the engine around it,
-//  `cac-stft-htdemucs-v1` (BL-189f3, review ruling #8), and the one place it is
-//  parsed and checked.
+//  The fixed I/O contract between a separation model and the engine around it
+//  (BL-189f3, review ruling #8), and the one place it is parsed and checked.
+//  The app ships one, `cac-stft-htdemucs-v1`.
+//
+//  Two things say what a model needs. Its `StemModelFamily`, found by contract
+//  id, is what code has to know: which tensors there are, how a segment is
+//  framed, how the level is set. Its metadata is the numbers. The families are
+//  passed to whoever parses a contract, so a test can register one of its own;
+//  the app's list is `StemModelFamily.shipped`.
 //
 //  Why the model describes itself: the engine is model-agnostic. Segment
 //  length, overlap, STFT size and the stem names are read from metadata the
@@ -18,19 +24,45 @@
 //  `SeparationError.modelContractMismatch` once it reaches the engine.
 //
 //  The contract, for a model with `S` sources, segment `L`, `F = nfft / 2`
-//  bins and `T = ceil(L / hop)` frames (complex-as-channels, "CaC"):
+//  bins and `T` frames, counted by the framing (`ceil(L / hop)` for HTDemucs),
+//  complex-as-channels ("CaC"):
 //
-//      inputs   mix       Float32 [1, 2, L]           whole-track-normalised audio
+//      inputs   mix *     Float32 [1, 2, L]           whole-track-normalised audio
 //               spec      Float32 [1, 4, F, T]        CaC: L.re, L.im, R.re, R.im
 //      outputs  spec_out  Float32 [1, S, 4, F, T]     per source, same CaC order
-//               wave_out  Float32 [1, S, 2, L]        per source, time branch
+//               wave_out *Float32 [1, S, 2, L]        per source, time branch
 //
-//  Both outputs come back de-normalised by the model's own per-segment
-//  statistics. The whole-track normalisation stays outside the model.
+//      * only in a family with a waveform, like HTDemucs
+//
+//  Whatever a model does to a segment's level it undoes itself. The whole-track
+//  normalisation stays outside the model.
 //
 
 import CoreML
 import Foundation
+
+// MARK: - Family
+
+/// What the engine must know about a kind of model that numbers can't tell it.
+/// Equal families have the same contract id and the same framing.
+nonisolated struct StemModelFamily: Equatable, Sendable {
+    /// The contract id its models declare (`homerec.io`).
+    let id: String
+    let framing: SegmentFraming
+    /// Whether the model also takes the audio (`mix`) and returns audio
+    /// (`wave_out`) to add to the inverse of its spectrogram.
+    let hasWaveform: Bool
+    /// Whether the whole track is brought to a loudness the model declares
+    /// (`homerec.targetRMSDBFS`), instead of being normalised by its mean and
+    /// standard deviation as Demucs does.
+    let hasLoudnessTarget: Bool
+
+    static let htdemucs = StemModelFamily(id: "cac-stft-htdemucs-v1", framing: .htdemucs,
+                                          hasWaveform: true, hasLoudnessTarget: false)
+
+    /// The families this app runs.
+    static let shipped = [htdemucs]
+}
 
 // MARK: - Geometry
 
@@ -41,13 +73,6 @@ import Foundation
 /// what the contract determines.
 nonisolated struct StemModelGeometry: Equatable, Sendable {
 
-    /// How a segment is framed into STFT frames and back.
-    enum Framing: String, Equatable, Sendable {
-        /// `HTDemucs._spec` / `_ispec`: the Nyquist bin dropped and
-        /// `ceil(L / hop)` frames kept.
-        case htdemucs
-    }
-
     /// Sample rate the model runs at (Hz).
     var sampleRate: Double
     /// The fixed segment length `L` in frames.
@@ -55,11 +80,11 @@ nonisolated struct StemModelGeometry: Equatable, Sendable {
     /// Fraction of a segment shared with the next one.
     var overlap: Double
     /// Exponent of the triangular transition weights. Not in the metadata:
-    /// fixed at 1 by `cac-stft-htdemucs-v1`.
+    /// fixed at 1 by the contract.
     var transitionPower: Double
     var nfft: Int
     var hop: Int
-    var framing: Framing
+    var framing: SegmentFraming
     /// Number of separated sources the model emits.
     var sourceCount: Int
     /// Audio channels per source. Fixed at 2 (stereo) by the contract.
@@ -67,8 +92,8 @@ nonisolated struct StemModelGeometry: Equatable, Sendable {
 
     /// Frequency bins per frame, after the Nyquist bin is dropped.
     var frequencyBins: Int { nfft / 2 }
-    /// STFT frames in one segment: `ceil(L / hop)`.
-    var spectrogramFrames: Int { (segmentFrames + hop - 1) / hop }
+    /// STFT frames in one segment.
+    var spectrogramFrames: Int { framing.frameCount(segmentFrames, nfft, hop) }
     /// Complex-as-channels planes per source.
     var cacChannels: Int { audioChannels * 2 }
 }
@@ -80,10 +105,11 @@ nonisolated struct StemModelGeometry: Equatable, Sendable {
 nonisolated struct StemModelContract: Equatable, Sendable {
 
     /// The contract ids this app implements.
-    static let supportedIDs: Set<String> = ["cac-stft-htdemucs-v1"]
+    static let supportedIDs = Set(StemModelFamily.shipped.map(\.id))
 
     /// User-defined metadata keys. Unknown keys (coremltools adds its own)
-    /// are ignored.
+    /// are ignored, and not kept in the receipt: a key the contract reads must
+    /// be listed here, or an installed model loses it.
     enum MetadataKey: String, CaseIterable, Sendable {
         case io = "homerec.io"
         case sampleRate = "homerec.sampleRate"
@@ -93,6 +119,12 @@ nonisolated struct StemModelContract: Equatable, Sendable {
         case overlap = "homerec.overlap"
         case sources = "homerec.sources"
         case framing = "homerec.framing"
+        /// Whole-track RMS over both channels, in dBFS, that the model is fed
+        /// at. Read, and then required, only where the family has a target.
+        case targetRMSDBFS = "homerec.targetRMSDBFS"
+        /// Where the conversion cut the model into stages. Optional: a model in
+        /// one piece has none.
+        case stages = "homerec.stages"
     }
 
     /// Tensor names, in the order the model declares them.
@@ -127,7 +159,7 @@ nonisolated struct StemModelContract: Equatable, Sendable {
         case wrongShape(String, expected: [Int], actual: [Int])
         /// Above the sanity cap for this value (see `Limits`).
         case exceedsLimit(MetadataKey)
-        /// The four segment buffers together would need more than
+        /// The segment buffers together would need more than
         /// `Limits.maxBufferBytes`, or their size doesn't fit in an `Int`.
         case buffersTooLarge
     }
@@ -146,16 +178,27 @@ nonisolated struct StemModelContract: Equatable, Sendable {
         static let maxBufferBytes = 512 << 20
     }
 
-    /// The contract id (`homerec.io`).
-    let id: String
+    let family: StemModelFamily
     let geometry: StemModelGeometry
     /// The model's sources, in output order: index `k` of `spec_out` and
     /// `wave_out` is `sources[k]`. HTDemucs's order is drums, bass, other,
     /// vocals; map by name, never by position.
     let sources: [StemKind]
+    /// The whole-track RMS the model wants, in dBFS; nil in a family that is
+    /// normalised by mean and deviation.
+    let targetRMSDBFS: Double?
+    /// The model is several stages in one Core ML pipeline, cut so that no
+    /// stage needs all the memory at once. Core ML then refuses output buffers
+    /// of ours, so the results are copied.
+    let isStaged: Bool
+
+    /// The contract id (`homerec.io`).
+    var id: String { family.id }
 
     /// Parses and checks the metadata alone.
-    init(metadata: [String: String]) throws {
+    ///
+    /// - Parameter families: the kinds of model to accept.
+    init(metadata: [String: String], families: [StemModelFamily] = StemModelFamily.shipped) throws {
         func value(_ key: MetadataKey) throws -> String {
             guard let raw = metadata[key.rawValue] else { throw Violation.missingMetadata(key) }
             return raw.trimmingCharacters(in: .whitespaces)
@@ -166,7 +209,7 @@ nonisolated struct StemModelContract: Equatable, Sendable {
         }
 
         let id = try value(.io)
-        guard Self.supportedIDs.contains(id) else { throw Violation.unsupportedContract(id) }
+        guard let family = families.first(where: { $0.id == id }) else { throw Violation.unsupportedContract(id) }
 
         guard let sampleRate = Double(try value(.sampleRate)), sampleRate.isFinite, sampleRate > 0 else {
             throw Violation.malformedMetadata(.sampleRate)
@@ -184,9 +227,7 @@ nonisolated struct StemModelContract: Equatable, Sendable {
             throw Violation.malformedMetadata(.overlap)
         }
         let framingName = try value(.framing)
-        guard let framing = StemModelGeometry.Framing(rawValue: framingName) else {
-            throw Violation.unsupportedFraming(framingName)
-        }
+        guard framingName == family.framing.name else { throw Violation.unsupportedFraming(framingName) }
 
         let names = try value(.sources).split(separator: ",", omittingEmptySubsequences: false)
             .map { $0.trimmingCharacters(in: .whitespaces) }
@@ -199,18 +240,27 @@ nonisolated struct StemModelContract: Equatable, Sendable {
         }
         guard sources.count <= Limits.maxSources else { throw Violation.exceedsLimit(.sources) }
 
-        switch framing {
-        case .htdemucs:
-            // Demucs's framing only lines the spectral and time branches up
-            // when the hop is a quarter of the FFT size.
-            guard hop * 4 == nfft else { throw Violation.inconsistentMetadata(.hop) }
-        }
+        // Demucs's framing only lines the spectral and time branches up when
+        // the hop is a quarter of the FFT size, and no network the engine is
+        // meant for uses another.
+        guard hop * 4 == nfft else { throw Violation.inconsistentMetadata(.hop) }
         // `apply_model`'s stride, `int((1 - overlap) * L)`, must be positive.
         guard overlap >= 0, overlap < 1, Int((1 - overlap) * Double(segmentFrames)) > 0 else {
             throw Violation.inconsistentMetadata(.overlap)
         }
 
-        self.id = id
+        if family.hasLoudnessTarget {
+            // Above full scale or below −100 dBFS is a typing error, not a level.
+            guard let target = Double(try value(.targetRMSDBFS)), (-100...0).contains(target) else {
+                throw Violation.malformedMetadata(.targetRMSDBFS)
+            }
+            targetRMSDBFS = target
+        } else {
+            targetRMSDBFS = nil
+        }
+        isStaged = metadata[MetadataKey.stages.rawValue] != nil
+
+        self.family = family
         self.sources = sources
         geometry = StemModelGeometry(
             sampleRate: sampleRate,
@@ -219,12 +269,13 @@ nonisolated struct StemModelContract: Equatable, Sendable {
             transitionPower: 1,
             nfft: nfft,
             hop: hop,
-            framing: framing,
+            framing: family.framing,
             sourceCount: sources.count,
             audioChannels: 2
         )
         guard geometry.audioChannels <= Limits.maxAudioChannels,
-              let bytes = Self.bufferBytes(inputShapes.values, outputShapes.values),
+              let bytes = Self.bufferBytes(Array(inputShapes.values) + Array(outputShapes.values)
+                                           + (family.hasWaveform ? [] : [audioShape])),
               bytes <= Limits.maxBufferBytes
         else { throw Violation.buffersTooLarge }
     }
@@ -242,9 +293,9 @@ nonisolated struct StemModelContract: Equatable, Sendable {
     }
 
     /// Float32 bytes of every tensor in `shapes`, or nil on overflow.
-    private static func bufferBytes(_ shapes: Dictionary<String, [Int]>.Values...) -> Int? {
+    private static func bufferBytes(_ shapes: [[Int]]) -> Int? {
         var total = 0
-        for shape in shapes.joined() {
+        for shape in shapes {
             guard let count = elementCount(shape) else { return nil }
             let (bytes, overflow) = count.multipliedReportingOverflow(by: MemoryLayout<Float>.stride)
             guard !overflow else { return nil }
@@ -256,9 +307,9 @@ nonisolated struct StemModelContract: Equatable, Sendable {
     }
 
     /// Parses the metadata of `description` and checks its tensors against it.
-    init(validating description: MLModelDescription) throws {
+    init(validating description: MLModelDescription, families: [StemModelFamily] = StemModelFamily.shipped) throws {
         let metadata = description.metadata[.creatorDefinedKey] as? [String: String] ?? [:]
-        try self.init(metadata: metadata)
+        try self.init(metadata: metadata, families: families)
         try validate(inputs: Self.tensors(description.inputDescriptionsByName),
                      outputs: Self.tensors(description.outputDescriptionsByName))
     }
@@ -272,22 +323,24 @@ nonisolated struct StemModelContract: Equatable, Sendable {
         var shape: [Int]
     }
 
+    /// One segment of audio: the `mix` input where there is one, and always
+    /// what the spectrogram is made from.
+    var audioShape: [Int] { [1, geometry.audioChannels, geometry.segmentFrames] }
+
     /// The input shapes this contract requires, by name.
     var inputShapes: [String: [Int]] {
         let g = geometry
-        return [
-            Tensor.mix: [1, g.audioChannels, g.segmentFrames],
-            Tensor.spec: [1, g.cacChannels, g.frequencyBins, g.spectrogramFrames],
-        ]
+        var shapes = [Tensor.spec: [1, g.cacChannels, g.frequencyBins, g.spectrogramFrames]]
+        if family.hasWaveform { shapes[Tensor.mix] = audioShape }
+        return shapes
     }
 
     /// The output shapes this contract requires, by name.
     var outputShapes: [String: [Int]] {
         let g = geometry
-        return [
-            Tensor.specOut: [1, g.sourceCount, g.cacChannels, g.frequencyBins, g.spectrogramFrames],
-            Tensor.waveOut: [1, g.sourceCount, g.audioChannels, g.segmentFrames],
-        ]
+        var shapes = [Tensor.specOut: [1, g.sourceCount, g.cacChannels, g.frequencyBins, g.spectrogramFrames]]
+        if family.hasWaveform { shapes[Tensor.waveOut] = [1, g.sourceCount, g.audioChannels, g.segmentFrames] }
+        return shapes
     }
 
     /// Throws unless the inputs and outputs are exactly the contract's: the

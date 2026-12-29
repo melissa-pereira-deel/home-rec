@@ -28,6 +28,24 @@ struct TrackStatisticsTests {
         return stats.summary
     }
 
+    /// For a model with a loudness target: both channels count, so a side-only
+    /// recording has a level, and nothing is subtracted.
+    @Test func theLoudnessLevelIsTheRMSOfBothChannelsWhateverTheReads() {
+        var (left, right) = Self.stereo(seed: 9, length: 10_000)
+        for i in left.indices { left[i] = left[i] * 0.2 + 0.05; right[i] = -left[i] * 0.5 }
+        let squares = zip(left, right).reduce(0.0) { $0 + Double($1.0) * Double($1.0) + Double($1.1) * Double($1.1) }
+        let expected = (squares / 20_000).squareRoot()
+
+        let summary = Self.statistics(left, right, blocks: [10_000])
+        #expect(abs(summary.rootMeanSquare / expected - 1) < 1e-12)
+        #expect(Self.statistics(left, right, blocks: [1, 4_095, 5_000, 904]) == summary)
+
+        let level = summary.level(targetRMSDBFS: -20)
+        #expect(level.offset == 0)
+        #expect(abs(summary.rootMeanSquare / level.scale - 0.1) < 1e-12)
+        #expect(TrackStatistics().summary.rootMeanSquare == 0)
+    }
+
     @Test("Mean, unbiased std and peak equal NumPy's (ddof=1) within 1e-9")
     func matchesNumPy() throws {
         let ref = try F1Fixtures.reference().statistics
@@ -38,6 +56,7 @@ struct TrackStatisticsTests {
         #expect(summary.peak == ref.peak)
         #expect(summary.frameCount == Int64(ref.length))
         #expect(summary.scale == summary.standardDeviation + 1e-8)
+        #expect(summary.level(targetRMSDBFS: nil) == (summary.mean, summary.scale))
     }
 
     @Test("Any chunking gives bit-identical results, peak included")

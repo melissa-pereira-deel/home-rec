@@ -75,7 +75,7 @@ nonisolated struct ModelReceipt: Codable, Equatable, Sendable {
     ///
     /// Kept so the engine can be built from the installed model's contract at
     /// launch without loading the model. Parsed with
-    /// `StemModelContract(metadata:)`; a receipt without it, or with metadata
+    /// `StemModelContract(metadata:families:)`; a receipt without it, or with metadata
     /// that no longer parses, names a model this build can't run.
     var contractMetadata: [String: String]?
     /// The macOS build on which the installed model's warm-up was last begun.
