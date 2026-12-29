@@ -125,8 +125,13 @@ nonisolated enum ModelArchiveOrigin: Equatable, Sendable {
     /// The archive's exact size, where one is pinned.
     var exactArchiveBytes: Int64? {
         switch self {
-        case .catalog(let entry): entry.archiveBytes
-        case .local: nil
+        case .catalog(let entry):
+            #if DEBUG
+            // The example's size is for show: another file stands in for it.
+            if entry.id == StemsExampleModel.id { return nil }
+            #endif
+            return entry.archiveBytes
+        case .local: return nil
         }
     }
 

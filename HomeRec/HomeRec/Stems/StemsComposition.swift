@@ -126,6 +126,9 @@ final class StemsComponents {
 
     private let environment: StemsEnvironment
     private let links: Links
+    /// Where the user's Off or On is kept: `StemsFeature.enabledPreferenceKey`,
+    /// but for an example session, which has a key of its own.
+    private let preferenceKey: String
     /// Whether Stems should be on: the user's preference, or a developer
     /// session. Asked whenever it matters and never kept, so that there is no
     /// second copy of the user's choice to go stale.
@@ -163,16 +166,41 @@ final class StemsComponents {
         devSession = StemsDevSession(defaults: defaults, write: environment.devLog)
         links.isTurnedOnBySession = devSession?.turnsStemsOn == true
         #endif
-        let isStemsWanted: @MainActor () -> Bool = { [links] in
-            links.isTurnedOnBySession || defaults.bool(forKey: StemsFeature.enabledPreferenceKey)
+        var preferenceKey = StemsFeature.enabledPreferenceKey
+        #if DEBUG
+        if let example = devSession?.example {
+            preferenceKey = StemsExampleModel.preferenceKey(for: example.mode)
+        }
+        #endif
+        self.preferenceKey = preferenceKey
+        let isStemsWanted: @MainActor () -> Bool = { [links, preferenceKey] in
+            links.isTurnedOnBySession || defaults.bool(forKey: preferenceKey)
         }
         self.isStemsWanted = isStemsWanted
 
-        let store = ModelStore(root: ModelStore.root(inAppDataFolder: applicationSupportDirectory))
+        var catalog = environment.catalog
+        var dataFolder = applicationSupportDirectory
+        #if DEBUG
+        // The example has a folder of its own, so that the developer's model
+        // and queue are left as they are.
+        if let example = devSession?.example {
+            catalog = StemsExampleModel.catalog(
+                archiveSHA256: example.archive?.expectedSHA256 ?? StemsExampleModel.noArchiveSHA256)
+            dataFolder = StemsExampleModel.dataFolder(inAppDataFolder: applicationSupportDirectory, mode: example.mode)
+        }
+        #endif
+        let store = ModelStore(root: ModelStore.root(inAppDataFolder: dataFolder))
+        var downloader: any ModelDownloading = ModelDownloader(store: store, environment: environment.download)
+        #if DEBUG
+        if let example = devSession?.example {
+            downloader = StemsExampleDownloader(store: store, mode: example.mode,
+                                                archive: example.archive?.url, clock: environment.clock)
+        }
+        #endif
         let models = ModelManager(
             store: store,
-            catalog: environment.catalog,
-            downloader: ModelDownloader(store: store, environment: environment.download),
+            catalog: catalog,
+            downloader: downloader,
             environment: environment.install,
             notificationCenter: environment.notificationCenter,
             wantsModel: isStemsWanted(),
@@ -185,7 +213,7 @@ final class StemsComponents {
         )
         self.models = models
 
-        let stemsDirectory = StemJobStore.directory(inAppDataFolder: applicationSupportDirectory)
+        let stemsDirectory = StemJobStore.directory(inAppDataFolder: dataFolder)
         processLock = StemsProcessLock(directory: stemsDirectory) {
             Log.stems.notice("Another running copy of the app is using Stems; waiting for it to quit")
         }
@@ -341,7 +369,7 @@ final class StemsComponents {
     /// in a developer session too.
     private func setStemsPreference(_ isOn: Bool) {
         links.isTurnedOnBySession = false
-        environment.defaults.set(isOn, forKey: StemsFeature.enabledPreferenceKey)
+        environment.defaults.set(isOn, forKey: preferenceKey)
         stemsPreferenceDidChange()
     }
 
@@ -395,8 +423,8 @@ final class StemsComponents {
 
     /// A developer session's Stems stays on: its model may be about to install.
     private func forgetPreference() {
-        guard environment.defaults.bool(forKey: StemsFeature.enabledPreferenceKey) else { return }
-        environment.defaults.set(false, forKey: StemsFeature.enabledPreferenceKey)
+        guard environment.defaults.bool(forKey: preferenceKey) else { return }
+        environment.defaults.set(false, forKey: preferenceKey)
         models.setWantsModel(isStemsWanted())
     }
 
