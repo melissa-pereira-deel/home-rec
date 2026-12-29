@@ -17,7 +17,7 @@
 # Be clear about what that CI run is worth. On a clean checkout the script can
 # only check what is public: the code invariants that need no doc to compare
 # against (sandbox off, the .screen handler, the version settings, the
-# nonisolated encoders), the rot guards against README.md, the Stems
+# nonisolated encoders, the menu's statics), the rot guards against README.md, the Stems
 # disclosure guards (all public; the live Privacy page only with --release),
 # and the release evidence in README.md and docs/manual-acceptance.md.
 # Everything it verifies against CLAUDE.md or private/tech-debt.md is verified
@@ -167,6 +167,29 @@ else
   printf '%s\n' "$nonthrowing_writes" | sed 's/^/      /'
 fi
 
+# The ••• menu keeps five closures in mutable statics, which any code can set and
+# no test can isolate (TD-010). A new row takes what it needs as a parameter, as
+# the Stems row does, so there must never be a sixth. An extension may add one
+# from another file, so every file that declares or extends the menu is counted.
+menu_statics_limit=5
+menu_files=()
+while IFS= read -r f; do menu_files+=("$f"); done < <(
+  grep -rlE --include='*.swift' '^[^/]*(enum|extension) OverflowMenu([^A-Za-z0-9_]|$)' HomeRec/HomeRec | sort)
+menu_statics=
+if [ "${#menu_files[@]}" -eq 0 ]; then
+  bad "No file declares OverflowMenu, so its mutable statics cannot be counted (TD-010)"
+else
+  menu_static_lines=$(grep -HnE '(static|class)[[:space:]]+([a-z]+(\([a-z]+\))?[[:space:]]+)*var[[:space:]]' "${menu_files[@]}" \
+    | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//')
+  menu_statics=$(printf '%s' "$menu_static_lines" | grep -c .)
+  if [ "$menu_statics" -le "$menu_statics_limit" ]; then
+    ok "OverflowMenu has $menu_statics mutable statics (at most $menu_statics_limit, TD-010)"
+  else
+    bad "OverflowMenu has $menu_statics mutable statics, over the $menu_statics_limit of TD-010; pass the new one as a parameter instead:"
+    printf '%s\n' "$menu_static_lines" | sed 's/^/      /'
+  fi
+fi
+
 echo
 
 # --- private/tech-debt.md (skipped if absent) --------------------------------
@@ -176,10 +199,12 @@ if [ ! -f private/tech-debt.md ]; then
 else
 echo "private/tech-debt.md:"
 
-n=$(grep -c 'static var' HomeRec/HomeRec/OverflowMenu.swift)
-[ "$n" -gt 0 ] \
-  && note "TD-010 still open: $n mutable statics in OverflowMenu" \
-  || bad "TD-010 appears FIXED — remove it from private/tech-debt.md"
+# Counted above, where a missing private file doesn't skip it.
+if [ "$menu_statics" = 0 ]; then
+  bad "TD-010 appears FIXED — remove it from private/tech-debt.md"
+else
+  note "TD-010 still open: ${menu_statics:-an unknown number of} mutable statics in OverflowMenu"
+fi
 
 fi
 
@@ -632,6 +657,73 @@ pin_gate() {
 }
 pin_gate HomeRec/HomeRec/HomeRecApp.swift isSafeToQuit isSafeToQuit
 pin_gate HomeRec/HomeRec/MenuBarController.swift isSafeToInstall isSafeToInstall
+
+# 9b. The recorder never knows about stems. It says that a take is finished to
+# whoever asked to be told, and lets `isQuitting` be read; stems do the rest from
+# their own folder. So outside that folder only the surfaces and the wiring may
+# name them, and any other file, a new one included, is taken for recording code.
+# "isTemplate" has the letters of "stem" too.
+may_name_stems='AppDelegate|Diagnostics|DiskSpace|HomeRecApp|Log|MenuBarController|MenuBarPopoverView|OverflowContext|OverflowMenu|RecorderView|RecordingControls|DesignSystem/Adapters/SettingsPopover'
+stems_in_recorder=$(find HomeRec/HomeRec -name '*.swift' ! -path '*/Stems/*' ! -path '*/DesignSystem/Vendor/*' \
+  | grep -vE "^HomeRec/HomeRec/($may_name_stems)\\.swift\$" | sort | tr '\n' '\0' | xargs -0 awk '
+  FNR == 1 { reveals = 0 }
+  # The one thing the recorder does with them: Show in Finder selects the folder
+  # it is handed, long after the take.
+  /^    func revealInFinder\(/ { reveals = 1 }
+  !reveals && !/^[[:space:]]*\/\// {
+    l = tolower($0); gsub(/system|istemplate/, "", l)
+    if (l ~ /stem/) print FILENAME ":" FNR ":" $0
+  }
+  /^    }[[:space:]]*$/ { reveals = 0 }
+')
+if [ -z "$stems_in_recorder" ]; then
+  ok "Recording code names nothing from stems"
+else
+  bad "Files that are not known surfaces of stems name them (recording code must not; add a new surface to may_name_stems):"
+  printf '%s\n' "$stems_in_recorder" | sed 's/^/      /'
+fi
+
+# 9c. The files that may name stems also hold the last steps of quitting and
+# updating. Each of these is read from its first line to the brace that closes it.
+#
+# stem_free FILE START WHAT: the code in FILE that begins at the line containing
+# START names nothing from stems. A START that is gone fails.
+stem_free() {
+  local file=$1 start=$2 what=$3 hits
+  if ! hits=$(awk -v start="$start" '
+    /^[[:space:]]*\/\// { next }
+    !inside && index($0, start) { match($0, /^ */); indent = RLENGTH; first = FNR; inside = 1; found = 1 }
+    inside {
+      l = tolower($0); gsub(/system|istemplate/, "", l)
+      if (l ~ /stem/) print FILENAME ":" FNR ":" $0
+      match($0, /^ */)
+      if (FNR > first && RLENGTH <= indent && $0 ~ /^ *}/) inside = 0
+    }
+    END { exit !found }
+  ' "$file" 2>/dev/null); then
+    bad "Could not find \`$start\` in $file, so $what cannot be checked for stems; update guard 9"
+  elif [ -z "$hits" ]; then
+    ok "$what names nothing from stems"
+  else
+    bad "$what refers to stems (it must never wait on separation):"
+    printf '%s\n' "$hits" | sed 's/^/      /'
+  fi
+}
+stem_free HomeRec/HomeRec/HomeRecApp.swift "drain: {" "What Quit waits for"
+stem_free HomeRec/HomeRec/AppDelegate.swift "func applicationShouldTerminate(" "The app's answer to Quit"
+stem_free HomeRec/HomeRec/MenuBarController.swift "updateGateCancellable = " "The release of a waiting update"
+stem_free HomeRec/HomeRec/OverflowMenu.swift "static func appActionEntries(" "The menu's Quit and Check for Updates rows"
+stem_free HomeRec/HomeRec/OverflowMenu.swift "static func updateRowTooltip(" "The tooltip of Check for Updates"
+
+# The menu is built from one context, and since BL-200 stems are in it as well.
+menu_gate=$(grep -nE 'allowsUpdateInstall:' HomeRec/HomeRec/MenuBarController.swift | grep -vE '^[0-9]+:[[:space:]]*//')
+if [ "$(printf '%s' "$menu_gate" | grep -c .)" -eq 1 ] \
+  && grep -qE '^[0-9]+:[[:space:]]*allowsUpdateInstall: viewModel\.allowsProcessTermination,$' <<< "$menu_gate"; then
+  ok "The menu's Check for Updates follows the recorder alone"
+else
+  bad "HomeRec/HomeRec/MenuBarController.swift must pass \`allowsUpdateInstall: viewModel.allowsProcessTermination,\` on one line, and nothing else as allowsUpdateInstall:"
+  printf '%s\n' "${menu_gate:-(no allowsUpdateInstall: line)}" | sed 's/^/      /'
+fi
 
 # 10. The Release-binary check (scripts/check-release-binary.sh) proves the
 # Debug-only developer arguments are compiled out by searching the built app for

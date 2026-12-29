@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #
-# Prove every Stems guard in scripts/check-docs.sh can fail.
+# Prove every Stems guard in scripts/check-docs.sh can fail, and the one on the
+# statics of the menu that Stems has a row in.
 #
 #   scripts/tests/check-docs-stems.sh
 #
@@ -109,7 +110,7 @@ flip_on() {
 
 checkdocs=scripts/check-docs.sh
 
-echo "Stems guards in check-docs.sh:"
+echo "Stems and menu guards in check-docs.sh:"
 
 fresh_copy baseline
 run_check "$checkdocs"
@@ -330,6 +331,89 @@ replace HomeRec/HomeRec/MenuBarController.swift "isSafeToInstall: { [weak viewMo
             }"
 run_check "$checkdocs"
 expect "an update call site that rebuilds the predicate inline fails" 1 "HomeRec/HomeRec/MenuBarController.swift must pass \`isSafeToInstall:"
+
+# recorder_names NAME FILE OLD NEW: seeds a stems term where recording or quitting
+# would come to depend on it, and runs the check.
+recorder_names() {
+  fresh_copy "$1"
+  replace "HomeRec/HomeRec/$2" "$3" "$4"
+  run_check "$checkdocs"
+}
+
+recorder_names recorder-quit RecorderViewModel.swift "        isQuitting = true" "        isQuitting = true
+        await stemQueue.finish()"
+expect "a recorder that waits for stems as it quits fails" 1 "RecorderViewModel.swift:" "✓ Recording code names nothing from stems"
+
+recorder_names recorder-is-quitting RecorderViewModel.swift "    private(set) var isQuitting = false" \
+  "    private(set) var isQuitting = false { didSet { stemRunner.stop() } }"
+expect "so does an isQuitting that tells stems" 1 "private(set) var isQuitting = false { didSet { stemRunner.stop() } }"
+
+fresh_copy recording-file
+printf '\nlet seededWriter = StemWriter.self\n' >> "$case_dir/HomeRec/HomeRec/WAVWriter.swift"
+run_check "$checkdocs"
+expect "a file-writing file naming stems fails" 1 "WAVWriter.swift:"
+
+fresh_copy recording-file-new
+printf 'let seededRecorder = StemJobQueue.self\n' > "$case_dir/HomeRec/HomeRec/NewRecorder.swift"
+run_check "$checkdocs"
+expect "and so does a new one that no list knows" 1 "HomeRec/HomeRec/NewRecorder.swift:1:"
+
+fresh_copy recording-file-letters
+printf '// The stems come later.\nlet seeded = (image.isTemplate, systemAudio)\n' > "$case_dir/HomeRec/HomeRec/NewRecorder.swift"
+run_check "$checkdocs"
+expect "a comment, or a word with the letters in it, passes" 0 "✓ Recording code names nothing from stems"
+
+recorder_names quit-drain HomeRecApp.swift "await viewModel?.finishForTermination()" "await viewModel?.finishForTermination()
+                                await stems?.finish()"
+expect "a quit that waits for stems after the take fails" 1 "✗ What Quit waits for refers to stems"
+
+recorder_names quit-delegate AppDelegate.swift "guard let terminationCoordinator else { return .terminateNow }" \
+  "guard let terminationCoordinator, stemsComponents == nil else { return .terminateNow }"
+expect "an answer to Quit that asks stems fails" 1 "✗ The app's answer to Quit refers to stems"
+
+recorder_names update-release MenuBarController.swift "guard mayInstall else { return }" \
+  "guard mayInstall, self?.stems?.line == nil else { return }"
+expect "an update that waits for stems fails" 1 "✗ The release of a waiting update refers to stems"
+
+recorder_names update-row OverflowMenu.swift "&& context.allowsUpdateInstall && context.updaterIsUsable" \
+  "&& context.allowsUpdateInstall && context.updaterIsUsable && context.stems == nil"
+expect "a Check for Updates row that asks stems fails" 1 "✗ The menu's Quit and Check for Updates rows refers to stems"
+
+recorder_names update-tooltip OverflowMenu.swift "        if !context.allowsUpdateInstall {" \
+  "        if !context.allowsUpdateInstall || context.stems != nil {"
+expect "and so does its tooltip" 1 "✗ The tooltip of Check for Updates refers to stems"
+
+recorder_names update-context MenuBarController.swift "allowsUpdateInstall: viewModel.allowsProcessTermination," \
+  "allowsUpdateInstall: viewModel.allowsProcessTermination && queueIsEmpty,"
+expect "a menu context that adds to the recorder's answer fails" 1 "must pass \`allowsUpdateInstall: viewModel.allowsProcessTermination,\`"
+
+recorder_names quit-drain-gone HomeRecApp.swift "drain: { [weak viewModel] in" "finish: { [weak viewModel] in"
+expect "a quit path that can't be found fails" 1 "Could not find \`drain: {\` in HomeRec/HomeRec/HomeRecApp.swift"
+
+# --- the menu's statics --------------------------------------------------------
+fresh_copy sixth-static
+replace HomeRec/HomeRec/OverflowMenu.swift "    static var onCheckForUpdates: @MainActor () -> Void = {}" \
+  "    static var onCheckForUpdates: @MainActor () -> Void = {}
+    static var onStems: @MainActor () -> Void = {}"
+run_check "$checkdocs"
+expect "a sixth mutable static in the menu fails, without the private file" 1 "OverflowMenu has 6 mutable statics, over the 5"
+
+fresh_copy sixth-static-elsewhere
+replace HomeRec/HomeRec/Stems/StemsMenuEntries.swift "extension OverflowMenu {" \
+  "extension OverflowMenu {
+    private static var onStems: @MainActor () -> Void = {}"
+run_check "$checkdocs"
+expect "nor may an extension in another file add it" 1 "StemsMenuEntries.swift:"
+
+fresh_copy sixth-static-comment
+printf '\n// static var onStems, as a comment\n' >> "$case_dir/HomeRec/HomeRec/OverflowMenu.swift"
+run_check "$checkdocs"
+expect "a comment is not a static" 0 "OverflowMenu has 5 mutable statics"
+
+fresh_copy menu-renamed
+perl -pi -e 's/\bOverflowMenu\b/MoreMenu/g' "$case_dir"/HomeRec/HomeRec/*.swift "$case_dir"/HomeRec/HomeRec/Stems/*.swift
+run_check "$checkdocs"
+expect "a menu that can't be found fails" 1 "No file declares OverflowMenu"
 
 # --- the Release-binary check's needle ---------------------------------------
 fresh_copy dev-key-renamed
