@@ -273,9 +273,9 @@ final class StemJobQueue: ObservableObject {
     private(set) var isEnabled: Bool {
         didSet { if !isEnabled, !hasReadFile { wasOffBeforeFile = true } }
     }
-    /// Stems was turned off with the file still unread. Its jobs go when it is
-    /// read, even if Stems is on again by then.
-    private var wasOffBeforeFile = false
+    /// Stems was off at any time with the file still unread. Its jobs go when it
+    /// is read, even if Stems is on by then.
+    private var wasOffBeforeFile: Bool
     /// Whether the jobs in `queue.json` are among `jobs`. Until then nothing is
     /// written. From then on they can be counted, cancelled and turned off.
     private(set) var hasReadFile = false
@@ -322,6 +322,7 @@ final class StemJobQueue: ObservableObject {
     init(directory: URL, isEnabled: Bool, dependencies: Dependencies) {
         self.store = StemJobStore(directory: directory)
         self.isEnabled = isEnabled
+        self.wasOffBeforeFile = !isEnabled
         self.dependencies = dependencies
     }
 
@@ -379,30 +380,40 @@ final class StemJobQueue: ObservableObject {
         if isLoaded { enforceCapacity() }
         persist()
         StemsLogEvent.enqueue.log(["job": StemsLogEvent.id(job.id), "dur_s": Self.wholeSeconds(take.duration)])
-        resolveIdentity(of: job)
+        resolveIdentity(of: job, ifTimedOut: .drop)
     }
 
-    private func resolveIdentity(of job: StemJob) {
+    /// What a read that isn't answered in time does to its job.
+    private enum TimeoutRule {
+        /// For the first read, right after the take: its volume has just been
+        /// written to.
+        case drop
+        /// For a drive that has come back and may still be waking up. It says
+        /// nothing about the take, and the next `drivesDidChange` asks again.
+        case keepWaiting
+    }
+
+    private func resolveIdentity(of job: StemJob, ifTimedOut timeoutRule: TimeoutRule) {
         let fileSystem = dependencies.fileSystem
         let path = job.takePath
         let jobID = job.id
         identityReadsInFlight += 1
         Task { [weak self] in
             let read = await StemsBackgroundIO.readIdentity(atPath: path, using: fileSystem)
-            self?.applyIdentity(read, toJob: jobID)
+            self?.applyIdentity(read, toJob: jobID, ifTimedOut: timeoutRule)
         }
     }
 
     /// A file at the take's path that isn't the one the recorder made is
     /// somebody else's, and is never opened.
-    private func applyIdentity(_ read: StemIdentityRead, toJob jobID: UUID) {
+    private func applyIdentity(_ read: StemIdentityRead, toJob jobID: UUID, ifTimedOut timeoutRule: TimeoutRule) {
         defer {
             identityReadsInFlight -= 1
             resumeSettleWaitersIfIdle()
         }
         guard let index = jobs.firstIndex(where: { $0.id == jobID }), jobs[index].identity == nil else { return }
         switch read {
-        case .found(let identity) where jobs[index].file?.isSameFile(as: identity) == false:
+        case .found(let identity) where !Self.isTake(identity, of: jobs[index]):
             drop(jobs[index], verdict: .moved)
         case .found(let identity):
             jobs[index].identity = identity
@@ -410,6 +421,8 @@ final class StemJobQueue: ObservableObject {
             if isLoaded { runner?.jobsDidBecomeRunnable() }
         case .away:
             // Unplugged as the take closed. `drivesDidChange` asks again.
+            break
+        case .timedOut where timeoutRule == .keepWaiting:
             break
         case .missing, .timedOut:
             let job = jobs.remove(at: index)
@@ -426,7 +439,7 @@ final class StemJobQueue: ObservableObject {
     func drivesDidChange() async {
         await removeFoldersLeftBehind()
         for job in jobs where job.phase == .queued && job.identity == nil && !uncheckedJobIDs.contains(job.id) {
-            resolveIdentity(of: job)
+            resolveIdentity(of: job, ifTimedOut: .keepWaiting)
         }
         if isLoaded { runner?.jobsDidBecomeRunnable() }
     }
@@ -480,10 +493,9 @@ final class StemJobQueue: ObservableObject {
     func readFile() async {
         guard !loadStarted else { return }
         loadStarted = true
-        let wasOff = !isEnabled
         let store = store
         let result = await StemsBackgroundIO.run { store.load() }
-        adopt(LaunchFile(result: result, wasOff: wasOff || wasOffBeforeFile))
+        adopt(LaunchFile(result: result, wasOff: wasOffBeforeFile))
     }
 
     /// Looks at what the jobs in the file are about, and cleans up after
@@ -518,9 +530,9 @@ final class StemJobQueue: ObservableObject {
     /// What `queue.json` said at launch.
     private nonisolated struct LaunchFile: Sendable {
         let result: StemJobStore.LoadResult
-        /// Stems was off when the read began or at any time until it ended, so
-        /// its takes are not looked at. All but finished jobs must be
-        /// forgotten, even if it has been turned on since.
+        /// Stems was off at any time until the read ended, so its takes are not
+        /// looked at. All but finished jobs must be forgotten, even if it has
+        /// been turned on since.
         let wasOff: Bool
 
         var contents: StemQueueFile? {
@@ -604,12 +616,7 @@ final class StemJobQueue: ObservableObject {
     }
 
     /// The identity a persisted job may keep. A provisional job (persisted
-    /// before its identity read answered) adopts the file's identity only if
-    /// that is the file the recorder made for the take.
-    ///
-    /// A job from a build that didn't say which file that was adopts whatever
-    /// was created no later than the job: a file created after it can't be the
-    /// take that was enqueued.
+    /// before its identity read answered) adopts the file's if it is its take's.
     nonisolated private static func confirm(_ job: StemJob, using fileSystem: StemQueueFileSystem) -> Confirmation {
         guard job.format != nil else { return .moved }
         let current: FileIdentity
@@ -619,9 +626,19 @@ final class StemJobQueue: ObservableObject {
         case .found(let identity): current = identity
         }
         if let stored = job.identity { return current.isSavedFile(stored) ? .same(stored) : .moved }
-        if let file = job.file { return file.isSameFile(as: current) ? .same(current) : .moved }
-        guard let created = current.creationDate, created <= job.enqueuedAt else { return .moved }
-        return .same(current)
+        return isTake(current, of: job) ? .same(current) : .moved
+    }
+
+    /// Whether a job without an identity may adopt `identity`: only if that is
+    /// the file the recorder made for the take.
+    ///
+    /// A job from a build that didn't say which file that was adopts whatever
+    /// was created no later than the job: a file created after it can't be the
+    /// take that was enqueued.
+    nonisolated private static func isTake(_ identity: FileIdentity, of job: StemJob) -> Bool {
+        if let file = job.file { return file.isSameFile(as: identity) }
+        guard let created = identity.creationDate else { return false }
+        return created <= job.enqueuedAt
     }
 
     private func adopt(_ file: LaunchFile) {
@@ -686,7 +703,7 @@ final class StemJobQueue: ObservableObject {
         // A drive that came back since the scan looked has had its event, and
         // `drivesDidChange` left these jobs to the scan.
         for job in jobs where scan.away.contains(job.id) && job.phase == .queued && job.identity == nil {
-            resolveIdentity(of: job)
+            resolveIdentity(of: job, ifTimedOut: .keepWaiting)
         }
     }
 

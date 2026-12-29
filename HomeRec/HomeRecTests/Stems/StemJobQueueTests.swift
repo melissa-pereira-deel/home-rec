@@ -199,9 +199,11 @@ struct StemJobQueueTests {
         let slow = try h.makeTakeFile()
         probe.hold()
         queue.takeDidFinalize(h.take(at: slow))
+        let id = try #require(queue.jobs.first?.id)
         await queue.waitUntilSettled()
         #expect(queue.jobs.isEmpty)
         #expect(try h.readQueueFile().jobs.isEmpty)
+        #expect(try h.logLines(about: id).contains { $0.contains("stems.skip") })
     }
 
     /// The owner's rule: only takes that finish after Stems is turned on.
@@ -696,6 +698,22 @@ struct StemJobQueueTests {
         #expect(try h.readQueueFile().jobs.map(\.takePath) == kept)
         #expect(queue.lastOutcome?.reason == "off")
         #expect(await h.makeLoadedQueue().jobs.map(\.takePath) == kept)
+    }
+
+    @Test("Stems off at launch and turned on before the file is read forgets its jobs")
+    func turnedOnBeforeTheFileIsRead() async throws {
+        let h = try StemJobQueueHarness()
+        defer { h.cleanUp() }
+        let seed = await h.makeLoadedQueue()
+        try await h.finalizeNewTake(into: seed)
+
+        let queue = h.makeQueue(isEnabled: false)
+        queue.setEnabled(true)
+        let new = try await h.finalizeNewTake(into: queue)
+        await queue.load()
+        await queue.waitUntilSettled()
+        #expect(queue.jobs.map(\.takePath) == [new.path])
+        #expect(try h.readQueueFile().jobs.map(\.takePath) == [new.path])
     }
 
     @Test("A take that finishes during the launch scan is on disk after the jobs of the file, before the scan has answered")
