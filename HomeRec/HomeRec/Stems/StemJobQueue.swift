@@ -243,7 +243,7 @@ final class StemJobQueue: ObservableObject {
         ///
         /// Apart from `isModelReady` because a take recorded while a model is
         /// set up, or warmed after an OS update, must still get its stems.
-        var isModelInstalled: @MainActor () -> Bool
+        var isModelInstalledOrOnItsWay: @MainActor () -> Bool
         /// An attempt may load the model now. An in-memory read. While false
         /// no attempt starts and jobs wait; whoever turns it true tells the
         /// runner, with `jobsDidBecomeRunnable()`.
@@ -331,7 +331,7 @@ final class StemJobQueue: ObservableObject {
         let verdict = StemsEligibility.atEnqueue(
             take,
             isEnabled: active,
-            isModelInstalled: active && dependencies.isModelInstalled()
+            isModelInstalled: active && dependencies.isModelInstalledOrOnItsWay()
         )
         guard verdict == .eligible else {
             logRefusal(verdict)

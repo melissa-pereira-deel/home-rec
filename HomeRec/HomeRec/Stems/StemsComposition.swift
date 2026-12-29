@@ -193,7 +193,7 @@ final class StemsComponents {
             directory: stemsDirectory,
             isEnabled: isStemsWanted(),
             dependencies: StemJobQueue.Dependencies(
-                isModelInstalled: { [weak models] in models?.isModelInstalledOrOnItsWay ?? false },
+                isModelInstalledOrOnItsWay: { [weak models] in models?.isModelInstalledOrOnItsWay ?? false },
                 // Whoever turns either of the two true tells the runner.
                 isModelReady: { [links, weak models] in links.hasFolderToItself && models?.isModelReady ?? false },
                 sessionURL: { [links] in links.recordingURL() },
