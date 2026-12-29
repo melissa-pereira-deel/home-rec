@@ -51,7 +51,7 @@ struct ModelCatalogTests {
             url: URL(string: "http://example.com/a.aar")!, archiveBytes: 0, archiveSHA256: "ABC",
             installedBytes: 0,
             licence: ModelLicence(statement: "", url: URL(string: "http://example.com/t")!, termsHash: ""),
-            publisher: "", credit: "", trainingData: ""
+            publisher: "", trainingData: ""
         )
         let catalog = ModelCatalog(entries: [bad, bad], recommendedModelID: "missing")
         let problems = Set(catalog.problems(supported: F.supported))
@@ -68,10 +68,28 @@ struct ModelCatalogTests {
             "\(ref): terms hash is empty",
             "\(ref): licence URL is not https",
             "\(ref): publisher is empty",
-            "\(ref): credit is empty",
             "\(ref): training data is empty",
             "recommended model missing is not pinned",
         ])
+    }
+
+    /// The panel adds ", stated by the publisher" to it.
+    @Test(arguments: [
+        ("MIT license.", "ends in a full stop"),
+        ("MIT license, stated by the publisher", "says \"stated by\""),
+        ("MIT license, Stated by its maker", "says \"stated by\""),
+    ])
+    func problemsReportALicenceStatementThatIsNotABareName(statement: String, problem: String) {
+        let good = F.entry()
+        let entry = ModelEntry(
+            id: good.id, version: good.version, contract: good.contract, displayName: good.displayName,
+            url: good.url, archiveBytes: good.archiveBytes, archiveSHA256: good.archiveSHA256,
+            installedBytes: good.installedBytes,
+            licence: ModelLicence(statement: statement, url: good.licence.url, termsHash: good.licence.termsHash),
+            publisher: good.publisher, trainingData: good.trainingData
+        )
+        #expect(ModelCatalog(entries: [entry]).problems(supported: F.supported)
+            == ["\(entry.reference): licence statement \(problem)"])
     }
 
     @Test func wellFormedCatalogOfSeveralHasNoProblems() {

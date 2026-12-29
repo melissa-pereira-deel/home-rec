@@ -279,7 +279,7 @@ struct ModelManagerLifecycleTests {
         let before = try #require(rig.receipt())
         // Written at install, from the entry that was downloaded.
         #expect(before.publisher == rig.entry.publisher)
-        #expect(before.credit == rig.entry.credit)
+        #expect(before.displayName == rig.entry.displayName)
         #expect(before.trainingData == rig.entry.trainingData)
         #expect(before.termsURL == rig.entry.licence.url)
         #expect(before.termsHash == rig.entry.licence.termsHash)
@@ -291,7 +291,7 @@ struct ModelManagerLifecycleTests {
         #expect(rig.spy.compileCount == 2, "it was recompiled")
         let after = try #require(rig.receipt())
         #expect(after.publisher == before.publisher)
-        #expect(after.credit == before.credit)
+        #expect(after.displayName == before.displayName)
         #expect(after.trainingData == before.trainingData)
         #expect(after.termsURL == before.termsURL)
         #expect(after.termsHash == before.termsHash)
@@ -312,7 +312,7 @@ struct ModelManagerLifecycleTests {
         await rig.install()
         let installed = try #require(try rig.store.installedModels(in: rig.harness.catalog).first)
         try rig.store.updateReceipt(of: installed) {
-            ($0.publisher, $0.credit, $0.trainingData, $0.termsURL, $0.termsHash) = (nil, nil, nil, nil, nil)
+            ($0.displayName, $0.publisher, $0.trainingData, $0.termsURL, $0.termsHash) = (nil, nil, nil, nil, nil)
         }
 
         await rig.relaunch()

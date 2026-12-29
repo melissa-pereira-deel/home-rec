@@ -89,8 +89,8 @@ nonisolated struct ModelReceipt: Codable, Equatable, Sendable {
     /// they can be shown after an update changes or drops that entry. Absent
     /// for a local archive, and in a receipt written before they were kept:
     /// the model is as usable without them.
+    var displayName: String?
     var publisher: String?
-    var credit: String?
     var trainingData: String?
     /// Where the terms that were agreed to can be read.
     var termsURL: URL?
@@ -100,7 +100,7 @@ nonisolated struct ModelReceipt: Codable, Equatable, Sendable {
     init(id: String, version: String, contract: String, archiveSHA256: String, source: Source,
          compiledOnOSBuild: String, recompiledOnOSBuild: String? = nil, recompileCount: Int? = nil, installedAt: Date,
          contractMetadata: [String: String]? = nil, warmedOnOSBuild: String? = nil,
-         publisher: String? = nil, credit: String? = nil, trainingData: String? = nil,
+         displayName: String? = nil, publisher: String? = nil, trainingData: String? = nil,
          termsURL: URL? = nil, termsHash: String? = nil,
          schema: Int = ModelReceipt.currentSchema) {
         self.schema = schema
@@ -115,8 +115,8 @@ nonisolated struct ModelReceipt: Codable, Equatable, Sendable {
         self.installedAt = installedAt
         self.contractMetadata = contractMetadata
         self.warmedOnOSBuild = warmedOnOSBuild
+        self.displayName = displayName
         self.publisher = publisher
-        self.credit = credit
         self.trainingData = trainingData
         self.termsURL = termsURL
         self.termsHash = termsHash

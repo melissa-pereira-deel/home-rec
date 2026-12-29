@@ -604,7 +604,7 @@ actor ModelInstaller {
             archiveSHA256: origin.expectedSHA256, source: origin.receiptSource,
             compiledOnOSBuild: environment.osBuild(), installedAt: environment.now(),
             contractMetadata: description.metadata,
-            publisher: entry?.publisher, credit: entry?.credit, trainingData: entry?.trainingData,
+            displayName: entry?.displayName, publisher: entry?.publisher, trainingData: entry?.trainingData,
             termsURL: entry?.licence.url, termsHash: entry?.licence.termsHash))
         guard let ready = ReadyStemModel(installed) else {
             try? store.delete(installed)

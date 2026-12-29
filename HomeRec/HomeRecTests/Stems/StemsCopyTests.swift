@@ -69,7 +69,7 @@ struct StemsCopyTests {
     func consent() {
         let consent = StemsConsent(Self.entry(bytes: 84_345_678))
         #expect(consent.explanation == "Splits each new recording into vocals, drums, bass and other, on this Mac.")
-        #expect(consent.terms == "Terms for htdemucs-4s.")
+        #expect(consent.terms == "License of htdemucs-4s")
         #expect(consent.downloadTitle == "Download 84.3 MB")
         #expect(consent.spokenDownloadTitle == "Download 84.3 megabytes")
         #expect(StemsConsent(Self.entry(bytes: 131_000_000)).downloadTitle == "Download 131 MB")

@@ -359,7 +359,7 @@ struct ModelStoreTests {
         #expect(model.receipt.schema == 1)
         #expect(temp.store.isExactCatalogMatch(model, in: catalog, supported: F.supported))
         #expect(ReadyStemModel(model) != nil)
-        #expect(model.receipt.publisher == nil && model.receipt.credit == nil && model.receipt.trainingData == nil)
+        #expect(model.receipt.displayName == nil && model.receipt.publisher == nil && model.receipt.trainingData == nil)
         #expect(model.receipt.termsURL == nil && model.receipt.termsHash == nil)
         // Writing it again adds nothing and loses nothing.
         try temp.store.updateReceipt(of: model) { _ in }
@@ -372,7 +372,7 @@ struct ModelStoreTests {
         defer { temp.cleanup() }
         var receipt = F.receipt(for: F.entry())
         receipt.publisher = "Maker"
-        receipt.credit = "Model by Maker"
+        receipt.displayName = "Model"
         receipt.trainingData = "songs"
         receipt.termsURL = URL(string: "https://example.com/terms")
         receipt.termsHash = "terms-1"
