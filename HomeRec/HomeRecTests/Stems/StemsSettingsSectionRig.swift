@@ -299,6 +299,7 @@ final class StemsSettingsRig {
         case offModelHere = "13-off-model-here"
         case downloadNotAvailable = "14-download-not-available"
         case onOldReceipt = "15-on-old-receipt"
+        case notWorking = "16-not-working"
 
         @MainActor fileprivate var installed: ModelReceipt? {
             switch self {
@@ -327,6 +328,10 @@ final class StemsSettingsRig {
         case .noConnection: await rig.failDownload(.offline)
         case .notEnoughSpace: await rig.failDownload(.noSpace(requiredBytes: 224_000_000))
         case .downloadNotAvailable: await rig.failDownload(.withdrawn)
+        case .notWorking:
+            await rig.startDownload(reaching: 1)
+            rig.downloader.end(.success(try .lost(in: rig.store.store)))
+            await waitUntil("the failure") { rig.status.settings.isFailure }
         }
         return rig
     }
@@ -360,6 +365,16 @@ final class StemsSettingsRig {
         await startDownload(reaching: 0.1)
         downloader.end(.failure(error))
         await waitUntil("the failure") { status.settings.isFailure }
+    }
+}
+
+extension DownloadedModelArchive {
+    /// All there, and gone before it was put in place: a model that came and
+    /// can't be used, without Core ML.
+    @MainActor static func lost(in store: ModelStore) throws -> DownloadedModelArchive {
+        let staging = try store.makeStaging()
+        return DownloadedModelArchive(entry: StemsSettingsRig.entry, staging: staging,
+                                      archive: staging.appending(path: "archive.aar", directoryHint: .notDirectory))
     }
 }
 

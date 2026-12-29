@@ -2,7 +2,7 @@
 //  StemsModelStripTests.swift
 //  HomeRecTests
 //
-//  What the strip about a model that didn't download says, and when there is
+//  What the strip about a model that can't be used says, and when there is
 //  one. How it looks and what it leaves alone is in `StemsModelStripViewTests`.
 //
 
@@ -32,6 +32,7 @@ struct StemsModelStripTests {
 
     nonisolated static let rows = [
         Row(strip: .failed(.download), what: "Stems model didn't download.", action: .tryAgain),
+        Row(strip: .failed(.notWorking), what: "Stems model isn't working.", action: .tryAgain),
         Row(strip: .failed(.noConnection), what: "Stems model didn't download.", why: "No internet connection.",
             action: .tryAgain),
         Row(strip: .failed(.notEnoughSpace(requiredBytes: 224_000_000)), what: "Stems model didn't download.",
@@ -55,7 +56,7 @@ struct StemsModelStripTests {
 
     /// VoiceOver says it by itself as it happens. It must be the same news.
     @Test("What is announced begins with what the strip says", arguments: [
-        StemsModelProblem.download, .noConnection, .notEnoughSpace(requiredBytes: 1), .downloadNotAvailable,
+        StemsModelProblem.download, .noConnection, .notEnoughSpace(requiredBytes: 1), .downloadNotAvailable, .notWorking,
     ])
     func announced(_ problem: StemsModelProblem) {
         let said = Strip.failed(problem).spokenLabel

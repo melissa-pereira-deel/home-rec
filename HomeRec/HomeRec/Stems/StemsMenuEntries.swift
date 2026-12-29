@@ -134,6 +134,7 @@ private nonisolated extension StemsMenuSnapshot {
         guard case .on(.failed(let problem, _), _) = self else { return StemsCopy.menuTitle }
         return switch problem {
         case .download: StemsCopy.menuTitleDownloadFailed
+        case .notWorking: StemsCopy.menuTitleNotWorking
         case .noConnection: StemsCopy.menuTitleNoConnection
         case .notEnoughSpace: StemsCopy.menuTitleNotEnoughSpace
         case .downloadNotAvailable: StemsCopy.menuTitleDownloadNotAvailable

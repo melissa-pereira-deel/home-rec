@@ -207,7 +207,7 @@ nonisolated enum StemsDiagnostics {
         case .noSpace(let requiredBytes): "no space, needs \(max(0, requiredBytes)) bytes"
         case .integrity: "integrity check failed"
         case .downloadNotAvailable: "download not available"
-        case .other: "other"
+        case .notWorking, .other: "other"
         }
     }
 

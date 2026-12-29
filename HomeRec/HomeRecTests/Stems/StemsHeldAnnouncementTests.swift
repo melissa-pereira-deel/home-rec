@@ -25,8 +25,8 @@ struct StemsHeldAnnouncementTests {
     enum Ending: CaseIterable, Sendable {
         case failed, finished
 
-        var words: String { self == .failed ? "Stems model didn't download." : "Stems setup is finished." }
-        var settings: StemsSettingsStatus { self == .failed ? .on(.failed(.download)) : .on(.ready) }
+        var words: String { self == .failed ? "Stems model isn't working." : "Stems setup is finished." }
+        var settings: StemsSettingsStatus { self == .failed ? .on(.failed(.notWorking)) : .on(.ready) }
     }
 
     /// A setup that waits at its compile, with everything closed.

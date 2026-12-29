@@ -92,6 +92,8 @@ struct StemsMenuEntriesTests {
         State(stems: .on(.ready, offAsks: true), row: "✓ Split into Stems >", submenu: ["Off…", "✓ New Recordings"]),
         State(stems: .on(.failed(.download, tryAgainAsks: false), offAsks: false),
               row: "✓ Split into Stems (model didn't download) >", submenu: ["Off", "✓ New Recordings", "—", "Try Again"]),
+        State(stems: .on(.failed(.notWorking, tryAgainAsks: false), offAsks: false),
+              row: "✓ Split into Stems (model not working) >", submenu: ["Off", "✓ New Recordings", "—", "Try Again"]),
         State(stems: .on(.failed(.noConnection, tryAgainAsks: true), offAsks: true),
               row: "✓ Split into Stems (no connection) >", submenu: ["Off…", "✓ New Recordings", "—", "Try Again…"]),
         State(stems: .on(.failed(.notEnoughSpace(requiredBytes: 224_000_000), tryAgainAsks: false), offAsks: false),
@@ -267,6 +269,7 @@ struct StemsMenuEntriesTests {
         (.downloadNotAvailable, .on(.failed(.downloadNotAvailable, tryAgainAsks: false), offAsks: false)),
         // Agreed to in this launch, so Try Again asks nothing.
         (.downloadFailed, .on(.failed(.download, tryAgainAsks: false), offAsks: false)),
+        (.notWorking, .on(.failed(.notWorking, tryAgainAsks: false), offAsks: false)),
         (.noConnection, .on(.failed(.noConnection, tryAgainAsks: false), offAsks: false)),
         (.notEnoughSpace,
          .on(.failed(.notEnoughSpace(requiredBytes: 224_000_000), tryAgainAsks: false), offAsks: false)),

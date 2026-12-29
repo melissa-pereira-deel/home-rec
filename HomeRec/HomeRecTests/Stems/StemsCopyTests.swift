@@ -40,6 +40,7 @@ struct StemsCopyTests {
         (StemsCopy.settingUp, "Setting up…"),
         (StemsCopy.terms, "Terms"),
         (StemsCopy.downloadFailed, "Model didn't download"),
+        (StemsCopy.notWorking, "Model not working"),
         (StemsCopy.noConnection, "No connection"),
         (StemsCopy.notEnoughSpace, "Not enough space"),
         (StemsCopy.downloadNotAvailable, "Model not available"),
@@ -63,6 +64,7 @@ struct StemsCopyTests {
         (StemsCopy.spokenTryDownloadAgainHint, "Downloads the model again"),
         // The strip's.
         (StemsCopy.modelNotDownloaded, "Stems model didn't download."),
+        (StemsCopy.modelNotWorking, "Stems model isn't working."),
         (StemsCopy.modelNotAvailable, "Stems model isn't available."),
         (StemsCopy.becauseNoConnection, "No internet connection."),
         (StemsCopy.becauseNotEnoughSpace, "Not enough space."),
@@ -73,6 +75,7 @@ struct StemsCopyTests {
         (StemsCopy.spokenSettingUpModel, "Setting up stems model"),
         // Said by itself.
         (StemsCopy.announcedDownloadFailed, "Stems model didn't download."),
+        (StemsCopy.announcedNotWorking, "Stems model isn't working."),
         (StemsCopy.announcedNoConnection, "Stems model didn't download. No internet connection."),
         (StemsCopy.announcedNotEnoughSpace, "Stems model didn't download. Not enough space."),
         (StemsCopy.announcedDownloadNotAvailable, "Stems model isn't available. Check for an update to Home Rec."),
@@ -84,6 +87,7 @@ struct StemsCopyTests {
         (StemsCopy.off, "Off"),
         (StemsCopy.menuTitle, "Split into Stems"),
         (StemsCopy.menuTitleDownloadFailed, "Split into Stems (model didn't download)"),
+        (StemsCopy.menuTitleNotWorking, "Split into Stems (model not working)"),
         (StemsCopy.menuTitleNoConnection, "Split into Stems (no connection)"),
         (StemsCopy.menuTitleNotEnoughSpace, "Split into Stems (not enough space)"),
         (StemsCopy.menuTitleDownloadNotAvailable, "Split into Stems (model not available)"),
@@ -155,6 +159,7 @@ struct StemsCopyTests {
                     spoken: "Downloading, 30 percent", stopsDownload: true),
         SettingsRow(status: .on(.settingUp), text: "Setting up…", spoken: "Setting up"),
         SettingsRow(status: .on(.failed(.download)), text: "Model didn't download", retries: true),
+        SettingsRow(status: .on(.failed(.notWorking)), text: "Model not working", retries: true),
         SettingsRow(status: .on(.failed(.noConnection)), text: "No connection", spoken: "No internet connection",
                     retries: true),
         SettingsRow(status: .on(.failed(.notEnoughSpace(requiredBytes: 224_000_000))), text: "Not enough space",
@@ -298,6 +303,7 @@ struct StemsCopyTests {
         (.failed(.noSpace(requiredBytes: 1)), .on(.failed(.notEnoughSpace(requiredBytes: 1))), .off),
         (.failed(.integrity), .on(.failed(.download)), .off),
         (.failed(.other), .on(.failed(.download)), .off),
+        (.failed(.notWorking), .on(.failed(.notWorking)), .off),
         (.failed(.downloadNotAvailable), .on(.failed(.downloadNotAvailable)), .off),
     ] as [(ModelInstallState, StemsSettingsStatus, StemsSettingsStatus)])
     func settingsMapping(model: ModelInstallState, wanted: StemsSettingsStatus, notWanted: StemsSettingsStatus) {
@@ -308,7 +314,7 @@ struct StemsCopyTests {
     @Test("On stays on from the download through setting up and every failure", arguments: [
         ModelInstallState.waitingForRecording, .downloading(received: 0, total: 1), .preparing, .installed(version: "1"),
         .failed(.offline), .failed(.noSpace(requiredBytes: 1)), .failed(.integrity), .failed(.other),
-        .failed(.downloadNotAvailable),
+        .failed(.downloadNotAvailable), .failed(.notWorking),
     ])
     func onStaysLit(_ model: ModelInstallState) {
         #expect(StemsSettingsStatus(Self.facts(model)).isOn == true)

@@ -38,7 +38,7 @@ struct StemsModelStripViewTests {
         #expect(!shown.elements.contains { $0.role == NSAccessibility.Role.image.rawValue && $0.frame.minY >= strip.frame.minY },
                 "the triangle says nothing that the words don't")
         switch target {
-        case .failed, .noConnection, .noSpace: #expect(shown.stripButton?.label == "Try again")
+        case .failed, .noConnection, .noSpace, .notWorking: #expect(shown.stripButton?.label == "Try again")
         case .notAvailable: #expect(shown.stripButton?.label == "Check for updates")
         case .downloading, .settingUp: #expect(shown.stripButton == nil)
         }

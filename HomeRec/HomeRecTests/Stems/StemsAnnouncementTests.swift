@@ -47,6 +47,7 @@ struct StemsAnnouncementTests {
     nonisolated static let ends: [(StemsSettingsStatus, StemsAnnouncement?)] = [
         (.on(.ready), .setupFinished),
         (.on(.failed(.download)), .setupFailed(.download)),
+        (.on(.failed(.notWorking)), .setupFailed(.notWorking)),
         (.on(.failed(.noConnection)), .setupFailed(.noConnection)),
         (.on(.failed(.notEnoughSpace(requiredBytes: 1))), .setupFailed(.notEnoughSpace(requiredBytes: 1))),
         (.on(.failed(.downloadNotAvailable)), .setupFailed(.downloadNotAvailable)),
@@ -509,7 +510,7 @@ struct StemsFinishedSetupAnnouncementTests {
         #expect(rig.status.settings == .on(.settingUp))
         await rig.passLaunchDelay()
         await waitUntil("the end of the warm-up", timeout: ModelInstallRig.coreMLTimeout) {
-            rig.status.settings == .on(works ? .ready : .failed(.download))
+            rig.status.settings == .on(works ? .ready : .failed(.notWorking))
         }
         await settle()
         #expect(rig.announced == [Self.finished])

@@ -147,6 +147,8 @@ struct StemsDiagnosticsTests {
             Row(snapshot: with { $0.installState = .failed(.downloadNotAvailable) }, line: "Model: none, failed (download not available)"),
             Row(snapshot: with { _ in }, line: "Last install failure: none"),
             Row(snapshot: with { $0.lastInstallFailure = .other }, line: "Last install failure: other"),
+            // Which one it was is in the log.
+            Row(snapshot: with { $0.installState = .failed(.notWorking) }, line: "Model: none, failed (other)"),
             Row(snapshot: with { _ in }, line: "Queue: unknown"),
             Row(snapshot: with { $0.queue = .init(length: 0, isAttemptRunning: false, isLockedByNewerVersion: false) }, line: "Queue: 0 jobs"),
             Row(snapshot: with { $0.queue = .init(length: 1, isAttemptRunning: false, isLockedByNewerVersion: true) }, line: "Queue: 1 job, locked by a newer version"),

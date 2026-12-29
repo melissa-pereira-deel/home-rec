@@ -123,18 +123,21 @@ nonisolated enum StemsModelProgress: Equatable, Sendable {
 }
 
 nonisolated enum StemsModelProblem: Equatable, Sendable {
-    /// Anything Try again may help with, a damaged archive included.
+    /// It didn't come, or what came was damaged.
     case download
     case noConnection
     /// With what the download needs free.
     case notEnoughSpace(requiredBytes: Int64)
     /// The host no longer has the file.
     case downloadNotAvailable
+    /// The model is here, or was all there, and can't be used.
+    case notWorking
 
     /// In the panel, under "Split new recordings into stems".
     var text: String {
         switch self {
         case .download: StemsCopy.downloadFailed
+        case .notWorking: StemsCopy.notWorking
         case .noConnection: StemsCopy.noConnection
         case .notEnoughSpace: StemsCopy.notEnoughSpace
         case .downloadNotAvailable: StemsCopy.downloadNotAvailable
@@ -145,6 +148,7 @@ nonisolated enum StemsModelProblem: Equatable, Sendable {
     var spokenValue: String {
         switch self {
         case .download: StemsCopy.downloadFailed
+        case .notWorking: StemsCopy.notWorking
         case .noConnection: StemsCopy.spokenNoConnection
         case .notEnoughSpace: StemsCopy.spokenNotEnoughSpace
         case .downloadNotAvailable: StemsCopy.downloadNotAvailable
@@ -154,7 +158,7 @@ nonisolated enum StemsModelProblem: Equatable, Sendable {
     /// What the user has to do about it, or know to do it, beyond Try again.
     var advice: String? {
         switch self {
-        case .download, .noConnection: nil
+        case .download, .noConnection, .notWorking: nil
         case .notEnoughSpace(let bytes): StemsCopy.notEnoughSpaceAdvice(requiredBytes: bytes)
         case .downloadNotAvailable: StemsCopy.downloadNotAvailableAdvice
         }
@@ -245,6 +249,7 @@ nonisolated extension StemsModelProblem {
         case .offline: self = .noConnection
         case .noSpace(let bytes): self = .notEnoughSpace(requiredBytes: bytes)
         case .downloadNotAvailable: self = .downloadNotAvailable
+        case .notWorking: self = .notWorking
         case .integrity, .other: self = .download
         }
     }

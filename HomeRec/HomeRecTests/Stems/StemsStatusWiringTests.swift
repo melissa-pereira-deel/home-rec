@@ -226,7 +226,7 @@ struct StemsStatusWiringTests {
         try setReadable(false)
         defer { try? setReadable(true) }
         await rig.launch()
-        #expect(rig.status.settings == .on(.failed(.download)))
+        #expect(rig.status.settings == .on(.failed(.notWorking)))
         #expect(rig.storedPreference == true, "a store that can't be read is not a missing model")
 
         rig.status.tryDownloadAgain(in: place)
@@ -235,13 +235,13 @@ struct StemsStatusWiringTests {
         #expect(rig.status.step == StemsStep(place: place, kind: .terms(offer.entry)))
         #expect(offer.server.requests.isEmpty)
         rig.status.placeDidClose(place)
-        #expect(rig.status.step == nil && rig.status.settings == .on(.failed(.download)))
+        #expect(rig.status.step == nil && rig.status.settings == .on(.failed(.notWorking)))
 
         // Closed before the store was read: no question waits for next time.
         var reading = try #require(rig.status.tryDownloadAgain(in: place))
         rig.status.placeDidClose(place)
         await reading.value
-        #expect(rig.status.step == nil && rig.status.settings == .on(.failed(.download)))
+        #expect(rig.status.step == nil && rig.status.settings == .on(.failed(.notWorking)))
 
         // Nothing is wrong with the store after all, and there is no model in
         // it: Stems is off, and a download is what was asked for.
@@ -706,8 +706,8 @@ struct StemsStatusModelWiringTests {
             rig.queue.status(for: take) == .failed(.engine)
         }
         await settle()
-        #expect(rig.status.settings == .on(.failed(.download)))
-        #expect(rig.status.recording == .nothing && rig.status.strip == .failed(.download))
+        #expect(rig.status.settings == .on(.failed(.notWorking)))
+        #expect(rig.status.recording == .nothing && rig.status.strip == .failed(.notWorking))
 
         rig.spy.set {
             $0.beforeLoad = nil

@@ -52,6 +52,8 @@ nonisolated enum StemsCopy {
     static let settingUp = "Setting up…"
     /// Shown and spoken.
     static let downloadFailed = "Model didn't download"
+    /// Shown and spoken. For a model that is here.
+    static let notWorking = "Model not working"
     static let noConnection = "No connection"
     static let notEnoughSpace = "Not enough space"
     /// On a line of its own, like the advice below: the user has to know how much
@@ -98,10 +100,11 @@ nonisolated enum StemsCopy {
         "Stems for this recording need \(size(requiredBytes)) free, plus room for your next recording."
     }
 
-    // MARK: The strip, for a model that didn't download
+    // MARK: The strip, for a model that didn't download or doesn't work
 
     // Whole sentences, like the announcements, which are made of these.
     static let modelNotDownloaded = "Stems model didn't download."
+    static let modelNotWorking = "Stems model isn't working."
     static let modelNotAvailable = "Stems model isn't available."
     static let becauseNoConnection = "\(spokenNoConnection)."
     static let becauseNotEnoughSpace = "\(notEnoughSpace)."
@@ -131,6 +134,7 @@ nonisolated enum StemsCopy {
 
     // Said by itself, in whole sentences: nothing on screen gives the context.
     static let announcedDownloadFailed = modelNotDownloaded
+    static let announcedNotWorking = modelNotWorking
     static let announcedNoConnection = "\(modelNotDownloaded) \(becauseNoConnection)"
     static let announcedNotEnoughSpace = "\(modelNotDownloaded) \(becauseNotEnoughSpace)"
     static let announcedDownloadNotAvailable = "\(modelNotAvailable) \(downloadNotAvailableAdvice)"
@@ -186,6 +190,7 @@ nonisolated struct StemsPercent: Equatable, Sendable {
 nonisolated extension StemsCopy {
     static let menuTitle = "Split into Stems"
     static let menuTitleDownloadFailed = "Split into Stems (model didn't download)"
+    static let menuTitleNotWorking = "Split into Stems (model not working)"
     static let menuTitleNoConnection = "Split into Stems (no connection)"
     static let menuTitleNotEnoughSpace = "Split into Stems (not enough space)"
     static let menuTitleDownloadNotAvailable = "Split into Stems (model not available)"

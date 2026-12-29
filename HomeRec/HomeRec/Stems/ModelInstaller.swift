@@ -198,8 +198,15 @@ nonisolated enum ModelInstallError: Error, Equatable, Sendable {
         case .cancelled, .missing: nil
         case .integrity: .integrity
         case .noSpace(let bytes): .noSpace(requiredBytes: bytes)
-        case .unusable, .terms, .file: .other
+        case .unusable, .file: .notWorking
+        case .terms: .other
         }
+    }
+
+    /// The same where there is no archive yet: whatever went wrong, no model
+    /// has come that could be to blame.
+    var installFailureWithoutArchive: ModelInstallFailure? {
+        installFailure == .notWorking ? .other : installFailure
     }
 
     /// The `reason=` value of `model.install fail`.

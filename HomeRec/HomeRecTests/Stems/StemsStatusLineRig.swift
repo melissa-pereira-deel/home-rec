@@ -122,16 +122,21 @@ final class StemsStatusLineRig {
     }
 
     /// Agrees to the download, which then ends with `error`.
-    func failSetup(_ error: ModelDownloadError) async throws {
+    func failSetup(_ error: ModelDownloadError) async throws { try await failSetup(with: .failure(error)) }
+
+    private func failSetup(with end: Result<DownloadedModelArchive, ModelDownloadError>) async throws {
         news.expected += 1
         models.start()
         await waitUntil("the store to be read") { status.settings == .off }
         status.chooseOn(in: .settings)
         status.confirmDownload()
         await waitUntil("the download") { downloader.started == 1 }
-        downloader.end(.failure(error))
+        downloader.end(end)
         await waitUntil("the failure") { status.settings.isFailure && !news.said.isEmpty }
     }
+
+    /// Agrees to the download, which brings a model that can't be used.
+    func failWithAModelThatIsHere() async throws { try await failSetup(with: .success(try .lost(in: store.store))) }
 
     /// The question that Off asks is announced as well.
     func turnOff() {
@@ -259,7 +264,7 @@ extension StemsStatusLineRig {
 
 /// What the strip about the model says.
 enum StemsStripCase: String, CaseIterable, Sendable {
-    case failed, noConnection, noSpace, notAvailable, downloading, settingUp
+    case failed, noConnection, noSpace, notAvailable, downloading, settingUp, notWorking
 
     var strip: StemsModelStrip {
         switch self {
@@ -269,6 +274,7 @@ enum StemsStripCase: String, CaseIterable, Sendable {
         case .notAvailable: .failed(.downloadNotAvailable)
         case .downloading: .downloading(StemsPercent(fraction: 0.34))
         case .settingUp: .settingUp
+        case .notWorking: .failed(.notWorking)
         }
     }
 }
@@ -282,6 +288,7 @@ extension StemsStatusLineRig {
         case .noConnection: try await failSetup(.offline)
         case .noSpace: try await failSetup(.noSpace(requiredBytes: 224_000_000))
         case .notAvailable: try await failSetup(.withdrawn)
+        case .notWorking: try await failWithAModelThatIsHere()
         }
         if target == .downloading || target == .settingUp {
             try await downloadAgain(reaching: 0.341)

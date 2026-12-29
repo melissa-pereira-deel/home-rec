@@ -96,9 +96,9 @@ struct ModelManagerInstallTests {
     // MARK: - Failure
 
     @Test(arguments: [
-        ("corrupt", ModelInstallFailure.other, 1, 0),        // Core ML refuses to compile it
-        ("shapeMismatch", .other, 1, 0),                      // compiles, breaks the contract
-        ("nan", .other, 1, 1),                                // meets it, and returns NaN
+        ("corrupt", ModelInstallFailure.notWorking, 1, 0),   // Core ML refuses to compile it
+        ("shapeMismatch", .notWorking, 1, 0),                 // compiles, breaks the contract
+        ("nan", .notWorking, 1, 1),                           // meets it, and returns NaN
         ("traversal", .integrity, 0, 0),                      // writes outside its folder
     ])
     func aBadModelIsNotInstalled(standIn: String, failure: ModelInstallFailure, compiles: Int, loads: Int) async throws {
@@ -136,7 +136,7 @@ struct ModelManagerInstallTests {
 
         #expect(rig.manager.state == .installed(version: "1.0.0"))
         #expect(rig.manager.isModelReady)
-        #expect(rig.manager.lastInstallFailure == .other, "and the support report says so")
+        #expect(rig.manager.lastInstallFailure == .notWorking, "and the support report says so")
         #expect(rig.names() == [rig.entry.id, ModelStore.acknowledgmentsName])
     }
 
@@ -145,7 +145,7 @@ struct ModelManagerInstallTests {
         defer { rig.cleanup() }
         rig.spy.set { $0.beforeLoad = { _ in throw SeparationError.modelUnavailable } }
         await rig.install()
-        #expect(rig.manager.state == .failed(.other))
+        #expect(rig.manager.state == .failed(.notWorking))
         #expect(!rig.manager.isModelInstalled)
         #expect(rig.receipt() != nil)
 
@@ -164,7 +164,7 @@ struct ModelManagerInstallTests {
         await rig.relaunch()
         rig.manager.startDownload(rig.entry)
         await rig.settled()
-        #expect(rig.manager.state == .failed(.other))
+        #expect(rig.manager.state == .failed(.notWorking))
         #expect(rig.names() == [ModelStore.acknowledgmentsName])
     }
 
@@ -181,12 +181,27 @@ struct ModelManagerInstallTests {
         #expect(rig.spy.compileCount == 0)
     }
 
+    /// The agreement can't be written down, so nothing is asked for.
+    @Test func aStoreThatCannotBeWrittenToBeforeTheDownloadIsNoBrokenModel() async throws {
+        let rig = try ModelInstallRig()
+        defer { rig.cleanup() }
+        await rig.relaunch()
+        let root = rig.store.root
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: root.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.path) }
+        rig.manager.startDownload(rig.entry)
+        await rig.settled()
+        #expect(rig.manager.state == .failed(.other))
+        #expect(rig.harness.server.requests.isEmpty)
+    }
+
     @Test func tryingAgainAfterAFailureWorksAndTheFailureIsStillReported() async throws {
         let rig = try ModelInstallRig()
         defer { rig.cleanup() }
         rig.spy.set { $0.beforeCompile = { throw SeparationError.modelUnavailable } }
         await rig.install()
-        #expect(rig.manager.state == .failed(.other))
+        #expect(rig.manager.state == .failed(.notWorking))
 
         rig.spy.set { $0.beforeCompile = nil }
         rig.manager.startDownload(rig.entry)

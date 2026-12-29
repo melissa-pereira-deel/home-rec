@@ -57,6 +57,7 @@ struct StemsSettingsSectionTests {
         case .on: on("text Installed Model by [its maker]", "button Terms (Opens in your browser)")
         case .onOldReceipt: on(adds)
         case .downloadFailed: on("text Model didn't download", tryAgain)
+        case .notWorking: on("text Model not working", tryAgain)
         case .noConnection: on("text No internet connection", tryAgain)
         case .notEnoughSpace:
             on("text Not enough disk space", "text Stems need 224 MB free, plus room for your next recording.", tryAgain)
@@ -81,7 +82,7 @@ struct StemsSettingsSectionTests {
     nonisolated static let drawnWords: [(Scene, String, String?)] = [
         (.waitingForRecording, "Downloads after this recording", nil), (.downloading, "Downloading 34%", nil),
         (.settingUp, "Setting up…", nil), (.downloadFailed, "Model didn't download", nil),
-        (.noConnection, "No connection", nil),
+        (.notWorking, "Model not working", nil), (.noConnection, "No connection", nil),
         (.notEnoughSpace, "Not enough space", "Stems need 224\u{a0}MB free, plus room for your next recording."),
         (.downloadNotAvailable, "Model not available", "Check for an update to Home Rec."),
     ]

@@ -22,17 +22,24 @@ struct ModelInstallPartsTests {
         (.integrity(.archive), .integrity),
         (.integrity(.layout), .integrity),
         (.noSpace(requiredBytes: 7), .noSpace(requiredBytes: 7)),
-        (.unusable(.compile), .other),
-        (.unusable(.contract), .other),
-        (.unusable(.load), .other),
-        (.unusable(.predict), .other),
-        (.unusable(.nonFinite), .other),
+        (.unusable(.compile), .notWorking),
+        (.unusable(.contract), .notWorking),
+        (.unusable(.load), .notWorking),
+        (.unusable(.predict), .notWorking),
+        (.unusable(.nonFinite), .notWorking),
         (.terms, .other),
-        (.file, .other),
+        (.file, .notWorking),
     ]
 
     @Test func everyFailureMapsToTheStateTheRowShows() {
         for (error, shown) in Self.failures { #expect(error.installFailure == shown, "\(error)") }
+    }
+
+    /// Before the download, and before a developer's archive is copied.
+    @Test func withoutAnArchiveNoModelIsToBlame() {
+        for (error, shown) in Self.failures {
+            #expect(error.installFailureWithoutArchive == (shown == .notWorking ? .other : shown), "\(error)")
+        }
     }
 
     @Test func everyLoggedReasonIsInTheDocumentedVocabulary() {

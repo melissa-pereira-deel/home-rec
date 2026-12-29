@@ -3,8 +3,8 @@
 //  HomeRec
 //
 //  The strip at the bottom of the window and of the menu-bar popover, about a
-//  stems model that didn't download. It is about Stems and not about one
-//  recording, which is why it is not on the line under Show in Finder.
+//  stems model that didn't download, or doesn't work. It is about Stems and not
+//  about one recording, which is why it is not on the line under Show in Finder.
 //
 
 import Foundation
@@ -22,6 +22,7 @@ nonisolated enum StemsModelStrip: Equatable, Sendable {
     var what: String {
         switch self {
         case .failed(.downloadNotAvailable): StemsCopy.modelNotAvailable
+        case .failed(.notWorking): StemsCopy.modelNotWorking
         case .failed: StemsCopy.modelNotDownloaded
         case .downloading(let percent): StemsCopy.downloadingModel(percent)
         case .settingUp: StemsCopy.settingUpModel

@@ -65,6 +65,10 @@ nonisolated enum ModelInstallFailure: Equatable, Sendable {
     /// The host answered 404 or 410: it no longer has the file. Apart from
     /// `.other` because asking again can't help, only an update can.
     case downloadNotAvailable
+    /// The model came, or was here already, and can't be used: Core ML or its
+    /// contract refuses it, or its files can't be read or put in place.
+    case notWorking
+    /// Everything else that kept a model from coming.
     case other
 }
 
