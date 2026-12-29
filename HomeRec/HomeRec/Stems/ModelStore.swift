@@ -63,7 +63,7 @@ nonisolated struct ModelReceipt: Codable, Equatable, Sendable {
     let archiveSHA256: String
     let source: Source
     /// The macOS build the model was compiled on.
-    let compiledOnOSBuild: String
+    var compiledOnOSBuild: String
     /// The macOS build on which a load failure last triggered a recompile.
     var recompiledOnOSBuild: String?
     /// How many recompiles were begun on that build, so that there is a limit
@@ -85,10 +85,23 @@ nonisolated struct ModelReceipt: Codable, Equatable, Sendable {
     /// before the warm-up rather than after, so a warm-up that takes the app
     /// down with it is never repeated at every launch.
     var warmedOnOSBuild: String?
+    /// The facts of the catalog entry the model was downloaded from, kept so
+    /// they can be shown after an update changes or drops that entry. Absent
+    /// for a local archive, and in a receipt written before they were kept:
+    /// the model is as usable without them.
+    var displayName: String?
+    var publisher: String?
+    var trainingData: String?
+    /// Where the terms that were agreed to can be read.
+    var termsURL: URL?
+    /// `ModelLicence.termsHash` of those terms.
+    var termsHash: String?
 
     init(id: String, version: String, contract: String, archiveSHA256: String, source: Source,
          compiledOnOSBuild: String, recompiledOnOSBuild: String? = nil, recompileCount: Int? = nil, installedAt: Date,
          contractMetadata: [String: String]? = nil, warmedOnOSBuild: String? = nil,
+         displayName: String? = nil, publisher: String? = nil, trainingData: String? = nil,
+         termsURL: URL? = nil, termsHash: String? = nil,
          schema: Int = ModelReceipt.currentSchema) {
         self.schema = schema
         self.id = id
@@ -102,6 +115,11 @@ nonisolated struct ModelReceipt: Codable, Equatable, Sendable {
         self.installedAt = installedAt
         self.contractMetadata = contractMetadata
         self.warmedOnOSBuild = warmedOnOSBuild
+        self.displayName = displayName
+        self.publisher = publisher
+        self.trainingData = trainingData
+        self.termsURL = termsURL
+        self.termsHash = termsHash
     }
 
     /// How many recompiles were begun on macOS build `build`.
@@ -461,11 +479,6 @@ nonisolated struct ModelStore: Sendable {
             }
             return lhs.reference < rhs.reference
         }
-    }
-
-    /// The model separation should use, if any.
-    func activeModel(in catalog: ModelCatalog, supported: Set<String> = ModelContract.supported) throws -> InstalledModel? {
-        try installedModels(in: catalog, supported: supported).first
     }
 
     /// Whether `model` is the catalog's entry installed exactly as pinned.

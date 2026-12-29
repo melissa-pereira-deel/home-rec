@@ -203,6 +203,7 @@ final class StemsDevSession {
         case .integrity: "the archive doesn't match its SHA-256, or holds no model package"
         case .noSpace: "there isn't enough free space"
         case .offline: "offline"
+        case .downloadNotAvailable: "the host no longer has the file (404 or 410)"
         case .other, nil: "see the reason= of the last model.install line"
         }
     }

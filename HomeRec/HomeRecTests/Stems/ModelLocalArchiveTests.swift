@@ -45,6 +45,8 @@ struct ModelLocalArchiveTests {
         #expect(ready.reference == "local@\(version)")
         #expect(ready.installed.receipt.source == .localArchive)
         #expect(ready.installed.receipt.archiveSHA256 == local.expectedSHA256)
+        // No catalog entry, so no facts to show.
+        #expect(ready.installed.receipt.publisher == nil && ready.installed.receipt.termsURL == nil)
         #expect(rig.names("local/\(version)") == ["model.mlpackage", "model.mlmodelc", "receipt.json"])
         #expect(FileManager.default.fileExists(atPath: local.url.path), "the developer's file was moved")
 

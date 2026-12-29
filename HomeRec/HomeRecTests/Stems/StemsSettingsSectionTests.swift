@@ -35,7 +35,7 @@ struct StemsSettingsSectionTests {
         case .consent: [
             "Off. Download available, 84.3 megabytes", "button Off selected", on,
             "text Splits each new recording into vocals, drums, bass and other, on this Mac.",
-            "text Uses [model name] by [maker]. [One sentence about its terms.]",
+            "text MIT license",
             "button Read the terms (Opens in your browser)", "button Download 84.3 megabytes",
         ]
         case .downloading: [
