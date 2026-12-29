@@ -124,6 +124,7 @@ final class StemRunnerRig {
     ///   - realPerformer: used in place of the fake one, which then does nothing.
     ///   - policy: the defaults start at once after launch and wait 5 s after
     ///     a take (the runner's own are zero).
+    ///   - quitSaveLimit: long, so that a slow CI disk can't fail a test.
     ///   - availableBytes: free space for the check before each attempt.
     ///     Always enough by default, so a nearly full disk can't fail a test.
     init(
@@ -131,6 +132,7 @@ final class StemRunnerRig {
         performer: FakeStemAttemptPerformer = FakeStemAttemptPerformer(),
         realPerformer: StemRenderPerformer? = nil,
         policy: StemJobRunner.Policy = StemJobRunner.Policy(resumeDelayAfterTake: 5, resumeDelayAtLaunch: 0),
+        quitSaveLimit: TimeInterval = 10,
         commit: (@MainActor (PreparedStems) throws -> URL)? = nil,
         flushSaveFolder: (@Sendable (URL) throws -> Void)? = nil,
         probe: FileSystemProbe = FileSystemProbe(),
@@ -160,6 +162,8 @@ final class StemRunnerRig {
         let mix = mix
         final class Activity { weak var rig: StemRunnerRig? }
         let activity = Activity()
+        var policy = policy
+        policy.quitSaveLimit = quitSaveLimit
         var dependencies = StemJobRunner.Dependencies(
             engine: { engine },
             performer: realPerformer ?? performer,
@@ -195,12 +199,17 @@ final class StemRunnerRig {
     /// Quits and opens the app again, as far as stems go: a new queue reads
     /// what the last one wrote, and a new runner works it.
     ///
+    /// The process ends as soon as `willTerminate` has been announced. Here it
+    /// goes on, so whatever it writes after that is undone.
+    ///
     /// - Parameter whileClosed: runs once the old runner has let go, before the
     ///   new one starts.
     func relaunch(whileClosed: () -> Void = {}) async {
         center.post(name: NSApplication.willTerminateNotification, object: nil)
+        let onDisk = try? Data(contentsOf: files.queueFileURL)
         await waitForRunnerIdle("the last launch's attempt to return")
         await queue.waitUntilSettled()
+        #expect(throws: Never.self) { try onDisk?.write(to: files.queueFileURL) }
         whileClosed()
         queue = files.makeQueue()
         viewModel.onTakeFinalized = { [weak queue] in queue?.takeDidFinalize($0) }

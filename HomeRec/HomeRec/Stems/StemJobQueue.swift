@@ -1081,6 +1081,10 @@ final class StemJobQueue: ObservableObject {
     func holdWrites() { store.holdWrites() }
     func releaseWrites() { store.releaseWrites() }
 
+    /// Blocks until what has changed so far is in `queue.json`, for `limit` at
+    /// most. For the end of the app, and nothing else.
+    func waitForWrites(atMost limit: TimeInterval) { store.waitForWrites(atMost: limit) }
+
     private func resumeSettleWaitersIfIdle() {
         guard identityReadsInFlight == 0, !settleWaiters.isEmpty else { return }
         let waiters = settleWaiters

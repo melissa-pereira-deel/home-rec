@@ -10,6 +10,7 @@
 //  that it is asked for, of what, when, and what a refusal leads to.
 //
 
+import AppKit
 import Foundation
 import os
 import Testing
@@ -185,6 +186,26 @@ struct StemFlushTests {
         written = try rig.files.readQueueFile()
         #expect(written.jobs.map(\.phase) == [.done(folderPath: folder.path)])
         #expect(written.pendingCleanup.isEmpty)
+    }
+
+    /// The write can't come then: the quit holds the main actor, which has to
+    /// let it go. Nor is it needed: no attempt begun since is on disk, and the
+    /// next launch looks for the stems of the one that is.
+    @Test("A quit doesn't wait for queue.json while finished stems are still being flushed")
+    func quitDuringTheFlush() async throws {
+        let flush = SlowFlush()
+        let rig = try await StemRunnerRig(quitSaveLimit: 20, flushSaveFolder: { flush($0) })
+        defer { Task { flush.release(); await rig.tearDown() } }
+        try await rig.recordTake()
+        await rig.passResumeDelay()
+        await waitUntil("the save folder to be flushed") { !flush.folders.isEmpty }
+        await settle()
+        #expect(rig.stemsFolders().count == 1)
+
+        let start = ContinuousClock.now
+        rig.center.post(name: NSApplication.willTerminateNotification, object: nil)
+        #expect(ContinuousClock.now - start < .seconds(10))
+        #expect(try rig.files.readQueueFile().jobs.first?.attempts == 1, "what has the next launch look for the stems")
     }
 
     enum Trouble: CaseIterable { case refuses, neverAnswers }
