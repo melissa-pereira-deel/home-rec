@@ -12,7 +12,7 @@ import Testing
 @testable import HomeRec
 
 @MainActor
-private extension StemsAppRig {
+extension StemsAppRig {
     var status: StemsStatusModel { components.status }
     /// What is stored, nil when nothing ever was.
     var storedPreference: Bool? { defaults.object(forKey: StemsFeature.enabledPreferenceKey) as? Bool }
@@ -124,7 +124,7 @@ struct StemsStatusWiringTests {
         #expect(rig.storedPreference == nil)
 
         rig.status.chooseOn(in: place)
-        rig.status.chooseOff()
+        rig.status.chooseOff(in: place)
         #expect(rig.status.step == nil && rig.status.settings == .off)
         #expect(offer.server.requests.isEmpty)
         #expect(offer.store.acknowledgment(for: offer.entry.id) == nil)
@@ -230,6 +230,40 @@ struct StemsStatusWiringTests {
         #expect(offer.server.requests.isEmpty)
     }
 
+    /// The archive that arrives is no model, so this fails while it is set up.
+    @Test("After a failure Stems stays on and waiting recordings wait on, new ones aren't queued, and nothing starts by itself")
+    func afterAFailure() async throws {
+        let rig = try StemsAppRig.offeringADownload()
+        defer { Task { await rig.tearDown() } }
+        let offer = try #require(rig.offer)
+        rig.holdDownloadsHalfway()
+        await rig.launch()
+        rig.agreeToTheDownload()
+        await waitUntil("the transfer") { offer.server.pauses == 1 }
+        let before = try await rig.recordTake()
+        #expect(rig.queue.jobs.map(\.takePath) == [before.path])
+        await waitUntil("the line") { rig.status.line == .waiting(for: .setup) }
+
+        await rig.passDelaysAfterTake()
+        offer.server.release()
+        await waitUntil("the failure") { rig.status.settings == .on(.failed(.download)) }
+        #expect(rig.storedPreference == true)
+        #expect(rig.status.line == .waiting(for: .setup))
+
+        let after = try await rig.recordTake()
+        await settle()
+        #expect(rig.queue.jobs.map(\.takePath) == [before.path])
+        #expect(rig.status.recording == .nothing)
+        #expect(offer.server.requests.count == 1, "it started again by itself")
+        #expect(rig.files.mainThreadCallCount == 0)
+
+        // On its way again: the next recording counts, and none is looked back for.
+        rig.status.tryDownloadAgain(in: .settings)
+        let next = try await rig.recordTake()
+        #expect(rig.queue.jobs.map(\.takePath) == [before.path, next.path])
+        #expect(!rig.queue.jobs.contains { $0.takePath == after.path })
+    }
+
     // MARK: - Turning it off
 
     @Test("The ✕ on the download turns Stems off", arguments: [true, false])
@@ -241,7 +275,7 @@ struct StemsStatusWiringTests {
         rig.agreeToTheDownload()
         await waitUntil("the transfer") { rig.offer?.server.pauses == 1 }
 
-        if byChoosingOff { rig.status.chooseOff() } else { rig.status.cancelDownload() }
+        if byChoosingOff { rig.status.chooseOff(in: .settings) } else { rig.status.cancelDownload(in: .settings) }
         #expect(rig.status.settings == .off)
         #expect(rig.models.state == .notInstalled)
         #expect(rig.storedPreference == false)
@@ -258,9 +292,9 @@ struct StemsStatusWiringTests {
         await rig.recorder.startRecording()
         rig.agreeToTheDownload()
         await waitUntil("the setting up") { rig.status.settings == .on(.settingUp) }
-        rig.status.cancelDownload()
+        rig.status.cancelDownload(in: .settings)
         #expect(rig.status.settings == .on(.settingUp))
-        rig.status.chooseOff()
+        rig.status.chooseOff(in: .settings)
         #expect(rig.status.settings == .off)
         #expect(rig.storedPreference == false)
         #expect(rig.models.state == .notInstalled)
@@ -343,7 +377,7 @@ struct StemsStatusModelWiringTests {
         let rig = try await rigWithStemsOn()
         defer { Task { await rig.tearDown() } }
         let take = try await rig.recordTake()
-        await waitUntil("the line") { rig.status.line == .waiting(isBehindAnother: false) }
+        await waitUntil("the line") { rig.status.line == .waiting(for: .itsTurn) }
         await rig.passDelaysAfterTake()
         await rig.waitForOutcome(.done)
         await waitUntil("the end of the line") { rig.status.savedFolder != nil }
@@ -356,6 +390,39 @@ struct StemsStatusModelWiringTests {
         #expect(rig.status.recording == .nothing)
     }
 
+    /// The jobs in `queue.json` are lost by Off as much as the ones made since.
+    @Test("Until the queue has read its jobs, Off and On do nothing; right after, Off asks with the right number")
+    func notKnownUntilTheQueueIsRead() async throws {
+        let rig = try await rigWithStemsOn()
+        defer { Task { await rig.tearDown() } }
+        try await rig.recordTake()
+        try await rig.recordTake()
+        await rig.startNextLaunch()
+        rig.files.hold()
+        rig.compose()
+        rig.delegate.connectStems(to: rig.recorder)
+        await waitUntil("the store to be read") { rig.models.isStateKnown }
+        await settle()
+        #expect(!rig.queue.isLoaded)
+        #expect(rig.status.settings == .notKnownYet)
+        for place in StemsPlace.allCases {
+            rig.status.chooseOff(in: place)
+            rig.status.chooseOn(in: place)
+            rig.status.cancelDownload(in: place)
+        }
+        #expect(rig.status.step == nil)
+        #expect(rig.storedPreference == true && rig.queue.isEnabled)
+
+        rig.files.release()
+        await waitUntil("the queue") { rig.status.settings.isOn == true }
+        #expect(rig.queue.isLoaded)
+        rig.status.chooseOff(in: .window)
+        #expect(rig.status.step == StemsStep(place: .window, kind: .offQuestion))
+        #expect(rig.status.unfinishedCount == 2)
+        rig.status.confirmOff()
+        #expect(rig.status.settings == .off && rig.queue.jobs.isEmpty)
+    }
+
     @Test("Off drops the jobs and keeps the model; On again asks nothing and brings no job back")
     func offAndOnAgain() async throws {
         let rig = try await rigWithStemsOn()
@@ -363,7 +430,9 @@ struct StemsStatusModelWiringTests {
         try await rig.recordTake()
         await waitUntil("the line") { rig.status.line != nil }
 
-        rig.status.chooseOff()
+        rig.status.chooseOff(in: .settings)
+        #expect(rig.storedPreference == true && rig.queue.jobs.count == 1, "turned off without asking")
+        rig.status.confirmOff()
         #expect(rig.status.settings == .off)
         #expect(rig.queue.jobs.isEmpty)
         #expect(rig.queue.lastOutcome?.reason == "off")
@@ -413,7 +482,7 @@ struct StemsStatusModelWiringTests {
         try await rig.launch(installing: "gains")
         #expect(rig.status.settings == .on(.ready))
         #expect(rig.storedPreference == nil)
-        rig.status.chooseOff()
+        rig.status.chooseOff(in: .settings)
         #expect(rig.status.settings == .off)
         #expect(!rig.queue.isEnabled)
         rig.status.chooseOn(in: .settings)

@@ -221,11 +221,14 @@ final class StemsAppRig {
     }
 
     /// Records the file at `url`: a start and a clean stop in the recorder.
-    func record(_ url: URL, format: AudioFormat = .wav, seconds: Double = 10.5) async {
+    /// - Parameter whileOpen: what the user, or the network, does in between.
+    func record(_ url: URL, format: AudioFormat = .wav, seconds: Double = 10.5,
+                whileOpen: () async -> Void = {}) async {
         recorder.setFormat(format)
         controller.fileURL = url
         await recorder.startRecording()
         #expect(recorder.state == .recording)
+        await whileOpen()
         durationClock.advance(by: seconds)
         await recorder.stopRecording()
         #expect(recorder.state == .idle)
@@ -233,9 +236,10 @@ final class StemsAppRig {
 
     /// Writes and records a take.
     @discardableResult
-    func recordTake(_ format: AudioFormat = .wav, seconds: Double = 10.5) async throws -> URL {
+    func recordTake(_ format: AudioFormat = .wav, seconds: Double = 10.5,
+                    whileOpen: () async -> Void = {}) async throws -> URL {
         let url = try await writeTake(format, seconds: seconds)
-        await record(url, format: format, seconds: seconds)
+        await record(url, format: format, seconds: seconds, whileOpen: whileOpen)
         return url
     }
 

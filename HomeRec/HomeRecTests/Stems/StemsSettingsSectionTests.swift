@@ -155,7 +155,7 @@ struct StemsSettingsSectionTests {
         // Declined after reading: the next consent closes like any other.
         rig.status.chooseOn(in: .settings)
         rig.status.openTerms()
-        rig.status.chooseOff()
+        rig.status.chooseOff(in: .settings)
         rig.status.chooseOn(in: .settings)
         rig.status.placeDidClose(.settings)
         #expect(!isAsking)
@@ -219,7 +219,7 @@ struct StemsSettingsSectionTests {
         #expect(try chips() == start)
         #expect(shown.size == CGSize(width: off.width, height: off.height + 28))
 
-        rig.status.chooseOff()
+        rig.status.chooseOff(in: .settings)
         #expect(try chips() == start)
         #expect(shown.size == off)
     }

@@ -78,6 +78,59 @@ struct StemJobQueueTests {
         #expect(h.probe.identityReadCount == 0)
     }
 
+    /// What is refused for another reason while Stems is on is in `refusals`.
+    @Test("Stems counts as the recording stops: turned on before that it is a job, turned off before that it isn't")
+    func settingCountsAtStop() async throws {
+        let rig = try StemsAppRig.offeringADownload()
+        defer { Task { await rig.tearDown() } }
+        rig.holdDownloadsHalfway()
+        await rig.launch()
+        try await rig.recordTake()
+        #expect(rig.queue.jobs.isEmpty)
+
+        let turnedOn = try await rig.recordTake { rig.agreeToTheDownload() }
+        #expect(rig.queue.jobs.map(\.takePath) == [turnedOn.path])
+
+        try await rig.recordTake {
+            rig.status.chooseOff(in: .settings)
+            rig.status.confirmOff()
+        }
+        #expect(rig.storedPreference == false)
+        #expect(rig.queue.jobs.isEmpty)
+        #expect(rig.files.mainThreadCallCount == 0)
+    }
+
+    @Test("Recordings that stop while the model is downloaded or set up are jobs, and are split once it is ready",
+          .enabled(if: StemsCoreMLGate.isEnabled, "HR_COREML=0: Core ML tests are run on the dev Mac"))
+    func takesDuringSetupBecomeJobs() async throws {
+        let rig = try StemsAppRig()
+        defer { Task { await rig.tearDown() } }
+        let offer = DownloadHarness(payload: try Data(contentsOf: StemFixtures.url(of: "standin-gains.aar")))
+        rig.offer = offer
+        rig.holdDownloadsHalfway()
+        await rig.launch()
+        rig.agreeToTheDownload()
+        await waitUntil("the transfer") { offer.server.pauses == 1 }
+
+        let whileDownloading = try await rig.recordTake()
+        #expect(rig.queue.jobs.map(\.takePath) == [whileDownloading.path])
+        let whileSettingUp = try await rig.recordTake {
+            offer.server.release()
+            await waitUntil("the setting up") { rig.models.state == .preparing }
+        }
+        #expect(rig.models.state == .preparing)
+        #expect(rig.queue.jobs.map(\.takePath) == [whileDownloading.path, whileSettingUp.path])
+        await waitUntil("the line") { rig.status.line == .waiting(for: .setup) }
+
+        await rig.passDelaysAfterTake()
+        await waitUntil("both to be split", timeout: StemsAppRig.splitTimeout) { rig.status.savedFolder != nil }
+        #expect(rig.models.isModelReady)
+        for take in [whileDownloading, whileSettingUp] {
+            #expect(rig.names(in: rig.stemsFolder(of: take))?.count == 4)
+        }
+        #expect(rig.files.mainThreadCallCount == 0)
+    }
+
     /// The recorder reads the file's identity as it creates it. Where that
     /// failed, nothing could tell the take from another file at its path.
     @Test("A take whose file the recorder never identified is refused, though a file is there")

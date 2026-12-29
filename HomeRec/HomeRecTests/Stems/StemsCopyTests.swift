@@ -75,6 +75,18 @@ struct StemsCopyTests {
         #expect(StemsConsent(Self.entry(bytes: 131_000_000)).downloadTitle == "Download 131 MB")
     }
 
+    @Test("The Off question counts the recordings it is about, and says what they lose", arguments: [
+        (1, "1 recording isn't split yet.", "If you turn this off, it can't be split later."),
+        (2, "2 recordings aren't split yet.", "If you turn this off, they can't be split later."),
+        (50, "50 recordings aren't split yet.", "If you turn this off, they can't be split later."),
+    ])
+    func offQuestion(count: Int, notSplit: String, lost: String) {
+        #expect(StemsCopy.notSplitYet(count) == notSplit)
+        #expect(StemsCopy.lostByTurningOff(count) == lost)
+        #expect(StemsCopy.keepOn == "Keep on")
+        #expect(StemsCopy.turnOff == "Turn off")
+    }
+
     // MARK: - The line
 
     struct LineRow: Sendable, CustomTestStringConvertible {
@@ -87,10 +99,12 @@ struct StemsCopyTests {
     }
 
     static let lineRows: [LineRow] = [
-        LineRow(line: .waiting(isBehindAnother: true), text: "Stems waiting",
-                tooltip: "Another recording's stems are being made first.", spoken: "Waiting"),
+        LineRow(line: .waiting(for: .anotherRecording), text: "Stems waiting",
+                tooltip: "Splitting another recording first.", spoken: "Waiting"),
         // Next in line, and about to start: there is no other recording to name.
-        LineRow(line: .waiting(isBehindAnother: false), text: "Stems waiting", spoken: "Waiting"),
+        LineRow(line: .waiting(for: .itsTurn), text: "Stems waiting", spoken: "Waiting"),
+        LineRow(line: .waiting(for: .setup), text: "Stems waiting",
+                tooltip: "Stems start when setup is finished.", spoken: "Waiting"),
         LineRow(line: .making(StemsPercent(fraction: 0.34)), text: "Stems 34%", spoken: "30 percent"),
         LineRow(line: .paused(.battery), text: "Stems paused on battery",
                 tooltip: "Stems start again when your Mac is plugged in.", spoken: "Paused on battery"),
@@ -236,7 +250,7 @@ struct StemsCopyTests {
 
     @Test("The line shows what the recording's job is doing", arguments: [
         (.none, .nothing),
-        (.queued, .line(.waiting(isBehindAnother: true))),
+        (.queued, .line(.waiting(for: .anotherRecording))),
         (.running(fraction: 0.349), .line(.making(StemsPercent(fraction: 0.34)))),
         (.paused(.recording), .nothing),
         (.paused(.battery), .line(.paused(.battery))),
@@ -250,7 +264,7 @@ struct StemsCopyTests {
         (.done(folder: folder), .saved(folder: folder)),
     ] as [(StemJobStatus, StemsRecordingStatus)])
     func lineMapping(job: StemJobStatus, shown: StemsRecordingStatus) {
-        #expect(StemsRecordingStatus(job: job, isBehindAnother: true, canSplitStems: true) == shown)
-        #expect(StemsRecordingStatus(job: job, isBehindAnother: true, canSplitStems: false) == .nothing)
+        #expect(StemsRecordingStatus(job: job, waitingFor: .anotherRecording, canSplitStems: true) == shown)
+        #expect(StemsRecordingStatus(job: job, waitingFor: .anotherRecording, canSplitStems: false) == .nothing)
     }
 }

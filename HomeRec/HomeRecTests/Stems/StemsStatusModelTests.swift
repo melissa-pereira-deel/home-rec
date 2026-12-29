@@ -102,7 +102,7 @@ struct StemsStatusModelTests {
         #expect(rig.status.recording == .nothing)
 
         let take = try await rig.finishTake()
-        #expect(rig.status.line == .waiting(isBehindAnother: false))
+        #expect(rig.status.line == .waiting(for: .itsTurn))
 
         let attempt = try rig.beginAttempt(on: take)
         rig.queue.reportProgress(0.349, for: attempt)
@@ -172,19 +172,31 @@ struct StemsStatusModelTests {
         defer { rig.cleanUp() }
         let first = try await rig.finishTake()
         _ = try await rig.finishTake()
-        #expect(rig.status.line == .waiting(isBehindAnother: true))
+        #expect(rig.status.line == .waiting(for: .anotherRecording))
 
         let attempt = try rig.beginAttempt(on: first)
         await settle()
-        #expect(rig.status.line == .waiting(isBehindAnother: true))
+        #expect(rig.status.line == .waiting(for: .anotherRecording))
         // A pause holds the one ahead; this one is still only waiting.
         rig.queue.setPauseReasons([.battery])
         await settle()
-        #expect(rig.status.line == .waiting(isBehindAnother: true))
+        #expect(rig.status.line == .waiting(for: .anotherRecording))
         rig.queue.setPauseReasons([])
 
         await rig.finish(attempt, with: .done(folder: folder))
-        #expect(rig.status.line == .waiting(isBehindAnother: false))
+        #expect(rig.status.line == .waiting(for: .itsTurn))
+    }
+
+    @Test("A waiting recording waits for the setup first, then for another recording, and otherwise for nothing", arguments: [
+        (.downloading(received: 0, total: 1), .setup, .setup),
+        (.preparing, .setup, .setup),
+        (.failed(.offline), .setup, .setup),
+        (.failed(.downloadNotAvailable), .setup, .setup),
+        (.installed(version: "1"), .anotherRecording, .itsTurn),
+    ] as [(ModelInstallState, StemsWait, StemsWait)])
+    func whyItWaits(model: ModelInstallState, behindAnother: StemsWait, next: StemsWait) {
+        #expect(StemsWait(model: model, isBehindAnother: true) == behindAnother)
+        #expect(StemsWait(model: model, isBehindAnother: false) == next)
     }
 
     @Test("A recording whose drive is away isn't the one being waited for")
@@ -195,12 +207,12 @@ struct StemsStatusModelTests {
         try FileManager.default.createDirectory(at: stick, withIntermediateDirectories: true)
         _ = try await rig.harness.finalizeNewTake(into: rig.queue, in: stick)
         let take = try await rig.finishTake()
-        #expect(rig.status.line == .waiting(isBehindAnother: true))
+        #expect(rig.status.line == .waiting(for: .anotherRecording))
 
         rig.harness.probe.setUnplugged(true, drive: stick)
         #expect(await rig.queue.nextJobForAttempt()?.takePath == StemPath.canonical(take))
         await settle()
-        #expect(rig.status.line == .waiting(isBehindAnother: false))
+        #expect(rig.status.line == .waiting(for: .itsTurn))
     }
 
     @Test("A Mac that can't split stems shows no line for a job it was given")
@@ -355,7 +367,7 @@ struct StemsStatusModelTests {
         #expect(rig.status.line == .noSpace(requiredBytes: 1_200_000_000))
         let wakes = rig.runner.runnableCount
         rig.status.tryStemsAgain()
-        #expect(rig.status.line == .waiting(isBehindAnother: false))
+        #expect(rig.status.line == .waiting(for: .itsTurn))
         #expect(rig.runner.runnableCount == wakes + 1)
 
         await rig.finish(try rig.beginAttempt(on: take), with: .done(folder: folder))
