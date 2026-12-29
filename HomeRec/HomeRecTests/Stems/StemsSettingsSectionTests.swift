@@ -138,26 +138,26 @@ struct StemsSettingsSectionTests {
     func consentOutlivesReadingTheTerms() async throws {
         let rig = try await StemsSettingsRig()
         defer { rig.cleanUp() }
-        var isAsking: Bool { if case .consent = rig.status.settings { true } else { false } }
+        var isAsking: Bool { if case .consent = rig.status.settings(in: .settings) { true } else { false } }
 
-        rig.status.chooseOn()
-        rig.status.settingsDidClose()
+        rig.status.chooseOn(in: .settings)
+        rig.status.placeDidClose(.settings)
         #expect(!isAsking)
 
-        rig.status.chooseOn()
+        rig.status.chooseOn(in: .settings)
         rig.status.openTerms()
-        rig.status.settingsDidClose()
+        rig.status.placeDidClose(.settings)
         #expect(isAsking)
         #expect(!rig.isOn && rig.downloader.started == 0)
-        rig.status.settingsDidClose()
+        rig.status.placeDidClose(.settings)
         #expect(!isAsking, "the user came back and closed it")
 
         // Declined after reading: the next consent closes like any other.
-        rig.status.chooseOn()
+        rig.status.chooseOn(in: .settings)
         rig.status.openTerms()
         rig.status.chooseOff()
-        rig.status.chooseOn()
-        rig.status.settingsDidClose()
+        rig.status.chooseOn(in: .settings)
+        rig.status.placeDidClose(.settings)
         #expect(!isAsking)
     }
 
@@ -210,7 +210,7 @@ struct StemsSettingsSectionTests {
         }
         let start = try chips()
 
-        rig.status.chooseOn()
+        rig.status.chooseOn(in: .settings)
         #expect(try chips() == start)
         #expect(shown.size.width == off.width)
         #expect(shown.size.height > off.height + 100)
@@ -250,7 +250,7 @@ struct StemsSettingsSectionTests {
         let before = shown.size
         let whole = NSHostingView(rootView: Text(terms).glassText(.captionSmall).frame(width: 214)
             .fixedSize(horizontal: false, vertical: true)).fittingSize.height
-        rig.status.chooseOn()
+        rig.status.chooseOn(in: .settings)
         for height in [before.height, nil] {
             let text = try #require(shown.stems(height: height)?.children.first { $0.value == terms })
             #expect(abs(shown.position(of: text).height - whole) < 1)
@@ -272,7 +272,7 @@ struct StemsSettingsSectionTests {
         watch("button") { _ = SettingsPopover(stems: rig.status).body }
         watch("popover") { _ = SettingsPopoverContent(stems: rig.status).body }
         watch("choice") { _ = StemsOrSaveLocationSection(stems: rig.status).body }
-        watch("section") { _ = StemsSettingsSection(stems: rig.status).body }
+        watch("section") { _ = StemsSettingsSection(stems: rig.status, place: .settings).body }
         rig.downloader.reach(0.35, of: StemsSettingsRig.entry)
         #expect(rig.status.settings.text == "downloading 35%")
         #expect(redrawn == ["choice", "section"])

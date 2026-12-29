@@ -39,7 +39,7 @@ private extension StemsAppRig {
 
     /// Clicks On and Download.
     func agreeToTheDownload() {
-        status.chooseOn()
+        status.chooseOn(in: .settings)
         status.confirmDownload()
     }
 }
@@ -64,7 +64,7 @@ struct StemsStatusWiringTests {
         await waitUntil("the answer") { rig.components.capability != nil }
         #expect(rig.status.settings == .hidden)
         #expect(rig.status.recording == .nothing)
-        rig.status.chooseOn()
+        rig.status.chooseOn(in: .settings)
         #expect(rig.status.settings == .hidden)
     }
 
@@ -78,7 +78,7 @@ struct StemsStatusWiringTests {
         await waitUntil("the launch to get to the other copy") { rig.components.capability != nil }
         await settle()
         #expect(rig.status.settings == .notKnownYet)
-        rig.status.chooseOn()
+        rig.status.chooseOn(in: .settings)
         rig.status.confirmDownload()
         #expect(rig.status.settings == .notKnownYet)
         #expect(rig.storedPreference == true, "waiting for the other copy changed the user's choice")
@@ -89,17 +89,20 @@ struct StemsStatusWiringTests {
 
     // MARK: - Turning Stems on
 
-    @Test("On asks first: nothing is stored, requested or turned on until Download")
-    func onAsksFirst() async throws {
+    @Test("On asks first, in both places: nothing is stored, requested or turned on until Download",
+          arguments: StemsPlace.allCases)
+    func onAsksFirst(place: StemsPlace) async throws {
         let rig = try StemsAppRig.offeringADownload()
         defer { Task { await rig.tearDown() } }
         let offer = try #require(rig.offer)
         await rig.launch()
         #expect(rig.status.settings == .off)
 
-        rig.status.chooseOn()
-        #expect(rig.status.settings == .consent(StemsConsent(offer.entry)))
-        #expect(rig.status.settings.isOn == false)
+        rig.status.chooseOn(in: place)
+        #expect(rig.status.step == StemsStep(place: place, kind: .terms(offer.entry)))
+        #expect(rig.status.settings(in: place) == .consent(StemsConsent(offer.entry)))
+        #expect(rig.status.settings(in: place).isOn == false)
+        #expect(rig.status.settings == .off)
         await settle()
         #expect(rig.storedPreference == nil)
         #expect(rig.models.state == .notInstalled)
@@ -109,19 +112,27 @@ struct StemsStatusWiringTests {
         rig.status.openTerms()
         #expect(rig.openedURLs == [offer.entry.licence.url])
 
-        // Closing Settings is no answer. The first time it is the browser.
-        rig.status.settingsDidClose()
-        #expect(rig.status.settings == .consent(StemsConsent(offer.entry)))
-        rig.status.settingsDidClose()
-        #expect(rig.status.settings == .off)
+        // Closing is no answer. Settings' first close is the browser's.
+        rig.status.placeDidClose(place)
+        #expect((rig.status.step != nil) == (place == .settings))
+        rig.status.placeDidClose(place)
+        #expect(rig.status.step == nil)
         rig.status.confirmDownload()
         rig.status.openTerms()
         #expect(rig.models.state == .notInstalled)
         #expect(rig.openedURLs.count == 1)
+        #expect(rig.storedPreference == nil)
 
-        rig.status.chooseOn()
+        rig.status.chooseOn(in: place)
         rig.status.chooseOff()
-        #expect(rig.status.settings == .off)
+        #expect(rig.status.step == nil && rig.status.settings == .off)
+        #expect(offer.server.requests.isEmpty)
+        #expect(offer.store.acknowledgment(for: offer.entry.id) == nil)
+
+        rig.status.chooseOn(in: place)
+        rig.status.confirmDownload()
+        #expect(rig.storedPreference == true)
+        await waitUntil("the request") { offer.server.requests.count == 1 }
     }
 
     @Test("Download lights On at once, and On stays lit through setting up, the failure and the next try")
@@ -141,7 +152,7 @@ struct StemsStatusWiringTests {
         await waitUntil("some progress") { rig.status.settings.text.map { $0 != "downloading 0%" } ?? false }
         #expect(rig.status.settings.isOn == true)
         // Settings closing takes consent away, and no download.
-        rig.status.settingsDidClose()
+        rig.status.placeDidClose(.settings)
         #expect(rig.status.settings.offersCancel)
 
         // Held in setting up by a take, as it would be by a user's.
@@ -156,7 +167,7 @@ struct StemsStatusWiringTests {
         #expect(rig.storedPreference == true)
 
         // Agreed to already, a moment ago.
-        rig.status.tryDownloadAgain()
+        rig.status.tryDownloadAgain(in: .settings)
         #expect(rig.status.settings.offersCancel)
         await waitUntil("the second request") { offer.server.requests.count == 2 }
     }
@@ -177,8 +188,9 @@ struct StemsStatusWiringTests {
 
     /// On show from before this launch, and it may be the store and not the
     /// model that failed. Which terms the user once agreed to isn't known here.
-    @Test("Try again on a failure from before asks before it downloads anything")
-    func tryAgainAsksForWhatWasNotAgreedTo() async throws {
+    @Test("Try again on a failure from before reads the disk, and asks where it was pressed before it downloads anything",
+          arguments: StemsPlace.allCases)
+    func tryAgainAsksForWhatWasNotAgreedTo(place: StemsPlace) async throws {
         let rig = try StemsAppRig.offeringADownload(isOn: true)
         defer { Task { await rig.tearDown() } }
         let offer = try #require(rig.offer)
@@ -193,21 +205,28 @@ struct StemsStatusWiringTests {
         #expect(rig.status.settings == .on(.failed(.download)))
         #expect(rig.storedPreference == true, "a store that can't be read is not a missing model")
 
-        rig.status.tryDownloadAgain()
-        await waitUntil("the question") { rig.status.settings == .consent(StemsConsent(offer.entry)) }
+        rig.status.tryDownloadAgain(in: place)
+        #expect(rig.status.step == nil, "asked before the disk was read")
+        await waitUntil("the question") { rig.status.step != nil }
+        #expect(rig.status.step == StemsStep(place: place, kind: .terms(offer.entry)))
         #expect(offer.server.requests.isEmpty)
-        rig.status.settingsDidClose()
-        #expect(rig.status.settings == .on(.failed(.download)))
+        rig.status.placeDidClose(place)
+        #expect(rig.status.step == nil && rig.status.settings == .on(.failed(.download)))
 
         // Closed before the store was read: no question waits for next time.
-        let reading = try #require(rig.status.tryDownloadAgain())
-        rig.status.settingsDidClose()
+        var reading = try #require(rig.status.tryDownloadAgain(in: place))
+        rig.status.placeDidClose(place)
         await reading.value
-        #expect(rig.status.settings == .on(.failed(.download)))
+        #expect(rig.status.step == nil && rig.status.settings == .on(.failed(.download)))
 
+        // Nothing is wrong with the store after all, and there is no model in
+        // it: Stems is off, and a download is what was asked for.
         try setReadable(true)
-        rig.status.tryDownloadAgain()
-        await waitUntil("the store to be read") { rig.status.settings == .off }
+        reading = try #require(rig.status.tryDownloadAgain(in: place))
+        await reading.value
+        #expect(rig.models.state == .notInstalled)
+        #expect(rig.status.settings == .off && rig.storedPreference == false)
+        #expect(rig.status.step == StemsStep(place: place, kind: .terms(offer.entry)))
         #expect(offer.server.requests.isEmpty)
     }
 
@@ -352,7 +371,7 @@ struct StemsStatusModelWiringTests {
         await settle()
         #expect(rig.status.recording == .nothing)
 
-        rig.status.chooseOn()
+        rig.status.chooseOn(in: .settings)
         #expect(rig.status.settings == .on(.ready))
         #expect(rig.storedPreference == true)
         #expect(rig.queue.isEnabled && rig.queue.jobs.isEmpty)
@@ -383,7 +402,7 @@ struct StemsStatusModelWiringTests {
         await waitUntil("the model to be found") { rig.models.isModelInstalled }
         #expect(rig.status.settings == .off)
         #expect(!rig.queue.isEnabled)
-        rig.status.chooseOn()
+        rig.status.chooseOn(in: .settings)
         #expect(rig.status.settings == .on(.ready))
     }
 
@@ -397,7 +416,7 @@ struct StemsStatusModelWiringTests {
         rig.status.chooseOff()
         #expect(rig.status.settings == .off)
         #expect(!rig.queue.isEnabled)
-        rig.status.chooseOn()
+        rig.status.chooseOn(in: .settings)
         #expect(rig.status.settings == .on(.ready))
         #expect(rig.queue.isEnabled)
     }
