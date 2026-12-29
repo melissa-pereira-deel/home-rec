@@ -129,6 +129,8 @@ struct StemsHeldDownloadTests {
             }
             await waitUntil("the request") { server.requests.count == 1 }
             #expect(!app.recorder.isFinishingFailedTake)
+            await settle()
+            #expect(server.requests.count == 1, "a second request")
         }
     }
 
@@ -176,6 +178,8 @@ struct StemsHeldDownloadTests {
 
         await recorder.stopRecording()
         await waitUntil("the request") { server.requests.count == 1 }
+        await settle()
+        #expect(server.requests.count == 1, "a second request")
     }
 
     @Test("Off and On again, as often as you like, is one request, or none if it ends with Off", arguments: [true, false])
@@ -266,6 +270,8 @@ struct StemsHeldDownloadTests {
         rig.status.confirmDownload()
         rig.isFileClosed.send(false)
         await waitUntil("the request") { rig.downloader.started == 1 }
+        await settle()
+        #expect(rig.downloader.started == 1, "a second request")
         #expect(rig.status.settings == .on(.downloading(StemsPercent(fraction: 0))))
     }
 
@@ -303,12 +309,55 @@ struct StemsHeldDownloadTests {
         #expect(rig.downloader.started == 0 && rig.models.state == .waitingForRecording)
     }
 
+    enum QuitSign: CaseIterable, Sendable {
+        /// The recorder's: a recording was started since, and Quit has to close it.
+        case recorderQuits
+        /// AppKit's, and the only one when there is nothing to close.
+        case appEnds
+    }
+
+    @Test("Download pressed with no recording open, just before the app quits, starts nothing", arguments: QuitSign.allCases)
+    func pressedJustBeforeQuitting(sign: QuitSign) async throws {
+        let rig = try await StemsSettingsRig.showing(.consent)
+        defer { rig.cleanUp() }
+        rig.status.confirmDownload()
+        // It didn't wait, and the quit comes in the same turn.
+        #expect(rig.status.settings == .on(.downloading(StemsPercent(fraction: 0))))
+        switch sign {
+        case .recorderQuits: rig.isQuitting = true
+        case .appEnds: rig.center.post(name: NSApplication.willTerminateNotification, object: nil)
+        }
+        await settle()
+        #expect(rig.downloader.started == 0)
+    }
+
     // MARK: - The setting
+
+    /// What holds the setting up back, and must not hold the download.
+    enum Strain: CaseIterable, Sendable {
+        case memory, heat
+
+        var conditions: RuntimeConditions {
+            switch self {
+            case .memory: StemsAppRig.shortOfMemory
+            case .heat: RuntimeConditions(thermalState: .serious, isLowPowerModeEnabled: false,
+                                          powerSource: .ac, memoryPressure: .normal)
+            }
+        }
+
+        var reason: StemsPauseReason {
+            switch self {
+            case .memory: .memoryPressure
+            case .heat: .thermal
+            }
+        }
+    }
 
     /// Nothing but the recording holds it: heat and memory hold the setting up,
     /// which comes later.
-    @Test("On isn't taken back while the download waits, and a Mac short of memory doesn't make it wait longer")
-    func settingStaysOnWhileWaiting() async throws {
+    @Test("On isn't taken back while the download waits, and a Mac that is hot or short of memory doesn't make it wait longer",
+          arguments: Strain.allCases)
+    func settingStaysOnWhileWaiting(strain: Strain) async throws {
         let rig = try StemsAppRig.offeringADownload()
         defer { Task { await rig.tearDown() } }
         let server = try #require(rig.offer).server
@@ -325,9 +374,9 @@ struct StemsHeldDownloadTests {
         expectOn("at the click")
         await settle()
         expectOn("a moment later")
-        rig.monitor.send(StemsAppRig.shortOfMemory)
-        await waitUntil("the lack of memory to be known") {
-            rig.components.machinePolicy?.pauseReasons == [.memoryPressure]
+        rig.monitor.send(strain.conditions)
+        await waitUntil("the strain to be known") {
+            rig.components.machinePolicy?.pauseReasons == [strain.reason]
         }
         // The app coming forward has the store looked at again.
         rig.activate()
@@ -338,11 +387,11 @@ struct StemsHeldDownloadTests {
 
         await rig.recorder.stopRecording()
         await waitUntil("the transfer") { server.pauses == 1 }
-        // Past the delay after the recording, so that only the memory is left to
+        // Past the delay after the recording, so that only the strain is left to
         // hold the setting up back.
         rig.clock.advance(by: 60)
         await settle()
-        #expect(!rig.models.mayStartWork, "nothing was held by the memory, so this shows nothing")
+        #expect(!rig.models.mayStartWork, "nothing was held by the strain, so this shows nothing")
         #expect(rig.storedPreference == true && isDownloading(rig))
     }
 
@@ -388,6 +437,52 @@ struct StemsHeldDownloadTests {
         #expect(rig.status.step == StemsStep(place: .settings, kind: .terms(offer.entry)))
         await settle()
         #expect(offer.server.requests.isEmpty)
+    }
+
+    enum FileCloses: CaseIterable, Sendable { case justBeforeQuit, justAfterQuit, tooLate }
+
+    /// Through what answers AppKit, and with Stop pressed first: Quit then only
+    /// waits for a stop that isn't its own, and hears of the closed file no
+    /// sooner than the download does.
+    @Test("Quit while a recording is already stopping asks the network for nothing either", arguments: FileCloses.allCases)
+    func quitWhileStopping(file: FileCloses) async throws {
+        let rig = try StemsAppRig.offeringADownload()
+        defer { Task { await rig.tearDown() } }
+        let server = try #require(rig.offer).server
+        await rig.launch()
+        let closing = Gate()
+        defer { closing.release() }
+        let stop = try await press(in: rig, before: .stop, closing: closing)
+        await settle()
+        let recorder = rig.recorder
+        try #require(recorder.state == .stopping && !recorder.isQuitting)
+
+        var replies: [Bool] = []
+        let quit = TerminationCoordinator(
+            timeout: file == .tooLate ? .milliseconds(200) : TerminationCoordinator.defaultTimeout,
+            isSafeToQuit: { AppSafetyGates.isSafeToQuit(recorder) },
+            drain: { await recorder.finishForTermination() },
+            reply: { replies.append($0) })
+        if file == .justBeforeQuit { closing.release() }
+        #expect(quit.shouldTerminate() == .terminateLater)
+        if file == .justAfterQuit { closing.release() }
+        await waitUntil("the answer to AppKit") { !replies.isEmpty }
+        if file == .tooLate {
+            #expect(recorder.state == .stopping)
+            rig.quit()
+            closing.release()
+        }
+        await stop.value
+        await settle()
+        #expect(recorder.isQuitting && recorder.allowsProcessTermination)
+        // Before `willTerminate`, unless the file was too late for it.
+        #expect(server.requests.isEmpty, "a request while quitting")
+        #expect(rig.models.state == .waitingForRecording)
+
+        if file != .tooLate { rig.quit() }
+        await settle()
+        #expect(server.requests.isEmpty)
+        #expect(replies == [true])
     }
 
     enum Phase: CaseIterable, Sendable { case waiting, downloading, settingUp }
@@ -473,7 +568,12 @@ struct StemsHeldDownloadTests {
         }
 
         /// One recording from Record to Stop, with something happening inside.
-        func record(_ format: AudioFormat, whileOpen: () async -> Void = {}) async throws -> Data {
+        ///
+        /// - Parameter asItCloses: called in the turn in which the recorder says
+        ///   that the file is closed, before anything else can run on the main
+        ///   actor. Only what a subscriber did there itself is done by then.
+        func record(_ format: AudioFormat, whileOpen: () async -> Void = {},
+                    asItCloses: () -> Void = {}) async throws -> Data {
             recorder.setFormat(format)
             await recorder.startRecording()
             let url = try #require(recorder.lastRecordingURL)
@@ -481,6 +581,7 @@ struct StemsHeldDownloadTests {
             await whileOpen()
             play()
             await recorder.stopRecording()
+            asItCloses()
             return try Data(contentsOf: url)
         }
     }
@@ -507,10 +608,18 @@ struct StemsHeldDownloadTests {
 
         let with = RealRecorder(savingTo: rig.saveDirectory, remembering: rig.defaults)
         await connect(rig, to: with)
+        var closings = 0
+        let closed = with.recorder.allowsProcessTerminationPublisher.dropFirst().filter { $0 }.sink { _ in closings += 1 }
+        defer { closed.cancel() }
         let held = try await with.record(format) {
             rig.agreeToTheDownload()
             #expect(rig.models.state == .waitingForRecording)
             await settle()
+            #expect(closings == 0)
+        } asItCloses: {
+            #expect(closings == 1, "the closed file wasn't announced yet, so this shows nothing")
+            #expect(rig.models.state == .waitingForRecording, "work inside the recorder's own turn")
+            #expect(server.requests.isEmpty)
         }
         #expect(plain.count > 10_000, "nothing was recorded, so this compares nothing")
         #expect(held == plain)
@@ -520,5 +629,7 @@ struct StemsHeldDownloadTests {
             #expect(with.capture[keyPath: count] == without.capture[keyPath: count])
         }
         await waitUntil("the request") { server.requests.count == 1 }
+        await settle()
+        #expect(server.requests.count == 1, "a second request")
     }
 }
