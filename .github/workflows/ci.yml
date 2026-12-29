@@ -313,3 +313,6 @@ jobs:
 
       - name: The model file check still tells one changed byte
         run: scripts/tests/verify-model.sh
+
+      - name: The Release app check still finds a developer switch
+        run: scripts/tests/check-release-binary.sh

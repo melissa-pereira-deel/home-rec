@@ -17,8 +17,8 @@
 # a check that read only the stub would pass on a Debug build too.
 #
 # Exit status: 0 clean · 1 a dev switch is present · 2 usage, a key too short
-# to be searched for, or the path is not an app with a non-empty executable
-# (so a wrong path cannot pass).
+# to be searched for, a file that can't be read, or the path is not an app with
+# a non-empty executable (so a wrong path cannot pass).
 
 set -uo pipefail
 
@@ -63,10 +63,14 @@ fi
 status=0
 for key in "${debug_only_keys[@]}"; do
   found=$(grep -rlaF -- "$key" "$app")
+  searched=$?   # 0 found, 1 not found, more when something could not be read.
   if [ -n "$found" ]; then
     echo "✗ Debug-only key \"$key\" is in the Release build:"
     printf '%s\n' "$found" | sed 's/^/    /'
     status=1
+  elif [ "$searched" -ne 1 ]; then
+    echo "✗ Could not search all of $(basename "$app") for \"$key\"" >&2
+    [ "$status" -ne 0 ] || status=2
   else
     echo "✓ No \"$key\" anywhere in $(basename "$app")"
   fi
