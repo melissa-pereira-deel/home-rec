@@ -254,7 +254,7 @@ struct UpdateGateTests {
                 #expect(tip.localizedCaseInsensitiveContains("update"))
                 #expect(!tip.localizedCaseInsensitiveContains("can't record"))
                 #expect(tip.hasSuffix("Quit, drag it to your Applications folder, and open it from there."))
-                let menu = OverflowMenu.makeNSMenu(context)
+                let menu = OverflowMenu.makeNSMenu(context, onStems: { _ in })
                 let item = try #require(menu.items.first { $0.title == row.title })
                 #expect(!item.isEnabled)
                 #expect(item.toolTip == row.toolTip)

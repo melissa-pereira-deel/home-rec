@@ -182,7 +182,7 @@ class MenuBarController: NSObject {
         for viewModel: RecorderViewModel,
         apps: [RunningAppInfo]?,
         updaterIsUsable: Bool,
-        stems: StemsStatusModel? = nil
+        stems: StemsStatusModel?
     ) -> OverflowContext {
         let selected = viewModel.audioSource.selectedSource
         var selectedAppName: String?
@@ -212,13 +212,31 @@ class MenuBarController: NSObject {
         )
     }
 
+    /// The menu, with its Stems row joined to `stems` and to the small window.
+    ///
+    /// Static like `context(for:…)`, so that a test clicks the rows of the menu
+    /// the app shows. Nothing here has a default: a join left out would still
+    /// compile, and the row would be gone or do nothing.
+    static func makeOverflowMenu(
+        for viewModel: RecorderViewModel,
+        apps: [RunningAppInfo]?,
+        updaterIsUsable: Bool,
+        stems: StemsStatusModel?,
+        showStemsWindow: @escaping @MainActor () -> Void
+    ) -> NSMenu {
+        OverflowMenu.makeNSMenu(
+            context(for: viewModel, apps: apps, updaterIsUsable: updaterIsUsable, stems: stems),
+            onStems: { [weak stems] click in stems?.menuRowChosen(click, showWindow: showStemsWindow) }
+        )
+    }
+
     /// Build the menu for right now, and attach the delegate that fills the
     /// Per-App submenu lazily when (and only when) it is opened.
     private func makeOverflowMenu() -> NSMenu {
-        let context = currentContext()
-        let menu = OverflowMenu.makeNSMenu(context, onStems: { [weak self] click in
-            self?.stems?.menuRowChosen(click) { self?.showStemsWindow() }
-        })
+        let menu = Self.makeOverflowMenu(
+            for: viewModel, apps: appListCache.apps, updaterIsUsable: updater.isUsable, stems: stems,
+            showStemsWindow: { [weak self] in self?.showStemsWindow() }
+        )
 
         let delegate = PerAppMenuDelegate(
             cache: appListCache,

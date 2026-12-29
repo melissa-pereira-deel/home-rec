@@ -6,8 +6,8 @@
 //  were when it opened, and a download can finish or a recording stop while it
 //  is open: the click has to do what is right by then.
 //
-//  The menu is built as the app builds it and its rows are clicked as AppKit
-//  does, by sending their action. It is never opened. "Showing the window" only
+//  The menu comes from the factory the app's own menu comes from, and its rows
+//  are clicked as AppKit does, by sending their action. It is never opened. "Showing the window" only
 //  takes a note of what was asked at that moment.
 //
 
@@ -25,22 +25,22 @@ struct StemsMenuClickTests {
     private final class OpenMenu {
         private let menu: NSMenu
         /// The question in the window each time it was to be shown.
-        private(set) var shown: [StemsStep.Kind?] = []
-        private(set) var readings: [Task<Void, Never>] = []
+        var shown: [StemsStep.Kind?] { note.shown }
+        private let note: Note
+        private let models: ModelManager
+
+        @MainActor
+        private final class Note { var shown: [StemsStep.Kind?] = [] }
 
         init(_ rig: StemsSettingsRig, _ status: StemsStatusModel? = nil) {
             let status = status ?? rig.status
-            var click: (@MainActor (StemsMenuClick) -> Void)?
-            menu = OverflowMenu.makeNSMenu(
-                MenuBarController.context(for: rig.recorder, apps: nil, updaterIsUsable: true, stems: status),
-                onStems: { click?($0) }
+            let note = Note()
+            self.note = note
+            models = rig.models
+            menu = MenuBarController.makeOverflowMenu(
+                for: rig.recorder, apps: nil, updaterIsUsable: true, stems: status,
+                showStemsWindow: { note.shown.append(status.step?.place == .window ? status.step?.kind : nil) }
             )
-            click = { [unowned self] in
-                let reading = status.menuRowChosen($0) {
-                    self.shown.append(status.step?.place == .window ? status.step?.kind : nil)
-                }
-                if let reading { readings.append(reading) }
-            }
         }
 
         private var rows: [NSMenuItem] {
@@ -57,10 +57,17 @@ struct StemsMenuClickTests {
             target.perform(action, with: row)
         }
 
-        /// Clicks, and waits for a read of the disk if the click began one.
+        /// Clicks, and waits for the read of the disk that Try Again… begins.
         func choose(_ title: String, sourceLocation: SourceLocation = #_sourceLocation) async throws {
             try click(title, sourceLocation: sourceLocation)
-            for reading in readings { await reading.value }
+            if title == "Try Again…" { await readsEnded() }
+        }
+
+        /// Returns once the reads begun by clicks have ended. The first read
+        /// here lets those begin, and the second one queues behind them.
+        func readsEnded() async {
+            for _ in 0..<2 { await models.refresh() }
+            await settle()
         }
     }
 
@@ -167,7 +174,8 @@ struct StemsMenuClickTests {
     /// the new state.
     enum Change: CaseIterable, Sendable {
         case theLastRecordingIsDone, theModelArrives, theModelGoes
-        case aDownloadBegins, offWasChosen, theFailureIsRetried, theFileIsGone, stemsAreHidden
+        case aDownloadBegins, aDownloadFails, offWasChosen
+        case theFailureIsRetried, theFailureIsOver, theFileIsGone, stemsAreHidden
     }
 
     @Test("A click is judged on what is true by then", arguments: Change.allCases)
@@ -214,6 +222,18 @@ struct StemsMenuClickTests {
             try await menu.choose("Off")
             #expect(!rig.isOn && rig.models.state == .notInstalled)
 
+        case .aDownloadFails:
+            rig = try await StemsSettingsRig()
+            menu = OpenMenu(rig)
+            await rig.failDownload(.offline)
+            let writes = rig.preferenceWrites
+            try await menu.choose("New Recordings…")
+            await settle()
+            // On is in force, and trying again is another row's.
+            #expect(rig.status.settings == .on(.failed(.noConnection)))
+            #expect(rig.preferenceWrites == writes && rig.downloader.started == 1)
+            #expect(menu.shown.isEmpty && rig.status.step == nil)
+
         case .offWasChosen:
             rig = try await StemsSettingsRig.showing(.noConnection)
             menu = OpenMenu(rig)
@@ -232,6 +252,17 @@ struct StemsMenuClickTests {
             try await menu.choose("Try Again")
             await settle()
             #expect(rig.downloader.started == 2 && menu.shown.isEmpty)
+
+        case .theFailureIsOver:
+            rig = try await StemsSettingsRig.showing(.noConnection)
+            menu = OpenMenu(rig)
+            try rig.store.install(StemsSettingsRig.receipt)
+            await rig.models.refresh()
+            #expect(rig.status.settings == .on(.ready))
+            try await menu.choose("Try Again")
+            await settle()
+            #expect(rig.status.settings == .on(.ready) && rig.downloader.started == 1)
+            #expect(menu.shown.isEmpty && rig.status.step == nil)
 
         case .theFileIsGone:
             rig = try await StemsSettingsRig.showing(.noConnection)
@@ -333,8 +364,7 @@ struct StemsMenuClickTests {
         let menu = OpenMenu(rig, status)
         try menu.click("Try Again…")
         #expect(menu.shown.isEmpty, "shown before the disk was read")
-        let reading = try #require(menu.readings.first)
-        await reading.value
+        await menu.readsEnded()
         #expect(menu.shown == (isModelThere ? [] : [Self.terms]))
         #expect(status.settings == .on(isModelThere ? .ready : .failed(.noConnection)))
         #expect(rig.downloader.started == 1)
@@ -349,10 +379,41 @@ struct StemsMenuClickTests {
         try menu.click("Try Again…")
         let other = byOff ? nil : status.tryDownloadAgain(in: .settings)
         if byOff { status.chooseOff(in: .settings) }
-        for reading in menu.readings { await reading.value }
+        await menu.readsEnded()
         await other?.value
-        await settle()
-        #expect(menu.readings.count == 1 && menu.shown.isEmpty)
+        #expect(menu.shown.isEmpty)
         #expect(status.step?.place == (byOff ? nil : .settings))
+    }
+
+    /// The window is for the question that a read opened, and each time once: a
+    /// second read that ends later must not raise it over what the user is
+    /// doing by then.
+    enum Before: CaseIterable, Sendable { case tryAgain, tryAgainInSettings, offAndNewRecordings }
+
+    @Test("However many clicks come before the disk was read, the window opens once", arguments: Before.allCases)
+    func windowOpensOnce(before: Before) async throws {
+        let (rig, status) = try await rig(for: .failedBeforeThisLaunch)
+        defer { rig.cleanUp() }
+        let menu = OpenMenu(rig, status)
+        switch before {
+        case .tryAgain:
+            try menu.click("Try Again…")
+            try menu.click("Try Again…")
+            #expect(menu.shown.isEmpty)
+        case .tryAgainInSettings:
+            // Whichever read ends first answers for the last press: the menu's.
+            status.tryDownloadAgain(in: .settings)
+            try menu.click("Try Again…")
+            #expect(menu.shown.isEmpty)
+        case .offAndNewRecordings:
+            try menu.click("Try Again…")
+            try menu.click("Off")
+            try menu.click("New Recordings")
+            #expect(menu.shown == [Self.terms], "New Recordings asks at once")
+        }
+        await menu.readsEnded()
+        #expect(menu.shown == [Self.terms])
+        #expect(status.step == StemsStep(place: .window, kind: Self.terms))
+        #expect(rig.downloader.started == 1)
     }
 }

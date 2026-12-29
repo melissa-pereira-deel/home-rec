@@ -39,7 +39,7 @@ struct DisconnectedMicrophoneTests {
             installLocation: MockInstallLocationProviding(), defaults: defaults,
             installNoticePresenter: {}, notificationCenter: NotificationCenter()
         )
-        let context = MenuBarController.context(for: viewModel, apps: nil, updaterIsUsable: true)
+        let context = MenuBarController.context(for: viewModel, apps: nil, updaterIsUsable: true, stems: nil)
         return try #require(OverflowMenu.captureSourceEntries(context).compactMap { entry in
             if case .submenu(let submenu) = entry, submenu.id == "sourceMicrophone" { return submenu }
             return nil

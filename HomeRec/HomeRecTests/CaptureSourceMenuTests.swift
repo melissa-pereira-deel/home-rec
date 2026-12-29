@@ -308,7 +308,7 @@ struct CaptureSourceMenuTests {
     @Test("The NSMenu tree mirrors the builder, recursing into submenus")
     func nsMenuTreeMatchesBuilder() throws {
         let context = context(selected: .app(bundleID: "com.spotify.client"), apps: apps)
-        let menu = OverflowMenu.makeNSMenu(context)
+        let menu = OverflowMenu.makeNSMenu(context, onStems: { _ in })
 
         let perApp = try #require(
             menu.items.first { $0.identifier?.rawValue == OverflowMenu.perAppItemIdentifier }
@@ -329,7 +329,8 @@ struct CaptureSourceMenuTests {
     @Test("Disabled rows carry no action, so AppKit cannot re-enable them")
     func disabledRowsHaveNoAction() throws {
         let menu = OverflowMenu.makeNSMenu(
-            context(selected: .app(bundleID: "com.ableton.live"), apps: [], selectedAppName: "Ableton Live")
+            context(selected: .app(bundleID: "com.ableton.live"), apps: [], selectedAppName: "Ableton Live"),
+            onStems: { _ in }
         )
         let perApp = try #require(
             menu.items.first { $0.identifier?.rawValue == OverflowMenu.perAppItemIdentifier }

@@ -133,7 +133,7 @@ struct StemsMenuEntriesTests {
     @Test("The menu itself has the same rows, ticks and grey rows, and the tooltip", arguments: states)
     func menuItems(_ state: State) throws {
         let context = OverflowContext(stems: state.stems)
-        let menu = OverflowMenu.makeNSMenu(context)
+        let menu = OverflowMenu.makeNSMenu(context, onStems: { _ in })
         #expect(MenuOutline.lines(menu) == MenuOutline.lines(OverflowMenu.entries(context)))
 
         let item = try #require(menu.items.first { $0.identifier?.rawValue == "stems" })
@@ -199,7 +199,6 @@ struct StemsMenuEntriesTests {
         #expect(rig.status.menuSnapshot == expected)
         let context = MenuBarController.context(for: rig.recorder, apps: nil, updaterIsUsable: true, stems: rig.status)
         #expect(context.stems == expected)
-        #expect(MenuBarController.context(for: rig.recorder, apps: nil, updaterIsUsable: true).stems == nil)
     }
 
     @Test("A model that is here needs no terms, and one that is gone from the host no Try Again")

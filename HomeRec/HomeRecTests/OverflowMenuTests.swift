@@ -58,7 +58,7 @@ struct OverflowMenuTests {
     @Test("NSMenu renders exactly the shared entries, in order, separators included")
     func nsMenuMatchesEntries() {
         let context = recordingContext
-        let items = OverflowMenu.makeNSMenu(context).items
+        let items = OverflowMenu.makeNSMenu(context, onStems: { _ in }).items
         let entries = OverflowMenu.entries(context)
 
         #expect(items.count == entries.count)
@@ -85,7 +85,7 @@ struct OverflowMenuTests {
 
     @Test("Every enabled NSMenu action item is wired to a target — no dead rows")
     func nsMenuItemsAreWired() {
-        let actionItems = OverflowMenu.makeNSMenu(recordingContext).items
+        let actionItems = OverflowMenu.makeNSMenu(recordingContext, onStems: { _ in }).items
             .filter { !$0.isSeparatorItem && $0.isEnabled && $0.submenu == nil }
         #expect(actionItems.isEmpty == false)
         // `NSMenuItem.target` does not retain, so a missing retain elsewhere would

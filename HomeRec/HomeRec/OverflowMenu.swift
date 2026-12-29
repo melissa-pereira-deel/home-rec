@@ -523,12 +523,12 @@ extension OverflowMenu {
     /// and once as a SwiftUI `Menu`, and parity between them was an assertion.
     /// It is now an identity.
     static func makeNSMenu() -> NSMenu {
-        makeNSMenu(OverflowContext())
+        makeNSMenu(OverflowContext(), onStems: { _ in })
     }
 
     static func makeNSMenu(
         _ context: OverflowContext,
-        onStems: @escaping @MainActor (StemsMenuClick) -> Void = { _ in }
+        onStems: @escaping @MainActor (StemsMenuClick) -> Void
     ) -> NSMenu {
         let menu = NSMenu()
         populate(menu, with: entries(context, onStems: onStems))
