@@ -39,6 +39,7 @@ class RecorderViewModel: ObservableObject {
     /// Only a successfully finalized take may be dragged into another app.
     @Published private var completedRecording: RecordingDrag?
     @Published var permissionStatus: PermissionStatus = .notDetermined
+    let inputLevel = InputLevelMonitor()
     @Published var waveformSamples: [Float] = Array(repeating: 0, count: 200)
     /// Publish the effective folder and preference together. A disconnected
     /// drive changes where we save without clearing the chosen folder.
@@ -286,6 +287,7 @@ class RecorderViewModel: ObservableObject {
     /// window is about to appear, and `true` forever after even with every real
     /// window closed. Both answers are wrong at the moment they matter.
     private(set) var visibleWindowCount = 0
+    private var deviceObservers: [NSObjectProtocol] = []
     private var launchNoticeObserver: NSObjectProtocol?
     private var driveObservers: [NSObjectProtocol] = []
     /// Injected so tests get their own activation notifications. `.default` is
@@ -367,6 +369,16 @@ class RecorderViewModel: ObservableObject {
         self.controller.onWriteError = { [weak self] reason in
             self?.handleWriteFailure(reason)
         }
+        // The device list is external to SwiftUI. Invalidate the idle status
+        // when a microphone changes, even if the user never opens the menu.
+        deviceObservers = [AVCaptureDevice.wasConnectedNotification, AVCaptureDevice.wasDisconnectedNotification].map { name in
+            notificationCenter.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, case .mic = self.audioSource.selectedSource else { return }
+                    self.objectWillChange.send()
+                }
+            }
+        }
         // Re-probe permission whenever the app regains focus, so granting Screen
         // Recording in System Settings takes effect without a relaunch (BL-040).
         // The watcher consumes a single return from an intentional visit.
@@ -435,6 +447,7 @@ class RecorderViewModel: ObservableObject {
     /// a nonisolated `deinit` is an error in the Swift 6 language mode. They
     /// were registered on the main actor, so that is where they are removed.
     isolated deinit {
+        deviceObservers.forEach(notificationCenter.removeObserver)
         if let activationObserver {
             notificationCenter.removeObserver(activationObserver)
         }
@@ -595,11 +608,11 @@ class RecorderViewModel: ObservableObject {
         }
 
         do {
-            // Wire waveform callback
+            // Subscribe before capture can deliver the first buffer. Published
+            // replays its cached value on subscription, which predates this take.
+            inputLevel.start($waveformSamples.dropFirst())
             controller.onWaveformData = { [weak self] samples in
-                Task { @MainActor in
-                    self?.waveformSamples = samples
-                }
+                self?.waveformSamples = samples
             }
             // Before the await: the format picker is not locked by state, so
             // the format must be read in the same turn the controller reads it.
@@ -891,11 +904,8 @@ class RecorderViewModel: ObservableObject {
             // there, but can for a value restored from a much older build.
             return audioSource.knownAppName(forBundleID: bundleID) ?? bundleID
         case .mic(let deviceUID):
-            // Devices are enumerable at any time without a prompt, so unlike an
-            // app name this never has to fall back to a raw identifier in
-            // practice — only if the device was unplugged.
-            return audioSource.availableInputDevices()
-                .first { $0.uid == deviceUID }?.name ?? "Microphone"
+            // Validation cached the live name. Avoid discovery at the waveform rate.
+            return audioSource.knownInputDeviceName(forUID: deviceUID) ?? "Microphone"
         }
     }
 
@@ -1229,6 +1239,7 @@ class RecorderViewModel: ObservableObject {
                 """)
             return
         }
+        if next != .recording && next != .starting { inputLevel.stop() }
         state = next
         refreshLastRecording()
         if presentingError, case .error(let recorderError) = next {
@@ -1355,6 +1366,11 @@ class RecorderViewModel: ObservableObject {
             // Naming the source here also pre-announces the failure that
             // `AudioSourceManager.validate()` would otherwise only raise *after*
             // the user commits to a click.
+            if case .mic(let uid) = audioSource.selectedSource {
+                let mic = audioSource.inputDeviceStatus(forUID: uid)
+                let name = mic.name ?? "Microphone"
+                return mic.isConnected ? "Ready to record \(name)" : "\(name) isn’t connected"
+            }
             if let name = captureSourceName { return "Ready to record \(name)" }
             return "Play something, then hit record"
         }

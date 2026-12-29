@@ -84,6 +84,35 @@ struct CaptureSourceMenuTests {
         #expect(shape(none) == shape(many))
     }
 
+    @Test("Every kind of source has a row of its own, checked when that kind is selected")
+    func everyKindHasItsOwnRow() {
+        // Counted against `allCases`, never against a written-out number: a kind
+        // the app can record but the menu doesn't offer is the gap this closes.
+        let selections: [AudioSource] = [
+            .systemAll, .app(bundleID: "com.ableton.live"), .mic(deviceUID: "USB:Scarlett")
+        ]
+        // Fails when a kind is added and this list is not, so the loop below
+        // can't quietly stop covering every kind.
+        #expect(selections.map(\.kind) == AudioSourceKind.allCases)
+
+        var checkedRows: [String] = []
+        for selected in selections {
+            let rows = OverflowMenu.captureSourceEntries(
+                context(selected: selected, apps: apps, devices: devices)
+            ).compactMap { entry -> (id: String, isChecked: Bool)? in
+                switch entry {
+                case .action(let row):  return (row.id, row.isChecked)
+                case .submenu(let row): return (row.id, row.isChecked)
+                case .separator, .sectionHeader, .disabledNotice: return nil
+                }
+            }
+            #expect(rows.count == AudioSourceKind.allCases.count)
+            checkedRows += rows.filter(\.isChecked).map(\.id)
+        }
+        #expect(checkedRows.count == selections.count)
+        #expect(Set(checkedRows).count == selections.count)
+    }
+
     @Test("Section header is passed in sentence case for the system to style")
     func headerIsNotPreUppercased() {
         #expect(headers(OverflowMenu.captureSourceEntries(context())) == ["Capture Source"])
@@ -388,6 +417,8 @@ final class CountingAudioSourceProviding: AudioSourceProviding {
     func knownAppName(forBundleID bundleID: String) -> String? {
         knownNames[bundleID]
     }
+
+    func knownInputDeviceName(forUID uid: String) -> String? { nil }
 }
 
 // MARK: - Microphone rows (BL-130)
