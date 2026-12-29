@@ -119,8 +119,8 @@ struct StemsSettingsSectionPopoverTests {
         let live = LivePopover(rig)
         defer { live.tearDown() }
         try await live.open()
-        rig.status.chooseOn()
-        #expect(rig.status.settings.spokenValue?.contains("Download available") == true)
+        rig.status.chooseOn(in: .settings)
+        #expect(rig.status.settings(in: .settings).spokenValue?.contains("Download available") == true)
 
         switch closing {
         case .gear: try await live.pressGear()
@@ -128,7 +128,7 @@ struct StemsSettingsSectionPopoverTests {
         case .clickOutside: live.popover?.performClose(nil)
         case .takeBegins: live.switches.showsGear = false
         }
-        await waitUntil("consent to close") { rig.status.settings == .off }
+        await waitUntil("consent to close") { rig.status.step == nil }
         await waitUntil("the popover to close") { live.popover?.isShown != true }
     }
 
@@ -155,7 +155,7 @@ struct StemsSettingsSectionPopoverTests {
             return try #require(live.content?.window?.frame.height)
         }
 
-        let consent = try await watch { rig.status.chooseOn() }
+        let consent = try await watch { rig.status.chooseOn(in: .settings) }
         #expect(consent > height + 100)
         let downloading = try await watch { rig.status.confirmDownload() }
         #expect(downloading == height + 28)

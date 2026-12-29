@@ -181,7 +181,7 @@ struct StemsFocusTests {
         defer { shown.close() }
         #expect(await shown.focus(controlAt: try #require(shown.element(StemsCopy.tryAgain)).frame))
         await shown.pressSpace()
-        await waitUntil("the question") { if case .consent = status.settings { true } else { false } }
+        await waitUntil("the question") { if case .consent = status.settings(in: .settings) { true } else { false } }
         await shown.update()
         #expect(shown.focusedButton != nil)
     }
