@@ -216,8 +216,8 @@ struct StemsExampleModelTests {
     }
 
     private func pressDownload(_ rig: StemsAppRig) {
-        rig.components.status.chooseOn()
-        guard case .consent(let consent) = rig.components.status.settings else {
+        rig.components.status.chooseOn(in: .settings)
+        guard case .consent(let consent) = rig.components.status.settings(in: .settings) else {
             Issue.record("no terms")
             return
         }
