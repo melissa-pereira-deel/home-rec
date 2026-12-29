@@ -107,6 +107,14 @@ nonisolated enum ShippedModels {
                 """)
         }
 
+        for id in catalog.revokedModelIDs.sorted() where !shipped.contains(where: { $0.id == id }) {
+            problems.append("""
+                "\(id)" is in revokedModelIDs, but no model with that id is in the list of what has shipped. Is it \
+                mistyped? Then the model that was meant would stay on people's Macs. Only a shipped model has to be \
+                withdrawn.
+                """)
+        }
+
         if !isShipping, !shipped.isEmpty {
             let names = shipped.map(\.reference).joined(separator: ", ")
             let ids = Set(shipped.map(\.id)).sorted().map { "\"\($0)\"" }.joined(separator: ", ")

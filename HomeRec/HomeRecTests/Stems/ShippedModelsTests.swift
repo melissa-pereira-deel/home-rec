@@ -85,7 +85,15 @@ struct ShippedModelsTests {
         #expect(try #require(found.first).contains("is not withdrawn"))
         #expect(try #require(found.first).contains(#"Add "first" to revokedModelIDs"#))
         #expect(problems([], revoked: ["first"]) == [], "the way to turn Stems back")
-        #expect(problems([], revoked: ["another"]).count == 1)
+    }
+
+    @Test("Only a model that has shipped can be withdrawn, so a mistyped id is a problem", arguments: [false, true])
+    func withdrawnButNeverShipped(isShipping: Bool) throws {
+        let found = problems([], revoked: ["frist"], shipped: [], isShipping: isShipping)
+        #expect(found.count == 1)
+        #expect(try #require(found.first).hasPrefix(#""frist" is in revokedModelIDs, but no model with that id is in the list"#))
+        #expect(problems([], revoked: ["first", "frist"]).count == 1)
+        #expect(problems([], revoked: ["frist"]).count == 2, "and the one that was meant is still not withdrawn")
     }
 
     @Test("A second entry is a problem, also when it is in the list")
