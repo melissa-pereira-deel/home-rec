@@ -175,7 +175,7 @@ struct StemsWiringTests {
 
         let take = try await rig.recordTake()
         await settle()
-        #expect(!rig.queue.isLoaded && !rig.models.isStateKnown)
+        #expect(!rig.queue.hasReadFile && !rig.models.isStateKnown)
         #expect(rig.components.machinePolicy == nil)
 
         let job = StemJob(id: UUID(), takePath: take.path, identity: FileIdentity(atPath: take.path), formatRawValue: "wav",
@@ -185,7 +185,7 @@ struct StemsWiringTests {
         // There is no model here to run it with, which only a queue that has
         // read the job has anything to say about.
         await waitUntil("the other copy's last write") { rig.queue.lastOutcome?.reason == "model" }
-        #expect(rig.queue.isLoaded && rig.models.isStateKnown)
+        #expect(rig.queue.hasReadFile && rig.models.isStateKnown)
     }
 
     @Test("With Stems off, nothing waits for another copy, and no lock or folder is made")
@@ -303,15 +303,21 @@ struct StemsModelWiringTests {
         rig.defaults.removeObject(forKey: StemsFeature.devArchivePathDefaultsKey)
         rig.defaults.removeObject(forKey: StemsFeature.devArchiveSHA256DefaultsKey)
         try FileManager.default.removeItem(at: rig.modelsFolder.appending(path: "local"))
+        // The recordings never answer either, and nothing here waits for them.
         rig.files.hold()
+        let (sweeps, reads) = (rig.files.sweeps.count, rig.files.identityReadCount)
 
         rig.compose()
+        rig.queue.holdWrites()
         rig.delegate.connectStems(to: rig.recorder)
         await waitUntil("the store's answer") { rig.models.state == .unavailable && rig.models.isStateKnown }
         await settle()
-        #expect(!rig.queue.isLoaded, "the queue's file was to be read after the store's answer")
-        rig.files.release()
-        await waitUntil("the queue to be cleared") { rig.queue.isLoaded && rig.queue.jobs.isEmpty }
+        #expect(rig.queue.isEnabled, "the queue's file was to be read after the store's answer")
+        rig.queue.releaseWrites()
+        await waitUntil("the queue to be cleared") { !rig.queue.isEnabled && rig.queue.jobs.isEmpty }
+        // Off by now, so no folder of the user's is looked into any more.
+        await waitUntil("the rest of the launch") { rig.queue.isLoaded }
+        #expect(rig.files.sweeps.count == sweeps && rig.files.identityReadCount == reads)
 
         #expect(!rig.queue.isEnabled)
         #expect(rig.queue.lastOutcome?.reason == "model")

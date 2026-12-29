@@ -298,11 +298,13 @@ final class StemsComponents {
         models.start()
         runner.start()
         Task(priority: .utility) { [weak self, queue] in
-            await queue.load()
+            await queue.readFile()
             self?.applyModelState()
             // The preference may just have been taken back, which nothing else
             // tells Settings in the same turn.
             self?.status.refresh()
+            // Last, because it may never return: it asks the user's folders.
+            await queue.checkJobs()
         }
     }
 
@@ -373,7 +375,7 @@ final class StemsComponents {
     /// for the wrong reason. Nothing is lost meanwhile: an unread queue starts
     /// no attempt, and refuses takes itself when no model is here or on its way.
     private func applyModelState() {
-        guard queue.isLoaded, models.isStateKnown else { return }
+        guard queue.hasReadFile, models.isStateKnown else { return }
         switch models.state {
         case .notInstalled, .unavailable:
             // The queue first, for the right reason in its log.

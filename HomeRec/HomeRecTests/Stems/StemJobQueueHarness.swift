@@ -21,13 +21,15 @@ import AVFoundation
 /// threads, so its state is behind a lock. `hold()` makes identity reads
 /// (and the sweep of listed folders) wait, as a hung network volume would, until `release()`; `holdHeaders()`
 /// does the same to header reads alone, as a file iCloud has evicted would,
-/// whose `stat` answers at once and whose contents don't. A call on the
+/// whose `stat` answers at once and whose contents don't, and `holdSweeps()` to
+/// the listing of folders, as an unanswered request for access does. A call on the
 /// main thread never waits; it is counted, so a test can fail on it instead
 /// of hanging the test host.
 nonisolated final class FileSystemProbe: @unchecked Sendable {
     private let condition = NSCondition()
     private var held = false
     private var headersHeld = false
+    private var sweepsHeld = false
     private var identityReads = 0
     private var headerReads = 0
     private var unfinalized: Set<String> = []
@@ -62,11 +64,13 @@ nonisolated final class FileSystemProbe: @unchecked Sendable {
 
     func hold() { condition.withLock { held = true } }
     func holdHeaders() { condition.withLock { headersHeld = true } }
+    func holdSweeps() { condition.withLock { sweepsHeld = true } }
 
     func release() {
         condition.withLock {
             held = false
             headersHeld = false
+            sweepsHeld = false
             condition.broadcast()
         }
     }
@@ -134,8 +138,9 @@ nonisolated final class FileSystemProbe: @unchecked Sendable {
             },
             sweep: { [self] directories, excluding in
                 condition.withLock {
-                    _ = noteCall()
+                    let isOnMain = noteCall()
                     sweepCalls.append((directories, excluding))
+                    if !isOnMain { while sweepsHeld { condition.wait() } }
                 }
                 if usesLiveSweep { StemQueueFileSystem.live.sweep(directories, excluding) }
             },

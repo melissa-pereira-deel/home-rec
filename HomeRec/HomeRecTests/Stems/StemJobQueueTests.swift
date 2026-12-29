@@ -665,6 +665,151 @@ struct StemJobQueueTests {
         #expect(try h.readQueueFile().jobs.map(\.takePath) == [new.path])
     }
 
+    /// What a launch asks of the user's folders, and what may never answer: a
+    /// hung share, or macOS asking for access to a folder and nobody replying.
+    enum HungLook: CaseIterable, Sendable {
+        case takes, folders
+
+        func hold(_ probe: FileSystemProbe) {
+            switch self {
+            case .takes: probe.hold()
+            case .folders: probe.holdSweeps()
+            }
+        }
+        func hasBegun(_ probe: FileSystemProbe, after reads: Int, _ sweeps: Int) -> Bool {
+            switch self {
+            case .takes: probe.identityReadCount > reads
+            case .folders: probe.sweeps.count > sweeps
+            }
+        }
+    }
+
+    @Test("While a look at the takes or folders hangs, the jobs in the file count and Off drops them for good; none runs",
+          arguments: HungLook.allCases)
+    func offWhileTheLaunchHangs(_ look: HungLook) async throws {
+        let h = try StemJobQueueHarness()
+        defer { h.cleanUp() }
+        let seed = await h.makeLoadedQueue()
+        for _ in 0..<2 { try await h.finalizeNewTake(into: seed) }
+        let folder = try h.makeTempFolder()
+        try h.writeQueueFile(StemQueueFile(jobs: seed.jobs, pendingCleanup: [folder.path]))
+        let (reads, sweeps) = (h.probe.identityReadCount, h.probe.sweeps.count)
+
+        let queue = h.makeQueue()
+        let runner = SpyStemJobRunner()
+        queue.runner = runner
+        look.hold(h.probe)
+        let load = Task { await queue.load() }
+        await waitUntil("the look") { look.hasBegun(h.probe, after: reads, sweeps) }
+        await settle()
+        #expect(queue.unfinishedJobs.count == 2)
+        #expect(await queue.nextJobForAttempt() == nil)
+        if let job = queue.jobs.first { #expect(queue.beginAttempt(jobID: job.id) == nil) }
+        #expect(runner.runnableCount == 0)
+
+        queue.setEnabled(false)
+        #expect(queue.jobs.isEmpty)
+        // On disk too, before anything answers: the app may quit first. What it
+        // has to clean up is still listed.
+        await queue.store.flush()
+        #expect(try h.readQueueFile().jobs.isEmpty)
+        #expect(try h.readQueueFile().pendingCleanup == [folder.path])
+
+        // On again, with a new recording: the late answer brings back no other.
+        queue.setEnabled(true)
+        let new = try h.makeTakeFile()
+        queue.takeDidFinalize(h.take(at: new))
+        h.probe.release()
+        await load.value
+        await queue.waitUntilSettled()
+        #expect(queue.jobs.map(\.takePath) == [new.path])
+        #expect(try h.readQueueFile().jobs.map(\.takePath) == [new.path])
+        #expect(try h.readQueueFile().lastOutcome?.reason == "off")
+        #expect(runner.runnableCount > 0)
+        #expect(h.probe.mainThreadCallCount == 0)
+    }
+
+    @Test("What the look at the takes drops lowers the number, and what the user dropped meanwhile stays dropped")
+    func theLaunchScanLowersTheNumber() async throws {
+        let h = try StemJobQueueHarness()
+        defer { h.cleanUp() }
+        let seed = await h.makeLoadedQueue()
+        var takes: [URL] = []
+        for _ in 0..<3 { takes.append(try await h.finalizeNewTake(into: seed)) }
+        try FileManager.default.removeItem(at: takes[0])
+        let reads = h.probe.identityReadCount
+
+        let queue = h.makeQueue()
+        h.probe.hold()
+        let load = Task { await queue.load() }
+        await waitUntil("the look") { h.probe.identityReadCount > reads }
+        await settle()
+        #expect(queue.unfinishedJobs.count == 3)
+        queue.cancel(mix: takes[1])
+        #expect(queue.unfinishedJobs.count == 2)
+
+        h.probe.release()
+        await load.value
+        #expect(queue.jobs.map(\.takePath) == [takes[2].path])
+        #expect(queue.unfinishedJobs.count == 1)
+        await queue.waitUntilSettled()
+        #expect(try h.readQueueFile().jobs.map(\.takePath) == [takes[2].path])
+        // The user's own ✕ is the newer news.
+        #expect(queue.lastOutcome?.reason == "user")
+    }
+
+    /// Show in Finder would select a folder that may be gone.
+    @Test("Finished stems from an earlier launch are shown once their folder has been looked at")
+    func finishedStemsAreShownOnceSeen() async throws {
+        let h = try StemJobQueueHarness()
+        defer { h.cleanUp() }
+        let seed = await h.makeLoadedQueue()
+        let take = try await h.finalizeNewTake(into: seed)
+        let attempt = try #require(seed.beginAttempt(jobID: seed.jobs[0].id))
+        seed.finishAttempt(attempt, with: .done(folder: h.saveDirectory))
+        await seed.waitUntilSettled()
+        let reads = h.probe.identityReadCount
+
+        let queue = h.makeQueue()
+        h.probe.hold()
+        let load = Task { await queue.load() }
+        await waitUntil("the look") { h.probe.identityReadCount > reads }
+        await settle()
+        #expect(queue.status(for: take) == .none)
+        #expect(queue.unfinishedJobs.isEmpty)
+        h.probe.release()
+        await load.value
+        #expect(queue.status(for: take) == .done(folder: h.saveDirectory))
+    }
+
+    /// A drive that comes back asks again about recordings without an identity.
+    /// One from the file is the launch's to judge, by when its file was made.
+    @Test("A drive that comes during the launch scan has no job of the file judged by less")
+    func aDriveDuringTheLaunchScan() async throws {
+        let h = try StemJobQueueHarness()
+        defer { h.cleanUp() }
+        let take = try h.makeTakeFile()
+        // From a build that didn't say which file the recorder made, and older
+        // than the file that is there now.
+        let job = StemJob(id: UUID(), takePath: take.path, identity: nil, file: nil,
+                          formatRawValue: AudioFormat.wav.rawValue, enqueuedAt: Date(timeIntervalSinceNow: -3600),
+                          attempts: 0, phase: .queued, gain: nil)
+        try h.writeQueueFile(StemQueueFile(jobs: [job], pendingCleanup: []))
+        let sweeps = h.probe.sweeps.count
+
+        let queue = h.makeQueue()
+        h.probe.holdSweeps()
+        let load = Task { await queue.load() }
+        await waitUntil("the look") { h.probe.sweeps.count > sweeps }
+        await settle()
+        await queue.drivesDidChange()
+        await queue.waitUntilSettled()
+        #expect(queue.jobs.allSatisfy { $0.identity == nil })
+        h.probe.release()
+        await load.value
+        #expect(queue.jobs.isEmpty)
+    }
+
     // MARK: - Stems off and the model
 
     @Test("Stems off stops the attempt, clears every job, and turning it on resurrects none")

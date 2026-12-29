@@ -458,8 +458,9 @@ final class StemsStatusModel {
     private func refreshSettings() {
         let isWanted = preference.isOn()
         // While Stems is on, not before the queue has read its jobs either: Off
-        // would drop them without a word.
-        let state = models.isStateKnown && (!isWanted || queue.isLoaded) ? models.state : nil
+        // would drop them without a word. Only the file: looking at the takes
+        // themselves can take for ever.
+        let state = models.isStateKnown && (!isWanted || queue.hasReadFile) ? models.state : nil
         let count = queue.unfinishedJobs.count
         if count != unfinishedCount { unfinishedCount = count }
         // Nothing left to ask, and the question must not come back later.

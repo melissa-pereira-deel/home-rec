@@ -398,12 +398,12 @@ struct StemsStatusModelWiringTests {
         try await rig.recordTake()
         try await rig.recordTake()
         await rig.startNextLaunch()
-        rig.files.hold()
         rig.compose()
+        // The file itself: its reads wait their turn behind its writes.
+        rig.queue.holdWrites()
         rig.delegate.connectStems(to: rig.recorder)
         await waitUntil("the store to be read") { rig.models.isStateKnown }
         await settle()
-        #expect(!rig.queue.isLoaded)
         #expect(rig.status.settings == .notKnownYet)
         for place in StemsPlace.allCases {
             rig.status.chooseOff(in: place)
@@ -413,14 +413,43 @@ struct StemsStatusModelWiringTests {
         #expect(rig.status.step == nil)
         #expect(rig.storedPreference == true && rig.queue.isEnabled)
 
-        rig.files.release()
+        rig.queue.releaseWrites()
         await waitUntil("the queue") { rig.status.settings.isOn == true }
-        #expect(rig.queue.isLoaded)
         rig.status.chooseOff(in: .window)
         #expect(rig.status.step == StemsStep(place: .window, kind: .offQuestion))
         #expect(rig.status.unfinishedCount == 2)
         rig.status.confirmOff()
         #expect(rig.status.settings == .off && rig.queue.jobs.isEmpty)
+    }
+
+    /// A hung share, or a request for access to the folder that nobody answers.
+    @Test("While the launch waits for the recordings or their folder, Off asks with the right number, and works",
+          arguments: StemJobQueueTests.HungLook.allCases)
+    func offWhileTheLaunchHangs(_ look: StemJobQueueTests.HungLook) async throws {
+        let rig = try await rigWithStemsOn()
+        defer { Task { await rig.tearDown() } }
+        try await rig.recordTake()
+        try await rig.recordTake()
+        await rig.startNextLaunch()
+        look.hold(rig.files)
+        rig.compose()
+        rig.delegate.connectStems(to: rig.recorder)
+        await waitUntil("Settings to know") { rig.status.settings.isOn == true }
+        #expect(!rig.queue.isLoaded)
+        rig.status.chooseOff(in: .settings)
+        #expect(rig.status.step == StemsStep(place: .settings, kind: .offQuestion))
+        #expect(rig.status.unfinishedCount == 2)
+        rig.status.confirmOff()
+        #expect(rig.status.settings == .off && rig.storedPreference == false)
+        #expect(rig.queue.jobs.isEmpty)
+
+        rig.files.release()
+        await waitUntil("the answers") { rig.queue.isLoaded }
+        await rig.queue.waitUntilSettled()
+        #expect(rig.queue.jobs.isEmpty && rig.status.unfinishedCount == 0)
+        #expect(try rig.readQueueFile().jobs.isEmpty)
+        #expect(rig.models.isModelInstalled)
+        #expect(rig.files.mainThreadCallCount == 0)
     }
 
     @Test("Off drops the jobs and keeps the model; On again asks nothing and brings no job back")
