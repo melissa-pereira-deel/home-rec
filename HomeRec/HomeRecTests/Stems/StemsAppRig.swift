@@ -62,6 +62,10 @@ final class StemsAppRig {
     var offer: DownloadHarness?
     private(set) var devLines: [String] = []
     private(set) var openedURLs: [URL] = []
+    /// What VoiceOver was given to say with no window open, over all launches.
+    private(set) var announced: [String] = []
+    /// False once another app has come forward.
+    var isAppActive = true
 
     // One set per launch.
     private(set) var clock = ManualPollClock()
@@ -119,6 +123,8 @@ final class StemsAppRig {
         environment.predictionCall = predictions?.call
         environment.registerDiagnostics = { [weak self] in self?.diagnostics = $0 }
         environment.openURL = { [weak self] in self?.openedURLs.append($0) }
+        environment.isAppActive = { [weak self] in self?.isAppActive ?? false }
+        environment.announce = { [weak self] in self?.announced.append($0) }
         environment.devLog = { [weak self] in self?.devLines.append($0) }
         return environment
     }

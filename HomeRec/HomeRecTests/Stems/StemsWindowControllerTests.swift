@@ -507,9 +507,11 @@ private final class StemsWindowRig {
         var isOn = false
         var writes: [Bool] = []
         var canSplitStems = true
+        var announced: [String] = []
     }
 
     var preferenceWrites: [Bool] { choice.writes }
+    var announced: [String] { choice.announced }
     var canSplitStems: Bool {
         get { choice.canSplitStems }
         set { choice.canSplitStems = newValue }
@@ -526,7 +528,8 @@ private final class StemsWindowRig {
         status = StemsStatusModel(
             models: settings.models, queue: jobs,
             preference: .init(isOn: { choice.isOn }, set: { choice.isOn = $0; choice.writes.append($0) }),
-            canSplitStems: { choice.canSplitStems }, openURL: { _ in }
+            canSplitStems: { choice.canSplitStems }, openURL: { _ in },
+            isAppActive: { true }, announce: { choice.announced.append($0) }
         )
         status.follow(lastRecording: Empty<URL?, Never>())
         status.refresh()

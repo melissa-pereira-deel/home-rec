@@ -45,7 +45,9 @@ private final class LineRig {
             models: models, queue: queue,
             preference: StemsStatusModel.Preference(isOn: { true }, set: { _ in }),
             canSplitStems: { answers.canSplitStems },
-            openURL: { _ in Issue.record("nothing here opens a page") }
+            openURL: { _ in Issue.record("nothing here opens a page") },
+            isAppActive: { true },
+            announce: { Issue.record("announced: \($0)") }
         )
         status.follow(lastRecording: lastRecording)
         lastRecording.send(url)

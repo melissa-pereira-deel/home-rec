@@ -56,7 +56,9 @@ final class StemsStatusLineRig {
             queue: queue,
             preference: StemsStatusModel.Preference(isOn: { true }, set: { _ in }),
             canSplitStems: { true },
-            openURL: { _ in Issue.record("the line opens no page") }
+            openURL: { _ in Issue.record("the line opens no page") },
+            isAppActive: { true },
+            announce: { Issue.record("announced: \($0)") }
         )
         status.follow(lastRecording: recorder.$lastRecordingURL)
         await queue.load()

@@ -177,9 +177,15 @@ final class StemsSettingsRig {
         var isQuitting = false
         var preferenceWrites: [Bool] = []
         var openedURLs: [URL] = []
+        var isAppActive = true
+        var announced: [String] = []
     }
 
     var openedURLs: [URL] { answers.openedURLs }
+    /// What VoiceOver was given to say with no window open.
+    var announced: [String] { answers.announced }
+    /// False once another app has come forward.
+    var isAppActive: Bool { get { answers.isAppActive } set { answers.isAppActive = newValue } }
     var isOn: Bool { answers.isOn }
     /// What the recorder says once Quit has begun to close its file.
     var isQuitting: Bool { get { answers.isQuitting } set { answers.isQuitting = newValue } }
@@ -230,7 +236,8 @@ final class StemsSettingsRig {
                 answers.preferenceWrites.append($0)
                 queue.setEnabled($0)
             }),
-            canSplitStems: { answers.canSplitStems }, openURL: { answers.openedURLs.append($0) }
+            canSplitStems: { answers.canSplitStems }, openURL: { answers.openedURLs.append($0) },
+            isAppActive: { answers.isAppActive }, announce: { answers.announced.append($0) }
         )
     }
 

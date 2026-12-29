@@ -88,6 +88,11 @@ struct StemsEnvironment {
     }
     /// Opens the model's terms, for the user who asked to read them.
     var openURL: @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) }
+    /// Whether Home Rec is the app in front.
+    var isAppActive: @MainActor () -> Bool = { NSApp.isActive }
+    /// Has VoiceOver say something. The only way out for what Stems announces
+    /// with no window open.
+    var announce: @MainActor (String) -> Void = { StemsAnnouncement.say($0) }
     #if DEBUG
     /// Where the developer session writes its progress.
     var devLog: @MainActor (String) -> Void = StemsDevSession.writeToLog
@@ -121,7 +126,9 @@ final class StemsComponents {
             set: { [weak self] in self?.setStemsPreference($0) }
         ),
         canSplitStems: { [weak self] in self?.capability?.tier != nil },
-        openURL: environment.openURL
+        openURL: environment.openURL,
+        isAppActive: environment.isAppActive,
+        announce: environment.announce
     )
 
     private let environment: StemsEnvironment

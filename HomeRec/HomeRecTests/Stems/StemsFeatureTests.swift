@@ -253,6 +253,7 @@ struct StemsFeatureTests {
         window?.show()
         #expect(window?.window == nil && window?.isOpen != true)
         #expect(rig.offer?.server.requests.isEmpty != false)
+        #expect(rig.announced.isEmpty)
     }
 
     /// What a support report reads, and that it keeps nothing alive.

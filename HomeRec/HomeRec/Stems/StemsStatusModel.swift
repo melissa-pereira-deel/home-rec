@@ -425,6 +425,8 @@ final class StemsStatusModel {
     @ObservationIgnored private let preference: Preference
     @ObservationIgnored private let canSplitStems: @MainActor () -> Bool
     @ObservationIgnored private let openURL: @MainActor (URL) -> Void
+    @ObservationIgnored private let isAppActive: @MainActor () -> Bool
+    @ObservationIgnored private let announce: @MainActor (String) -> Void
 
     /// The recording on show.
     @ObservationIgnored private var take: URL?
@@ -439,6 +441,11 @@ final class StemsStatusModel {
     /// The model the user agreed to since launch. Try again asks no second time
     /// for it, and never starts any other without asking.
     @ObservationIgnored private var agreedTo: ModelEntry?
+    /// Both as in `StemsAnnouncement.Moment`.
+    @ObservationIgnored private var awaitsSetup = false
+    @ObservationIgnored private var hasBrowserClosedSettings = false
+    /// How things were when it was last decided whether to announce something.
+    @ObservationIgnored private var lastMoment = StemsAnnouncement.Moment()
     /// The job of the recording on show was last seen waiting or running.
     @ObservationIgnored private var isUnderWay = false
     @ObservationIgnored private var isSavedUnclaimed = false
@@ -447,12 +454,15 @@ final class StemsStatusModel {
     @ObservationIgnored private var subscriptions: Set<AnyCancellable> = []
 
     init(models: ModelManager, queue: StemJobQueue, preference: Preference,
-         canSplitStems: @escaping @MainActor () -> Bool, openURL: @escaping @MainActor (URL) -> Void) {
+         canSplitStems: @escaping @MainActor () -> Bool, openURL: @escaping @MainActor (URL) -> Void,
+         isAppActive: @escaping @MainActor () -> Bool, announce: @escaping @MainActor (String) -> Void) {
         self.models = models
         self.queue = queue
         self.preference = preference
         self.canSplitStems = canSplitStems
         self.openURL = openURL
+        self.isAppActive = isAppActive
+        self.announce = announce
     }
 
     /// Starts following the two objects and the recording on show.
@@ -502,6 +512,7 @@ final class StemsStatusModel {
         guard !isActing else { return }
         refreshSettings()
         refreshRecording()
+        announceNews()
     }
 
     private func refreshSettings() {
@@ -563,6 +574,27 @@ final class StemsStatusModel {
         refresh()
     }
 
+    // MARK: Announcing
+
+    /// Has VoiceOver say what is new since the last call. To be called after
+    /// every change of what a `Moment` holds, or a question that ends and is
+    /// asked again would look like one that stayed.
+    private func announceNews() {
+        var now = StemsAnnouncement.Moment(
+            settings: settings, awaitsSetup: awaitsSetup, step: step, unfinishedCount: unfinishedCount,
+            hasBrowserClosedSettings: hasBrowserClosedSettings
+        )
+        let news = StemsAnnouncement.due(from: lastMoment, to: now)
+        // Each is over once it has been told, or has ended some other way: the
+        // next setup and the next terms are news of their own.
+        awaitsSetup = now.isSetupGoingOn
+        hasBrowserClosedSettings = now.areTermsWaiting
+        now.awaitsSetup = awaitsSetup
+        now.hasBrowserClosedSettings = hasBrowserClosedSettings
+        lastMoment = now
+        for announcement in news { announce(announcement.words) }
+    }
+
     // MARK: The question
 
     /// The model whose terms are asked in `place`, if they are.
@@ -587,6 +619,7 @@ final class StemsStatusModel {
     func dismissStep(in place: StemsPlace) {
         guard step?.place == place else { return }
         step = nil
+        announceNews()
     }
 
     /// `place` closed, in whatever way. Its question ends with it, unanswered,
@@ -597,8 +630,17 @@ final class StemsStatusModel {
         guard let step, step.place == place else { return }
         if step.outlivesNextClose {
             self.step?.outlivesNextClose = false
+            // Not said to a user who closed Settings: Home Rec is still in front
+            // then. A turn later, because AppKit may close a popover before it
+            // calls the app inactive.
+            Task {
+                guard !isAppActive() else { return }
+                hasBrowserClosedSettings = true
+                announceNews()
+            }
         } else {
             self.step = nil
+            announceNews()
         }
     }
 
@@ -703,6 +745,7 @@ final class StemsStatusModel {
             let terms = StemsStep.Kind.terms(entry)
             guard terms.hasReason(with: models.state, unfinishedJobs: unfinishedCount) else { return }
             ask(terms, in: place)
+            announceNews()
             whenAsked?()
         }
     }
@@ -712,7 +755,11 @@ final class StemsStatusModel {
     func openTerms() {
         guard let step, case .terms(let entry) = step.kind, openPage(entry.licence.url) else { return }
         // The window stays open behind the browser, and has no close to outlive.
-        if step.place == .settings { self.step?.outlivesNextClose = true }
+        guard step.place == .settings else { return }
+        self.step?.outlivesNextClose = true
+        // Settings is on screen: the link is in it.
+        hasBrowserClosedSettings = false
+        announceNews()
     }
 
     /// "Terms", beside the name of the model in use.
@@ -737,6 +784,7 @@ final class StemsStatusModel {
         // Not the Off question: a download is no answer to that one.
         if case .terms = step?.kind { step = nil }
         agreedTo = entry
+        awaitsSetup = true
         preference.set(true)
     }
 
