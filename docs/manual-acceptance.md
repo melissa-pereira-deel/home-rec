@@ -899,11 +899,15 @@ repeated here.
   60 divided by it is how many seconds to record. At 0.02 that is 50 minutes, at 0.1 it
   is 10. Nobody has measured an M1 yet.
 - **Two long recordings are enough**, because an interrupted split starts again from the
-  beginning. Make the first for D and the split rows of F. Make the second just before C,
-  and record nothing after it: a failure is shown only for the newest recording.
+  beginning. Make the first for D and for quitting and the crash in F. Make the second just
+  before C, and record nothing after it: a failure is shown only for the newest recording.
+  The second Sparkle row of F needs one more.
 - **Order on the borrowed Mac:** "No request before Download" first, while there is no
   model. Then the rest of A → B → D → F → C → E. One day covers B and D, the two that
   decide about 8 GB Macs. All of A to F may take two. Write `NOT RUN` for what is left.
+  The last row of E really is the last.
+- **On your own Mac** the order is the same, with F's two Sparkle rows around it: 1.3.x →
+  1.4.0 before anything else, while Stems was never on, and the other one before E.
 
 Keep the evidence outside the repository:
 
@@ -927,12 +931,12 @@ APP_ID=com.mdebritto.HomeRec.debug; DATA=~/Library/Application\ Support/Home\ Re
 
 A new Terminal window has forgotten `EVID`, `APP_ID` and `DATA`: paste them again.
 
-At the end of the day, save what the app logged. No line names a file. Run no tests on
+At the end of each day, save what the app logged. No line names a file. Run no tests on
 that Mac before: their lines look the same.
 
 ```bash
 /usr/bin/log show --style compact --last 12h --predicate \
-  'subsystem == "com.mdebritto.homerec" AND category == "stems"' > "$EVID/stems.log"
+  'subsystem == "com.mdebritto.homerec" AND category == "stems"' > "$EVID/stems-$(date +%F).log"
 ```
 
 ### A. Only where it can run, and nothing before Download
@@ -980,17 +984,18 @@ under Show in Finder has gone. Copy the summary.
 - [ ] **Memory over the middle 80 %** is at most 200 MB apart: it doesn't grow
 - [ ] **Swap growth** and **highest swap** are under 500 MB, and the highest memory
       pressure isn't 4
-- [ ] **Five 3-minute recordings**, one after another: split in the order you made
-      them. Memory after the fifth is within 50 MB of memory after the first
+- [ ] **Five 3-minute recordings**, one after another, with the sampler running again and
+      another file name: split in the order you made them. Memory after the fifth is within
+      50 MB of memory after the first
 - [ ] **Heat:** record each `stems.pause … reason=thermal`. It can't be forced. If
       there was none, write "heat pause not seen on hardware"
 
 ### C. Low memory can't make a split repeat for ever
 
 A split that is stopped by low memory uses up one of its three attempts. So
-does a crash. Every other interruption gives the attempt back. `memory_pressure` pretends, and needs an
-administrator's password. On an 8 GB Mac use `warn`. With 16 GB or more, use
-`critical`: such a Mac ignores a warning.
+does a crash. Every other interruption gives the attempt back. `memory_pressure`
+pretends, and needs an administrator's password. On an 8 GB Mac use `warn`. With 16 GB
+or more, use `critical`: such a Mac ignores a warning.
 
 ```bash
 sudo memory_pressure -S -l warn -s 20
@@ -1017,13 +1022,17 @@ for the three recordings during a split.
       `scripts/stems/verify-continuity.sh --self-test` ends with SELF-TEST PASSED
 - [ ] **The control recording**, with no split running, is CLEAN. If it isn't, stop:
       the rest of D would prove nothing
-- [ ] **Three recordings during one long split**, early, in the middle and late. The split
-      starts again from the beginning after each, so wait until it is where you want it. Each
-      is CLEAN, and each has its own `stems.pause … reason=take` line
+- [ ] **Three recordings during one long split**, early, in the middle and late. First do
+      F's five quits with no split running. Then make the long recording. Run
+      `shasum -a 256` on it right after Stop, and keep the result for F. The split starts
+      again from the beginning after each of the three, so wait until it is where you want
+      it. Each is CLEAN, and each has its own `stems.pause … reason=take` line
+
+      *F needs this split unfinished.* Whenever you need time, and after the third
+      recording, unplug the charger or turn on Low Power Mode: the split waits. Undo that
+      when you go on
 - [ ] **The pause:** the largest `latency_ms` of those lines is at most 1000. If it is
       more and the recordings are CLEAN, the owner decides whether to accept it
-- [ ] **During the first setup:** a 2-minute recording that starts while the window
-      says "Setting up…" is CLEAN
 
 ### E. The recording is never touched
 
@@ -1054,13 +1063,17 @@ for the three recordings during a split.
       new 1-minute recording there still works. If the split finished first, the row wasn't
       tested: do it again with a longer recording and a larger image. Afterwards choose
       your own save folder again, eject the image, and delete `/tmp/hrstems.dmg`
+- [ ] **During the first setup.** Do this last, when nothing is waiting to be split:
+      deleting the model drops every waiting recording. Quit, move `Models` in `$DATA` to
+      the Trash, open the app and set up Stems again. (The Debug app does that by itself.)
+      While the window says "Setting up…", record the 2-minute sound, as in D. It is CLEAN
 
 ### F. Quitting and updating during a split
 
-- [ ] **Quitting stays quick.** Time it five times with no split running, and five
-      times during the long split of D: it starts again each time you open the app. The
-      slowest during a split is at most **1 second** longer than the slowest without one,
-      and the log has `stems.cancel … reason=quit`.
+- [ ] **Quitting stays quick.** Time it five times with no split running (do these
+      before you make D's long recording), and five times during the long split of D: it
+      starts again each time you open the app. The slowest during a split is at most
+      **1 second** longer than the slowest without one, and the log has `stems.cancel … reason=quit`.
       macOS asks once whether Terminal may control Home Rec: don't count that try.
 
       ```bash
@@ -1072,11 +1085,13 @@ for the three recordings during a split.
       split runs again
 - [ ] **It still finishes.** After D's three recordings, the five quits and the crash, let
       that split run. It ends in `stems.done`, because only the crash used up an attempt.
-      The recording is unchanged: compare `shasum -a 256` with the one from before D
+      The recording is unchanged: compare `shasum -a 256` with the one you kept in D
 - [ ] **1.3.x → 1.4.0 through Sparkle**, as in "N → N+1" above. Stems is off, and
       Split into Stems is in the menu
 - [ ] **1.4.0 → a newer build through Sparkle, with Stems on and a split running.**
-      Both are scratch builds of this source with different build numbers. Check:
+      Both are scratch builds of this source with different build numbers. In the older one,
+      set up Stems, unplug the charger, and make a long recording. When the update is ready
+      to install, plug the charger in, wait for the split to start, and install. Check:
       - [ ] the update doesn't wait for the split, and the log has
             `stems.cancel … reason=quit` at the time of the relaunch (the app doesn't tell
             an update from a quit)
