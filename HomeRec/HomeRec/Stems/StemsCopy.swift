@@ -22,6 +22,7 @@ nonisolated enum StemsCopy {
 
     /// Also the switch's spoken name.
     static let panelLabel = "Split new recordings into stems"
+    /// Also the tooltip of the menu's row.
     static let addsFiles = "Adds 4 files: vocals, drums, bass, other."
     /// Before the first download only. Afterwards it is in the switch's tooltip.
     static let noMicrophoneRecordings = "Microphone recordings aren't split."
@@ -45,9 +46,10 @@ nonisolated enum StemsCopy {
     static func licenseLink(_ license: String) -> String { "\(license), stated by the publisher" }
     static let terms = "Terms"
 
-    /// Shown and spoken.
+    /// Shown and spoken, and in the menu.
     static let downloadsAfterRecording = "Downloads after this recording"
     static func downloading(_ percent: StemsPercent) -> String { "Downloading \(percent.value)%" }
+    /// Also in the menu.
     static let settingUp = "Setting up…"
     /// Shown and spoken.
     static let downloadFailed = "Download failed"
@@ -159,14 +161,13 @@ nonisolated struct StemsPercent: Equatable, Sendable {
 // MARK: - The ••• menu
 
 /// The menu's own words, in title case like its other rows. A title that ends
-/// in "…" opens the small window.
+/// in "…" opens the small window. The words it shares with the panel are above.
 nonisolated extension StemsCopy {
     static let menuTitle = "Split into Stems"
     static let menuTitleDownloadFailed = "Split into Stems (download failed)"
     static let menuTitleNoConnection = "Split into Stems (no connection)"
     static let menuTitleNotEnoughSpace = "Split into Stems (not enough space)"
     static let menuTitleDownloadNotAvailable = "Split into Stems (download not available)"
-    static let menuTooltip = "Adds 4 files: vocals, drums, bass, other."
 
     static let menuOffAsks = "Off…"
     static let menuNewRecordings = "New Recordings"
@@ -175,6 +176,5 @@ nonisolated extension StemsCopy {
     static let menuTryAgainAsks = "Try Again…"
 
     static let menuDownloading = "Downloading…"
-    static let menuSettingUp = "Setting up…"
     static let menuNotKnownYet = "Checking whether a model is on this Mac."
 }

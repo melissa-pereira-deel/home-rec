@@ -72,7 +72,7 @@ extension OverflowMenu {
             .submenu(OverflowSubmenu(
                 id: "stems",
                 title: stems.title,
-                toolTip: StemsCopy.menuTooltip,
+                toolTip: StemsCopy.addsFiles,
                 isChecked: isOn,
                 isSourceRow: false,
                 entries: stemsRows(stems, onClick)
@@ -115,7 +115,7 @@ extension OverflowMenu {
             case .downloading:
                 return choice + [.separator, .disabledNotice(StemsCopy.menuDownloading)]
             case .settingUp:
-                return choice + [.separator, .disabledNotice(StemsCopy.menuSettingUp)]
+                return choice + [.separator, .disabledNotice(StemsCopy.settingUp)]
             case .failed(_, let asks):
                 return choice + [.separator, row(.tryAgain, asks ? StemsCopy.menuTryAgainAsks : StemsCopy.menuTryAgain)]
             }
