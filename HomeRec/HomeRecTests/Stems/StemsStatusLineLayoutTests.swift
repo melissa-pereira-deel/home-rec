@@ -154,6 +154,10 @@ struct StemsStatusLineLayoutTests {
         fill(nil)
         let empty = await size()
         fill(rig.status)
+        // The window stands in for an open popover.
+        let popover = NSPopover()
+        rig.status.follow(popover)
+        NotificationCenter.default.post(name: NSPopover.didShowNotification, object: popover)
         #expect(await size() == empty)
 
         try await rig.showTake(hasLongNames ? StemsStatusLineRig.longFileName : StemsStatusLineRig.fileName)

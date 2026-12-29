@@ -184,6 +184,7 @@ struct StemsSettingsSectionPopoverTests {
         }
         anchor.orderFrontRegardless()
         let popover = NSPopover()
+        rig.status.follow(popover)
         popover.contentViewController = NSHostingController(
             rootView: MenuBarPopoverView(stems: rig.status).environmentObject(rig.recorder as RecorderViewModel))
         popover.contentSize = NSSize(width: 280, height: 240)
