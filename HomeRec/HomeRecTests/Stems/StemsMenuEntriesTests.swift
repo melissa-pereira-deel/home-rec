@@ -12,6 +12,7 @@
 
 import AppKit
 import Foundation
+import SwiftUI
 import Testing
 @testable import HomeRec
 
@@ -147,6 +148,65 @@ struct StemsMenuEntriesTests {
         #expect(menu.items.first { $0.identifier?.rawValue == "sourceMicrophone" }?.toolTip == nil)
     }
 
+    // MARK: - Beside the panel
+
+    /// Without what differs on purpose: a capital, how far a download is, and
+    /// the "…" of something that goes on or asks.
+    private static func core(_ words: String) -> String {
+        words.lowercased().replacing(/…$| \d+%$/, with: "")
+    }
+
+    /// Each surface has its words in a table of its own. This holds the two
+    /// together: a state added or reworded on one side only fails here.
+    @Test("In every state the menu says what the panel says, and offers what it offers",
+          arguments: StemsSettingsRig.Scene.allCases, [false, true])
+    func saysWhatThePanelSays(scene: StemsSettingsRig.Scene, afterRelaunch: Bool) async throws {
+        let rig = try await StemsSettingsRig.showing(scene)
+        defer { rig.cleanUp() }
+        let status = afterRelaunch ? rig.statusOfTheNextLaunch() : rig.status
+        // The window's, so that terms asked in Settings leave the state on show.
+        let shown = HostedSettings(AnyView(StemsWindowController.section(status, notNow: {}).homeRecTheme()))
+        let panel = shown.panel()
+        let context = MenuBarController.context(for: rig.recorder, apps: nil, updaterIsUsable: true, stems: status)
+        let found = Self.stemsRow(context)
+        #expect((found == nil) == (scene == .hidden) && panel.isEmpty == (scene == .hidden))
+        guard let row = found else { return }
+
+        let lines = MenuOutline.lines(row.entries)
+        let buttons = panel.filter(\.isButton).map(\.label)
+        let toggle = panel.first(where: \.isSwitch)
+
+        // What is on, and whether that can be told.
+        #expect(row.isChecked == (toggle?.isOn == true))
+        #expect(lines.contains("✓ New Recordings") == (toggle?.isOn == true))
+        #expect(lines.contains("✓ Off") == (toggle?.isOn == false || buttons.contains("Set up…")))
+        // On asks first in both, or in neither.
+        #expect(lines.contains("New Recordings…") == buttons.contains("Set up…"))
+
+        // What goes on or went wrong: in brackets in the title, or a grey row.
+        let problem = row.title.firstMatch(of: /\((.+)\)$/).map { String($0.1) }
+        let notice = row.entries.lazy.compactMap { if case .disabledNotice(let words) = $0 { words } else { nil } }.first
+        #expect(problem == nil || notice == nil)
+        if scene == .notKnownYet {
+            // The panel has nothing to press then, and only the menu says why.
+            #expect(buttons.isEmpty && toggle == nil && status.settings.text == nil)
+            #expect(lines.allSatisfy { $0.hasPrefix("(") })
+        } else {
+            #expect((problem ?? notice).map(Self.core) == status.settings.text.map(Self.core))
+        }
+        #expect((problem != nil) == status.settings.isFailure)
+
+        // Never for a file that is gone, whatever was agreed to.
+        let retries = lines.filter { $0.localizedCaseInsensitiveContains("try again") }
+        #expect(retries.map(Self.core) == buttons.filter { $0 == "Try again" }.map(Self.core))
+        if scene == .downloadNotAvailable { #expect(retries.isEmpty) }
+
+        // The tooltip is the panel's own line, where nothing else is there.
+        let adds = panel.map(\.value).filter { $0.hasPrefix("Adds") }
+        let namesTheModel = status.settings == .on(.ready) && status.installedModel != nil
+        #expect(adds == (status.settings.text == nil && !namesTheModel ? [row.toolTip] : []))
+    }
+
     // MARK: - Without Stems
 
     /// Written out from the menu as it was before Stems.
@@ -188,6 +248,8 @@ struct StemsMenuEntriesTests {
         (.waitingForRecording, .on(.waitingForRecording, offAsks: false)),
         (.downloading, .on(.downloading, offAsks: false)), (.settingUp, .on(.settingUp, offAsks: false)),
         (.on, .on(.ready, offAsks: false)),
+        (.offModelHere, .off(needsTerms: false)), (.onOldReceipt, .on(.ready, offAsks: false)),
+        (.downloadNotAvailable, .on(.failed(.downloadNotAvailable, tryAgainAsks: false), offAsks: false)),
         // Agreed to in this launch, so Try Again asks nothing.
         (.downloadFailed, .on(.failed(.download, tryAgainAsks: false), offAsks: false)),
         (.noConnection, .on(.failed(.noConnection, tryAgainAsks: false), offAsks: false)),

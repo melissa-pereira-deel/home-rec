@@ -22,7 +22,7 @@ struct StemsCopyTests {
     private static let bytes: Int64 = 48_000_000
     private static let percent = StemsPercent(fraction: 0.34)
 
-    /// All of `StemsCopy` but the menu's words, which have a table with the menu.
+    /// All of `StemsCopy`. Which state the menu says what in is in a table with the menu.
     private static let words: [(String, String)] = [
         (StemsCopy.panelLabel, "Split new recordings into stems"),
         (StemsCopy.addsFiles, "Adds 4 files: vocals, drums, bass, other."),
@@ -63,6 +63,18 @@ struct StemsCopyTests {
         (StemsCopy.spokenTryDownloadAgainHint, "Downloads the model again"),
         // The menu's.
         (StemsCopy.off, "Off"),
+        (StemsCopy.menuTitle, "Split into Stems"),
+        (StemsCopy.menuTitleDownloadFailed, "Split into Stems (download failed)"),
+        (StemsCopy.menuTitleNoConnection, "Split into Stems (no connection)"),
+        (StemsCopy.menuTitleNotEnoughSpace, "Split into Stems (not enough space)"),
+        (StemsCopy.menuTitleDownloadNotAvailable, "Split into Stems (download not available)"),
+        (StemsCopy.menuOffAsks, "Off…"),
+        (StemsCopy.menuNewRecordings, "New Recordings"),
+        (StemsCopy.menuNewRecordingsAsks, "New Recordings…"),
+        (StemsCopy.menuTryAgain, "Try Again"),
+        (StemsCopy.menuTryAgainAsks, "Try Again…"),
+        (StemsCopy.menuDownloading, "Downloading…"),
+        (StemsCopy.menuNotKnownYet, "Checking whether a model is on this Mac."),
         // The line's.
         (StemsCopy.waiting, "Stems waiting"),
         (StemsCopy.waitingTooltip, "Splitting another recording first."),
