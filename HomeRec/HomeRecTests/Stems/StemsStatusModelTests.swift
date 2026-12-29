@@ -98,14 +98,14 @@ struct StemsStatusModelTests {
 
     // MARK: - Following a job
 
-    @Test("The line goes from waiting through each percent and pause to nothing, and leaves the folder")
+    @Test("There is no line until the split begins, then each percent and pause, then nothing but the folder")
     func followsTheJob() async throws {
         let rig = try await LineRig()
         defer { rig.cleanUp() }
         #expect(rig.status.recording == .nothing)
 
         let take = try await rig.finishTake()
-        #expect(rig.status.line == .waiting(for: .itsTurn))
+        #expect(rig.queue.unfinishedJobs.count == 1 && rig.status.recording == .nothing)
 
         let attempt = try rig.beginAttempt(on: take)
         rig.queue.reportProgress(0.349, for: attempt)
@@ -169,88 +169,58 @@ struct StemsStatusModelTests {
         #expect(rig.status.line?.text == "Stems 60%")
     }
 
-    @Test("Waiting names another recording only when there is one ahead")
+    @Test("Behind another recording there is no line either, not even with that one paused")
     func waitingBehindAnother() async throws {
         let rig = try await LineRig()
         defer { rig.cleanUp() }
         let first = try await rig.finishTake()
         _ = try await rig.finishTake()
-        #expect(rig.status.line == .waiting(for: .anotherRecording))
+        #expect(rig.status.recording == .nothing)
 
         let attempt = try rig.beginAttempt(on: first)
         await settle()
-        #expect(rig.status.line == .waiting(for: .anotherRecording))
-        // A pause holds the one ahead; this one is still only waiting.
+        #expect(rig.status.recording == .nothing)
         rig.queue.setPauseReasons([.battery])
         await settle()
-        #expect(rig.status.line == .waiting(for: .anotherRecording))
-        rig.queue.setPauseReasons([])
+        #expect(rig.status.recording == .nothing)
 
+        // Now it is the one that the pause holds up.
         await rig.finish(attempt, with: .done(folder: folder))
-        #expect(rig.status.line == .waiting(for: .itsTurn))
+        #expect(rig.status.line == .paused(.battery))
     }
 
-    @Test("A waiting recording waits for the setup first, then for another recording, and otherwise for nothing", arguments: [
-        (.waitingForRecording, .setup, .setup),
-        (.downloading(received: 0, total: 1), .setup, .setup),
-        (.preparing, .setup, .setup),
-        (.failed(.offline), .failedSetup, .failedSetup),
-        (.failed(.downloadNotAvailable), .failedSetup, .failedSetup),
-        (.installed(version: "1"), .anotherRecording, .itsTurn),
-    ] as [(ModelInstallState, StemsWait, StemsWait)])
-    func whyItWaits(model: ModelInstallState, behindAnother: StemsWait, next: StemsWait) {
-        #expect(StemsWait(model: model, isBehindAnother: true) == behindAnother)
-        #expect(StemsWait(model: model, isBehindAnother: false) == next)
-    }
+    private static let unready: [ModelInstallState] = [
+        .waitingForRecording, .downloading(received: 0, total: 1), .preparing, .failed(.offline), .failed(.downloadNotAvailable),
+    ]
 
-    /// Every pause but the recording's own, with which nothing is shown.
-    @Test("A pause is named once the model is ready, and until then the recording waits for the setup",
-          arguments: StemsPauseReason.allCases)
+    /// Plugging the Mac in would start nothing yet.
+    @Test("A pause has a line once the model is ready, and none before", arguments: StemsPauseReason.allCases)
     func pausedDuringSetup(_ reason: StemsPauseReason) {
-        func shown(_ wait: StemsWait) -> StemsRecordingStatus {
-            StemsRecordingStatus(job: .paused(reason), waitingFor: wait, canSplitStems: true)
+        func shown(_ model: ModelInstallState) -> StemsRecordingStatus {
+            StemsRecordingStatus(job: .paused(reason), model: model, canSplitStems: true)
         }
-        for wait in [StemsWait.setup, .failedSetup] {
-            #expect(shown(wait) == (reason == .recording ? .nothing : .line(.waiting(for: wait))))
-        }
-        for wait in [StemsWait.itsTurn, .anotherRecording] {
-            if case .line(.paused) = shown(wait) {} else { #expect(reason == .recording) }
-        }
+        for model in Self.unready { #expect(shown(model) == .nothing) }
+        if case .line(.paused) = shown(.installed(version: "1")) {} else { #expect(reason == .recording) }
     }
 
     /// It failed because the model wouldn't load. Said of the recording, its Try
     /// again could do nothing: the strip has the one that can.
-    @Test("A split that failed with its model waits for the model; any other failure is the recording's own")
+    @Test("A split that failed with its model has no line; any other failure is the recording's own")
     func failedWithItsModel() {
-        func shown(_ failure: StemsFailure, _ wait: StemsWait) -> StemsRecordingStatus {
-            StemsRecordingStatus(job: .failed(failure), waitingFor: wait, canSplitStems: true)
+        func shown(_ failure: StemsFailure, _ model: ModelInstallState) -> StemsRecordingStatus {
+            StemsRecordingStatus(job: .failed(failure), model: model, canSplitStems: true)
         }
-        #expect(shown(.engine, .failedSetup) == .line(.waiting(for: .failedSetup)))
-        #expect(shown(.writeFailed, .failedSetup) == .line(.failed))
-        for wait in [StemsWait.setup, .anotherRecording, .itsTurn] { #expect(shown(.engine, wait) == .line(.failed)) }
-    }
-
-    @Test("A recording whose drive is away isn't the one being waited for")
-    func waitingBehindOneThatIsAway() async throws {
-        let rig = try await LineRig()
-        defer { rig.cleanUp() }
-        let stick = rig.harness.root.appendingPathComponent("Stick", isDirectory: true)
-        try FileManager.default.createDirectory(at: stick, withIntermediateDirectories: true)
-        _ = try await rig.harness.finalizeNewTake(into: rig.queue, in: stick)
-        let take = try await rig.finishTake()
-        #expect(rig.status.line == .waiting(for: .anotherRecording))
-
-        rig.harness.probe.setUnplugged(true, drive: stick)
-        #expect(await rig.queue.nextJobForAttempt()?.takePath == StemPath.canonical(take))
-        await settle()
-        #expect(rig.status.line == .waiting(for: .itsTurn))
+        #expect(shown(.engine, .failed(.other)) == .nothing)
+        #expect(shown(.writeFailed, .failed(.other)) == .line(.failed))
+        for model in [ModelInstallState.preparing, .installed(version: "1")] { #expect(shown(.engine, model) == .line(.failed)) }
     }
 
     @Test("A Mac that can't split stems shows no line for a job it was given")
     func unsupportedShowsNoLine() async throws {
         let rig = try await LineRig()
         defer { rig.cleanUp() }
-        _ = try await rig.finishTake()
+        _ = try rig.beginAttempt(on: try await rig.finishTake())
+        await settle()
         #expect(rig.status.line != nil)
         rig.canSplitStems = false
         #expect(rig.status.recording == .nothing)
@@ -398,7 +368,7 @@ struct StemsStatusModelTests {
         #expect(rig.status.line == .noSpace(requiredBytes: 1_200_000_000))
         let wakes = rig.runner.runnableCount
         rig.status.tryStemsAgain()
-        #expect(rig.status.line == .waiting(for: .itsTurn))
+        #expect(rig.status.recording == .nothing && rig.queue.jobs.map(\.phase) == [.queued])
         #expect(rig.runner.runnableCount == wakes + 1)
 
         await rig.finish(try rig.beginAttempt(on: take), with: .done(folder: folder))

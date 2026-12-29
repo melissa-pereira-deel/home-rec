@@ -83,9 +83,6 @@ nonisolated enum StemsCopy {
 
     // MARK: The line under a recording
 
-    static let waiting = "Stems waiting"
-    static let waitingTooltip = "Splitting another recording first."
-    static let waitingForSetupTooltip = "Stems start when setup is finished."
     static let pausedOnBattery = "Stems paused on battery"
     static let pausedOnBatteryTooltip = "Stems start again when your Mac is plugged in."
     static let pausedInLowPowerMode = "Stems paused in Low Power Mode"
@@ -127,7 +124,6 @@ nonisolated enum StemsCopy {
     static let spokenSettingUpModel = "Setting up stems model"
     static let spokenNoConnection = "No internet connection"
     static let spokenNotEnoughSpace = "Not enough disk space"
-    static let spokenWaiting = "Waiting"
     static let spokenPausedOnBattery = "Paused on battery"
     static let spokenPausedInLowPowerMode = "Paused in Low Power Mode"
     static let spokenPaused = "Paused"

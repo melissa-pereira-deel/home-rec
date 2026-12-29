@@ -173,7 +173,7 @@ struct StemsSettingsSectionPopoverTests {
     func menuBarPopoverHoldsStill() async throws {
         let rig = try await StemsStatusLineRig()
         defer { rig.cleanUp() }
-        try await rig.showTake()
+        try await rig.showTake(at: .making)
         let anchor = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 40, height: 24),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         anchor.isReleasedWhenClosed = false
@@ -212,14 +212,17 @@ struct StemsSettingsSectionPopoverTests {
             return try #require(content.window?.frame.height)
         }
 
-        let gone = try await watch { _ = try await rig.finishStems() }
+        let gone = try await watch {
+            await rig.finish(try #require(rig.queue.currentAttempt), with: .done(folder: rig.harness.saveDirectory))
+        }
         #expect(gone < height, "the line went and the popover did not shrink")
-        let back = try await watch { try await rig.showTake("recording_2026-12-26_11-00-00.wav") }
+        let back = try await watch { try await rig.showTake("recording_2026-12-26_11-00-00.wav", at: .making) }
         #expect(back == height)
         let withStrip = try await watch { try await rig.failSetup(.offline) }
-        #expect(withStrip == height + 40)
+        // The line gives way to it.
+        #expect(withStrip == gone + 40)
         let tryingAgain = try await watch { rig.status.runStripAction() }
-        #expect(tryingAgain == height + 40)
+        #expect(tryingAgain == gone + 40)
         // The job goes with the choice, and its line with it.
         let off = try await watch { rig.turnOff() }
         #expect(off == gone)

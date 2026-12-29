@@ -10,8 +10,8 @@
 //  menu bar popover, to •••), from the last control of Settings to WAV, and
 //  from Download nowhere until the next Tab.
 //
-//  The line gives it to Show in Finder after its ✕. Its Try again needs nothing:
-//  the next control is the ✕ of the same row, which is where it should go.
+//  The line goes after its ✕ and after its Try again, and the strip's button
+//  after Try again there: each gives it to Show in Finder.
 //
 
 import AppKit

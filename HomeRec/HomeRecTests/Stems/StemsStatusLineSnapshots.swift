@@ -45,9 +45,8 @@ struct StemsStatusLineSnapshots {
     }
 
     private static let names: [(StemsLineCase, String)] = [
-        (.waiting, "01-waiting"), (.making, "02-separating"), (.paused, "04-paused"), (.battery, "05-paused-battery"),
+        (.making, "02-separating"), (.paused, "04-paused"), (.battery, "05-paused-battery"),
         (.lowPower, "06-paused-low-power"), (.failed, "07-failed"), (.noSpace, "08-no-space"),
-        (.failedSetup, "12-failed-setup"),
     ]
 
     @Test("Every state of the line", arguments: StemsSurface.allCases)

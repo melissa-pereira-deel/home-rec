@@ -50,6 +50,11 @@ nonisolated extension ModelInstallState {
         case .unavailable, .notInstalled, .installed: false
         }
     }
+
+    var hasFailed: Bool {
+        if case .failed = self { return true }
+        return false
+    }
 }
 
 /// Why an install failed, at the granularity the UI distinguishes.

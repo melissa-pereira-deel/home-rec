@@ -20,11 +20,14 @@ import SwiftUI
 struct StemsStatusLine: View {
     let stems: StemsStatusModel
     let compact: Bool
+    /// Another notice keeps the strip off this surface, so the line can stay.
+    var isStripCovered = false
     /// Gives the keyboard to Show in Finder, which is not part of the line.
     var focusShowInFinder: () -> Void = {}
 
     var body: some View {
-        if let line = stems.line {
+        // One message about stems at a time.
+        if let line = stems.line, isStripCovered || stems.strip == nil {
             StemsStatusRow(line: line, compact: compact, cancel: stems.cancelStems, tryAgain: stems.tryStemsAgain,
                            focusShowInFinder: focusShowInFinder)
         }
@@ -85,7 +88,7 @@ private struct StemsStatusRow: View {
 
     /// Lettered like Show in Finder, being something to click.
     private var tryAgainButton: some View {
-        Button(action: tryAgain) {
+        Button { press(.tryAgain, tryAgain) } label: {
             Text(StemsCopy.tryAgain)
                 .font(.custom("Archivo", size: compact ? 11 : 12))
                 .fontWeight(.medium)
@@ -109,15 +112,18 @@ private struct StemsStatusRow: View {
             systemImage: "xmark",
             accessibilityLabel: StemsCopy.spokenCancelStems,
             symbolSize: 9
-        ) {
-            // First, while this is still here to have the keyboard.
-            if StemsFocus.movesKeyboard(hadKeyboard: focus == .cancel, during: NSApp.currentEvent?.type) {
-                focusShowInFinder()
-            }
-            cancel()
-        }
+        ) { press(.cancel, cancel) }
         .focused($focus, equals: .cancel)
         .opacity(isPointedAt || focus != nil ? 1 : 0)
+    }
+
+    /// Either button takes the line away, and the keyboard would go with it.
+    private func press(_ control: Control, _ action: () -> Void) {
+        // First, while this is still here to have the keyboard.
+        if StemsFocus.movesKeyboard(hadKeyboard: focus == control, during: NSApp.currentEvent?.type) {
+            focusShowInFinder()
+        }
+        action()
     }
 }
 

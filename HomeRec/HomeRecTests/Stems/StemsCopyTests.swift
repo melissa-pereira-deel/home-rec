@@ -95,9 +95,6 @@ struct StemsCopyTests {
         (StemsCopy.menuDownloading, "Downloading…"),
         (StemsCopy.menuNotKnownYet, "Checking whether a model is on this Mac."),
         // The line's.
-        (StemsCopy.waiting, "Stems waiting"),
-        (StemsCopy.waitingTooltip, "Splitting another recording first."),
-        (StemsCopy.waitingForSetupTooltip, "Stems start when setup is finished."),
         (StemsCopy.making(percent), "Stems 34%"),
         (StemsCopy.pausedOnBattery, "Stems paused on battery"),
         (StemsCopy.pausedOnBatteryTooltip, "Stems start again when your Mac is plugged in."),
@@ -112,7 +109,6 @@ struct StemsCopyTests {
         (StemsCopy.spokenCancelStems, "Cancel stems for this recording"),
         (StemsCopy.spokenTryStemsAgainHint, "Makes stems for this recording again"),
         (StemsCopy.spokenSaved, "Stems saved"),
-        (StemsCopy.spokenWaiting, "Waiting"),
         (StemsCopy.spokenPausedOnBattery, "Paused on battery"),
         (StemsCopy.spokenPausedInLowPowerMode, "Paused in Low Power Mode"),
         (StemsCopy.spokenPaused, "Paused"),
@@ -230,15 +226,6 @@ struct StemsCopyTests {
     }
 
     static let lineRows: [LineRow] = [
-        LineRow(line: .waiting(for: .anotherRecording), text: "Stems waiting",
-                tooltip: "Splitting another recording first.", spoken: "Waiting"),
-        // Next in line, and about to start: there is no other recording to name.
-        LineRow(line: .waiting(for: .itsTurn), text: "Stems waiting", spoken: "Waiting"),
-        LineRow(line: .waiting(for: .setup), text: "Stems waiting",
-                tooltip: "Stems start when setup is finished.", spoken: "Waiting"),
-        // The strip says what went wrong, and has the button.
-        LineRow(line: .waiting(for: .failedSetup), text: "Stems waiting",
-                tooltip: "Stems start when setup is finished.", spoken: "Waiting"),
         LineRow(line: .making(StemsPercent(fraction: 0.34)), text: "Stems 34%", spoken: "30 percent"),
         LineRow(line: .paused(.battery), text: "Stems paused on battery",
                 tooltip: "Stems start again when your Mac is plugged in.", spoken: "Paused on battery"),
@@ -358,7 +345,7 @@ struct StemsCopyTests {
 
     @Test("The line shows what the recording's job is doing", arguments: [
         (.none, .nothing),
-        (.queued, .line(.waiting(for: .anotherRecording))),
+        (.queued, .nothing),
         (.running(fraction: 0.349), .line(.making(StemsPercent(fraction: 0.34)))),
         (.paused(.recording), .nothing),
         (.paused(.battery), .line(.paused(.battery))),
@@ -372,7 +359,7 @@ struct StemsCopyTests {
         (.done(folder: folder), .saved(folder: folder)),
     ] as [(StemJobStatus, StemsRecordingStatus)])
     func lineMapping(job: StemJobStatus, shown: StemsRecordingStatus) {
-        #expect(StemsRecordingStatus(job: job, waitingFor: .anotherRecording, canSplitStems: true) == shown)
-        #expect(StemsRecordingStatus(job: job, waitingFor: .anotherRecording, canSplitStems: false) == .nothing)
+        #expect(StemsRecordingStatus(job: job, model: .installed(version: "1"), canSplitStems: true) == shown)
+        #expect(StemsRecordingStatus(job: job, model: .installed(version: "1"), canSplitStems: false) == .nothing)
     }
 }

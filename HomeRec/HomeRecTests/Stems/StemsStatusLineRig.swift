@@ -39,6 +39,11 @@ final class StemsStatusLineRig {
     private let mayInstall = CurrentValueSubject<Bool, Never>(true)
     private let choice = Choice()
     private final class Choice { var isOn = true }
+    /// The preference by itself, without what Off does to the queue.
+    var isOn: Bool {
+        get { choice.isOn }
+        set { choice.isOn = newValue }
+    }
     private let runner = SpyStemJobRunner()
     private let store = TemporaryModelStore()
     private let news = News()
@@ -180,22 +185,18 @@ final class StemsStatusLineRig {
     }
 }
 
-/// What the job of the recording on show has come to.
+/// What the job of the recording on show has come to, where that has a line.
 enum StemsLineCase: String, CaseIterable, Sendable {
-    case waiting, making, paused, battery, lowPower, failed, noSpace
-    /// The setup failed, and the recording waits for another try.
-    case failedSetup
+    case making, paused, battery, lowPower, failed, noSpace
 
     var line: StemsLine {
         switch self {
-        case .waiting: .waiting(for: .anotherRecording)
         case .making: .making(StemsPercent(fraction: 0.34))
         case .paused: .paused(.busyOrHot)
         case .battery: .paused(.battery)
         case .lowPower: .paused(.lowPowerMode)
         case .failed: .failed
         case .noSpace: .noSpace(requiredBytes: 1_200_000_000)
-        case .failedSetup: .waiting(for: .failedSetup)
         }
     }
 }
@@ -203,11 +204,8 @@ enum StemsLineCase: String, CaseIterable, Sendable {
 extension StemsStatusLineRig {
     /// Shows a recording and takes its job to `target`, the way the queue does.
     func showTake(_ name: String = fileName, at target: StemsLineCase) async throws {
-        if target == .waiting { try await harness.finalizeNewTake(into: queue) }
-        if target == .failedSetup { try await failSetup(.offline) }
         try await showTake(name)
         switch target {
-        case .waiting, .failedSetup: break
         case .making: queue.reportProgress(0.345, for: try begin())
         case .paused, .battery, .lowPower:
             _ = try begin()
@@ -217,6 +215,29 @@ extension StemsStatusLineRig {
         }
         await settle()
         #expect(status.line == target.line)
+    }
+}
+
+/// What a recording can wait for. None of it has a line.
+enum StemsWaitCase: String, CaseIterable, Sendable {
+    case itsTurn, anotherRecording, anotherThatIsPaused, setup, failedSetup, pausedInFailedSetup, failedWithItsModel
+}
+
+extension StemsStatusLineRig {
+    func showTake(waitingFor wait: StemsWaitCase) async throws {
+        if wait == .anotherRecording || wait == .anotherThatIsPaused { try await harness.finalizeNewTake(into: queue) }
+        if wait == .setup || wait == .failedSetup || wait == .pausedInFailedSetup { try await failSetup(.offline) }
+        try await showTake()
+        switch wait {
+        case .itsTurn, .anotherRecording, .failedSetup: break
+        case .anotherThatIsPaused, .pausedInFailedSetup: queue.setPauseReasons([.battery])
+        case .setup: try await downloadAgain(reaching: 0.341)
+        case .failedWithItsModel:
+            await finish(try begin(), with: .failed(.engine))
+            try await failSetup(.other(.timeout))
+        }
+        await settle()
+        #expect(queue.jobs.contains { $0.takePath == take.map(StemPath.canonical) })
     }
 }
 

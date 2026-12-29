@@ -26,9 +26,7 @@ struct StemsModelStripLayoutTests {
         switch content {
         case .noRecording: break
         case .usual, .unavailableFolder: try await rig.showTake()
-        case .longest:
-            // The line that is longest, on a failure of the recording's own.
-            try await rig.showTake(StemsStatusLineRig.longFileName, at: .noSpace)
+        case .longest: try await rig.showTake(StemsStatusLineRig.longFileName)
         }
         return rig
     }
@@ -51,7 +49,7 @@ struct StemsModelStripLayoutTests {
         defer { rig.cleanUp() }
         let shown = await UnseenSurface(surface, rig, stems: rig.status)
         defer { shown.close() }
-        // The setup fails with the recording waiting, so the line stays as it is.
+        // The recording waits all the time, so there is no line to go.
         let size = shown.hosting.fittingSize, frames = others(shown), before = shown.render()
         #expect(shown.strip == nil && !frames.isEmpty)
         if surface == .window { #expect(size == CGSize(width: 450, height: 450)) }

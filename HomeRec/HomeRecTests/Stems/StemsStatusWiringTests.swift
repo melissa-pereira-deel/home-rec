@@ -264,7 +264,7 @@ struct StemsStatusWiringTests {
     }
 
     /// Plugging the Mac in would start nothing: there is no model yet.
-    @Test("On battery, a recording made during the download says that it waits for the setup")
+    @Test("On battery, a recording made during the download has no line: there is no model yet")
     func onBatteryDuringSetup() async throws {
         let rig = try StemsAppRig.offeringADownload()
         defer { Task { await rig.tearDown() } }
@@ -276,7 +276,7 @@ struct StemsStatusWiringTests {
         try await rig.recordTake()
         await waitUntil("the pause") { rig.queue.pauseReasons == [.battery] }
         await settle()
-        #expect(rig.status.line == .waiting(for: .setup))
+        #expect(rig.queue.unfinishedJobs.count == 1 && rig.status.recording == .nothing)
     }
 
     /// The archive that arrives is no model, so this fails while it is set up.
@@ -291,18 +291,19 @@ struct StemsStatusWiringTests {
         await waitUntil("the transfer") { offer.server.pauses == 1 }
         let before = try await rig.recordTake()
         #expect(rig.queue.jobs.map(\.takePath) == [before.path])
-        await waitUntil("the line") { rig.status.line == .waiting(for: .setup) }
+        await settle()
+        #expect(rig.status.recording == .nothing)
 
         await rig.passDelaysAfterTake()
         offer.server.release()
         await waitUntil("the failure") { rig.status.settings == .on(.failed(.download)) }
         #expect(rig.storedPreference == true)
-        #expect(rig.status.line == .waiting(for: .failedSetup))
+        #expect(rig.status.recording == .nothing)
 
         let after = try await rig.recordTake()
         await settle()
         #expect(rig.queue.jobs.map(\.takePath) == [before.path, after.path])
-        #expect(rig.status.line == .waiting(for: .failedSetup))
+        #expect(rig.status.recording == .nothing)
         #expect(offer.server.requests.count == 1, "it started again by itself")
         #expect(rig.files.mainThreadCallCount == 0)
 
@@ -332,9 +333,9 @@ struct StemsStatusWiringTests {
 
         offer.server.setHandler { [payload = offer.payload] _, _ in .ok(payload) }
         rig.status.showWindow = { Issue.record("there was nothing to ask") }
-        #expect(rig.status.line == .waiting(for: .failedSetup))
+        #expect(rig.status.recording == .nothing)
         rig.status.runStripAction()
-        #expect(rig.status.line == .waiting(for: .setup))
+        #expect(rig.status.recording == .nothing && rig.queue.unfinishedJobs.count == 1)
         await waitUntil("the stems", timeout: StemsAppRig.splitTimeout) { rig.status.savedFolder != nil }
         #expect(rig.names(in: rig.stemsFolder(of: take))?.count == 4)
         #expect(offer.server.requests.count == requests + 1)
@@ -387,7 +388,7 @@ struct StemsStatusWiringTests {
         var shown = 0
         rig.status.showWindow = { shown += 1 }
         let take = try await rig.recordTake()
-        await waitUntil("the line") { rig.status.line == .waiting(for: .failedSetup) }
+        await waitUntil("the strip") { rig.status.strip != nil }
 
         rig.status.runStripAction()
         #expect(rig.status.step == nil && shown == 0, "asked before the disk was read")
@@ -400,7 +401,7 @@ struct StemsStatusWiringTests {
         rig.status.confirmDownload()
         await waitUntil("the transfer") { offer.server.pauses == 1 }
         #expect(offer.server.requests.count == 1)
-        #expect(rig.status.line == .waiting(for: .setup))
+        #expect(rig.status.recording == .nothing)
     }
 
     // MARK: - Turning it off
@@ -562,7 +563,8 @@ struct StemsStatusModelWiringTests {
         let rig = try await rigWithStemsOn()
         defer { Task { await rig.tearDown() } }
         let take = try await rig.recordTake()
-        await waitUntil("the line") { rig.status.line == .waiting(for: .itsTurn) }
+        await settle()
+        #expect(rig.queue.unfinishedJobs.count == 1 && rig.status.recording == .nothing, "it waits, and says so on screen")
         await rig.passDelaysAfterTake()
         await rig.waitForOutcome(.done)
         await waitUntil("the end of the line") { rig.status.savedFolder != nil }
@@ -641,7 +643,7 @@ struct StemsStatusModelWiringTests {
         let rig = try await rigWithStemsOn()
         defer { Task { await rig.tearDown() } }
         try await rig.recordTake()
-        await waitUntil("the line") { rig.status.line != nil }
+        await waitUntil("the job") { rig.status.unfinishedCount == 1 }
 
         rig.status.chooseOff(in: .settings)
         #expect(rig.storedPreference == true && rig.queue.jobs.count == 1, "turned off without asking")
@@ -705,7 +707,7 @@ struct StemsStatusModelWiringTests {
         }
         await settle()
         #expect(rig.status.settings == .on(.failed(.download)))
-        #expect(rig.status.line == .waiting(for: .failedSetup) && rig.status.strip == .failed(.download))
+        #expect(rig.status.recording == .nothing && rig.status.strip == .failed(.download))
 
         rig.spy.set {
             $0.beforeLoad = nil

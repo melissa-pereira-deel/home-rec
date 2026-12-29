@@ -261,9 +261,10 @@ nonisolated enum StemsRecordingStatus: Equatable, Sendable {
     case saved(folder: URL)
 }
 
-/// The line under Show in Finder. It always offers a ✕.
+/// The line under Show in Finder: progress, a pause, or a failure of this
+/// recording's own. It always offers a ✕. A recording that only waits has no
+/// line, whatever it waits for: nothing is wrong and nothing is asked.
 nonisolated enum StemsLine: Equatable, Sendable {
-    case waiting(for: StemsWait)
     case making(StemsPercent)
     case paused(StemsLinePause)
     case failed
@@ -271,7 +272,6 @@ nonisolated enum StemsLine: Equatable, Sendable {
 
     var text: String {
         switch self {
-        case .waiting: StemsCopy.waiting
         case .making(let percent): StemsCopy.making(percent)
         case .paused(.battery): StemsCopy.pausedOnBattery
         case .paused(.lowPowerMode): StemsCopy.pausedInLowPowerMode
@@ -283,9 +283,7 @@ nonisolated enum StemsLine: Equatable, Sendable {
 
     var tooltip: String? {
         switch self {
-        case .waiting(for: .setup), .waiting(for: .failedSetup): StemsCopy.waitingForSetupTooltip
-        case .waiting(for: .anotherRecording): StemsCopy.waitingTooltip
-        case .waiting(for: .itsTurn), .making, .failed: nil
+        case .making, .failed: nil
         case .paused(.battery): StemsCopy.pausedOnBatteryTooltip
         case .paused(.lowPowerMode): StemsCopy.pausedInLowPowerModeTooltip
         case .paused(.busyOrHot): StemsCopy.pausedTooltip
@@ -296,7 +294,6 @@ nonisolated enum StemsLine: Equatable, Sendable {
     /// VoiceOver's value for the line, whose label is `StemsCopy.spokenLabel`.
     var spokenValue: String {
         switch self {
-        case .waiting: StemsCopy.spokenWaiting
         case .making(let percent): StemsCopy.spokenPercent(percent)
         case .paused(.battery): StemsCopy.spokenPausedOnBattery
         case .paused(.lowPowerMode): StemsCopy.spokenPausedInLowPowerMode
@@ -309,38 +306,7 @@ nonisolated enum StemsLine: Equatable, Sendable {
     var offersTryAgain: Bool {
         switch self {
         case .failed, .noSpace: true
-        case .waiting, .making, .paused: false
-        }
-    }
-}
-
-/// What a recording whose stems have not begun is waiting for.
-nonisolated enum StemsWait: Equatable, Sendable {
-    /// The model isn't ready yet.
-    case setup
-    /// The model again, but nothing goes on by itself. The strip says what went
-    /// wrong and has the button; the line only waits.
-    case failedSetup
-    case anotherRecording
-    /// Nothing: it is next, and about to start.
-    case itsTurn
-
-    /// The model first: until it is ready, no recording is being split that
-    /// this one could be behind.
-    init(model: ModelInstallState, isBehindAnother: Bool) {
-        if case .failed = model {
-            self = .failedSetup
-        } else {
-            self = model.isSetupUnfinished ? .setup : isBehindAnother ? .anotherRecording : .itsTurn
-        }
-    }
-
-    /// Whether the model has to be there first, whatever else holds the
-    /// recording up.
-    var isForTheModel: Bool {
-        switch self {
-        case .setup, .failedSetup: true
-        case .anotherRecording, .itsTurn: false
+        case .making, .paused: false
         }
     }
 }
@@ -353,22 +319,21 @@ nonisolated enum StemsLinePause: Equatable, Sendable {
 nonisolated extension StemsRecordingStatus {
     /// - Parameters:
     ///   - job: the queue's status for the recording on show, and no other.
-    ///   - wait: what it waits for, if it is waiting. The setup comes before a
-    ///     pause, whose end would start nothing yet, and a setup that failed
-    ///     before a split that failed for want of the model.
-    init(job: StemJobStatus, waitingFor wait: StemsWait, canSplitStems: Bool) {
+    ///   - model: until it is ready a pause isn't what holds the recording up,
+    ///     and its end would start nothing. A split that failed with the model
+    ///     waits for it too: the strip has the button that helps.
+    init(job: StemJobStatus, model: ModelInstallState, canSplitStems: Bool) {
         guard canSplitStems else { self = .nothing; return }
         switch job {
-        case .none: self = .nothing
-        case .queued: self = .line(.waiting(for: wait))
+        case .none, .queued: self = .nothing
         case .running(let fraction): self = .line(.making(StemsPercent(fraction: fraction)))
         // Record is on screen then, and nothing else should be.
         case .paused(.recording): self = .nothing
-        case .paused where wait.isForTheModel: self = .line(.waiting(for: wait))
+        case .paused where model.isSetupUnfinished: self = .nothing
         case .paused(.battery): self = .line(.paused(.battery))
         case .paused(.lowPowerMode): self = .line(.paused(.lowPowerMode))
         case .paused(.sleep), .paused(.thermal), .paused(.memoryPressure): self = .line(.paused(.busyOrHot))
-        case .failed(.engine) where wait == .failedSetup: self = .line(.waiting(for: wait))
+        case .failed(.engine) where model.hasFailed: self = .nothing
         case .failed(.engine), .failed(.writeFailed): self = .line(.failed)
         case .failed(.insufficientSpace(let bytes)): self = .line(.noSpace(requiredBytes: bytes))
         case .done(let folder): self = .saved(folder: folder)
@@ -461,7 +426,8 @@ final class StemsStatusModel {
     /// app watched. The moment to call `claimSavedAnnouncement()`.
     private(set) var savedCount = 0
 
-    /// The line under Show in Finder, when there is one.
+    /// The line under Show in Finder, when there is one. A surface that shows the
+    /// strip leaves it out.
     var line: StemsLine? {
         if case .line(let line) = recording { return line }
         return nil
@@ -672,8 +638,7 @@ final class StemsStatusModel {
 
     private func refreshRecording() {
         let job = take.map(queue.status) ?? .none
-        let wait = StemsWait(model: models.state, isBehindAnother: isTakeBehindAnother)
-        let new = StemsRecordingStatus(job: job, waitingFor: wait, canSplitStems: canSplitStems())
+        let new = StemsRecordingStatus(job: job, model: models.state, canSplitStems: canSplitStems())
         if new != recording { recording = new }
 
         // Only stems seen being made are news. A finished job is remembered
@@ -688,15 +653,6 @@ final class StemsStatusModel {
         case .none, .failed, .done:
             isUnderWay = false
         }
-    }
-
-    private var isTakeBehindAnother: Bool {
-        let next = queue.jobs.first { job in
-            queue.currentAttempt.map { $0.jobID == job.id }
-                ?? (job.phase == .queued && !queue.awayJobIDs.contains(job.id))
-        }
-        guard let take, let next else { return false }
-        return next.takePath != StemPath.canonical(take)
     }
 
     /// Runs one user action, and shows its result before returning.
@@ -936,12 +892,12 @@ final class StemsStatusModel {
     /// Try again is for the model, for every recording that waits. The strip has
     /// no room for the terms: where they have to be asked, the window opens with
     /// them, as from the menu. The recording on show may have failed because the
-    /// model wouldn't load, and is queued again with the same press: its line
-    /// says that it is waiting.
+    /// model wouldn't load, and is queued again with the same press: it has no
+    /// line, and no button, of its own.
     func runStripAction() {
         switch stripAction {
         case .tryAgain:
-            if line == .waiting(for: .failedSetup), let take { act { queue.retry(mix: take) } }
+            if let take, queue.status(for: take) == .failed(.engine) { act { queue.retry(mix: take) } }
             tryDownloadAgain(in: .window, whenAsked: showWindow)
         case .checkForUpdates: checkForUpdates()
         case nil: break

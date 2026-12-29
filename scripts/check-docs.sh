@@ -376,6 +376,8 @@ stems_removed_copy=(
   '"Off. Download available' '"Download \(' 'from the next recording'
   # Read as if a stem had failed to download (2026-12-29). It is the model.
   '"Download failed"' '"Download not available"' '"Stems download' '(download failed)' '(download not available)'
+  # Said after every recording, with nothing wrong and nothing to do (2026-12-29).
+  '"Stems waiting"' '"Waiting"' '"Splitting another recording first."' '"Stems start when setup is finished."'
 )
 removed_args=()
 for phrase in "${stems_removed_copy[@]}"; do removed_args+=(-e "$phrase"); done

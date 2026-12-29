@@ -115,7 +115,7 @@ struct StemsModelStripViewTests {
 
     // MARK: - The button
 
-    @Test("Try again downloads the model again, and the line only waits", arguments: StemsSurface.allCases)
+    @Test("Try again downloads the model again, and the recording waits for it", arguments: StemsSurface.allCases)
     func triesAgain(_ surface: StemsSurface) async throws {
         let rig = try await StemsStatusLineRig()
         defer { rig.cleanUp() }
@@ -123,7 +123,7 @@ struct StemsModelStripViewTests {
         try await rig.showTake()
         let shown = await shown(surface, rig)
         defer { shown.close() }
-        #expect(shown.line?.value == "Waiting")
+        #expect(shown.line == nil)
         #expect(shown.elements.filter { $0.label == "Try again" }.count == 1)
 
         try #require(shown.stripButton).press()

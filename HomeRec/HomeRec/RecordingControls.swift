@@ -24,7 +24,10 @@ struct RecordingControls: View {
                     }
                     // Not under the permission buttons, which it would move.
                     if let stems, model.canRecord {
-                        StemsStatusLine(stems: stems, compact: compact) { showInFinderFocus?.wrappedValue = true }
+                        StemsStatusLine(stems: stems, compact: compact,
+                                        isStripCovered: !compact && model.installNotice != nil) {
+                            showInFinderFocus?.wrappedValue = true
+                        }
                     }
                 }
                 .background {

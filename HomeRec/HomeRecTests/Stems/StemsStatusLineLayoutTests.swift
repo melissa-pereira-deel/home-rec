@@ -61,8 +61,9 @@ struct StemsStatusLineLayoutTests {
         await rig.finish(attempt, with: .failed(.insufficientSpace(requiredBytes: 1_200_000_000)))
         try await check("no space")
         rig.status.tryStemsAgain()
-        try await check("waiting")
-        #expect(Set(lines).count == 7, "every state was meant to be on show: \(lines)")
+        await shown.update()
+        #expect(shown.render().isSame(as: without), "it only waits, and there is a line")
+        #expect(Set(lines).count == 6, "every state was meant to be on show: \(lines)")
 
         try await rig.finishStems()
         await shown.update()
@@ -82,8 +83,11 @@ struct StemsStatusLineLayoutTests {
         #expect(await picture(rig.status).isSame(as: picture(nil)), "with no recording")
         try await rig.showTake()
         let withoutStems = await picture(nil)
+        #expect(await picture(rig.status).isSame(as: withoutStems), "waiting")
+        let attempt = try rig.begin()
+        await settle()
         #expect(!(await picture(rig.status).isSame(as: withoutStems)), "the comparison sees no line")
-        try await rig.finishStems()
+        await rig.finish(attempt, with: .done(folder: rig.harness.saveDirectory))
         #expect(await picture(rig.status).isSame(as: withoutStems))
     }
 
@@ -152,9 +156,11 @@ struct StemsStatusLineLayoutTests {
         #expect(await size() == empty)
 
         try await rig.showTake(hasLongNames ? StemsStatusLineRig.longFileName : StemsStatusLineRig.fileName)
-        let withLine = await size()
-        #expect(withLine.width == 280)
+        let waiting = await size()
+        #expect(waiting.height > empty.height)
         let attempt = try rig.begin()
+        let withLine = await size()
+        #expect(withLine == CGSize(width: 280, height: waiting.height + 32), "the line and the gap above it")
         rig.queue.setPauseReasons([.lowPowerMode])
         #expect(await size() == withLine, "the longest line made it wider or taller")
         rig.queue.setPauseReasons([])
@@ -162,9 +168,28 @@ struct StemsStatusLineLayoutTests {
         #expect(await size() == withLine)
 
         rig.status.cancelStems()
-        let without = await size()
-        #expect(withLine.height - without.height == 32, "the line and the gap above it")
-        #expect(without.height > empty.height)
+        #expect(await size() == waiting)
+    }
+
+    /// AppKit animates the popover's height, and SwiftUI centres in it whatever
+    /// is not as high.
+    @Test("As the line first comes, with a percent, nothing moves while the popover grows", arguments: [0, 13, 32])
+    func popoverOnItsWay(_ missing: CGFloat) async throws {
+        let rig = try await StemsStatusLineRig()
+        defer { rig.cleanUp() }
+        try await rig.showTake()
+        let shown = HostedSettings(StemsSurface.popover.view(rig, stems: rig.status))
+        func frames(height: CGFloat? = nil) -> [String: CGRect] {
+            let labelled = shown.read(height: height).descendants.filter { !$0.label.isEmpty && $0.label != "Stems" }
+            return Dictionary(labelled.map { ($0.label, shown.position(of: $0)) }, uniquingKeysWith: { first, _ in first })
+        }
+        let waiting = frames(), height = shown.size.height
+        #expect(waiting["Start recording"] != nil && waiting["Show in Finder"] != nil)
+        _ = try rig.begin()
+        await settle()
+        #expect(frames() == waiting)
+        #expect(shown.size.height == height + 32)
+        #expect(frames(height: height + 32 - missing) == waiting)
     }
 
     @Test("The whole line fits both surfaces, the ✕ included",
