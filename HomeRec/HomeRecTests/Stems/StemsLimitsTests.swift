@@ -89,9 +89,10 @@ struct StemsLimitsTests {
         }
     }
 
-    /// The Mac has Stems on and a model installed from the launch before, as after
-    /// an update that raised the limit.
-    @Test("Below a limit nothing of Stems shows, also with it on and a model installed, and the report says why",
+    /// The Mac has Stems on, a model installed and a recording waiting from the
+    /// launch before, as after an update that raised the limit.
+    @Test("Below a limit nothing of Stems shows, also with it on, a model and a recording that waits, and the report says why",
+          .enabled(if: StemsCoreMLGate.isEnabled, "HR_COREML=0: Core ML tests are run on the dev Mac"),
           arguments: Limit.allCases)
     func nothingBelowALimit(_ limit: Limit) async throws {
         let rig = try StemsAppRig()
@@ -103,7 +104,10 @@ struct StemsLimitsTests {
         #expect(rig.components.status.settings.isOn == true)
         #expect(OverflowMenu.actions(menu(rig, rig.components.status)).contains { $0.id.hasPrefix("stems") },
                 "above the limit there is something to hide")
+        let waiting = try await rig.recordTake()
         await rig.startNextLaunch()
+        let queueFile = try Data(contentsOf: rig.queueFile)
+        #expect(try rig.readQueueFile().jobs.map(\.takePath) == [waiting.path])
         rig.defaults.removeObject(forKey: StemsFeature.devArchivePathDefaultsKey)
         rig.defaults.removeObject(forKey: StemsFeature.devArchiveSHA256DefaultsKey)
         #expect(rig.defaults.bool(forKey: StemsFeature.enabledPreferenceKey))
@@ -132,14 +136,43 @@ struct StemsLimitsTests {
         }
         #expect(rig.offer?.server.requests.isEmpty == true)
         #expect(rig.announced.isEmpty)
-        #expect(rig.queue.jobs.isEmpty)
+        #expect(rig.clock.sleeperCount == 0, "a delay began, after which something would start")
+        #expect(rig.runner.attemptsStarted == 0)
         #expect(rig.stemsFolders.isEmpty)
 
         let snapshot = try #require(rig.diagnostics?())
         #expect(StemsDiagnostics.lines(for: snapshot).contains(limit.reason))
         // Left alone, for a limit that is lowered again, or a macOS that is updated.
         #expect(rig.names(in: rig.modelsFolder) == installed)
+        #expect(try Data(contentsOf: rig.queueFile) == queueFile)
         #expect(rig.defaults.bool(forKey: StemsFeature.enabledPreferenceKey))
+    }
+
+    @Test("A recording that waited on a Mac below a limit is split once the Mac is above it",
+          .enabled(if: StemsCoreMLGate.isEnabled, "HR_COREML=0: Core ML tests are run on the dev Mac"),
+          arguments: Limit.allCases)
+    func aboveTheLimitAgain(_ limit: Limit) async throws {
+        let rig = try StemsAppRig()
+        defer { Task { await rig.tearDown() } }
+        try await rig.launch(installing: "gains")
+        let waiting = try await rig.recordTake()
+        await rig.startNextLaunch()
+
+        let enough = rig.hardware
+        rig.hardware = limit.macBelowIt
+        rig.compose()
+        rig.delegate.connectStems(to: rig.recorder)
+        await waitUntil("the answer") { rig.components.capability != nil }
+        await settle()
+        #expect(rig.clock.sleeperCount == 0, "a delay began, after which something would start")
+        await rig.startNextLaunch()
+
+        rig.hardware = enough
+        await rig.launch()
+        await waitUntil("the model to be ready", timeout: ModelInstallRig.coreMLTimeout) { rig.models.isModelReady }
+        await rig.passLaunchDelay()
+        await rig.waitForOutcome(.done)
+        #expect(rig.queue.status(for: waiting) == .done(folder: rig.stemsFolder(of: waiting)))
     }
 
     private func menu(_ rig: StemsAppRig, _ stems: StemsStatusModel?) -> OverflowContext {

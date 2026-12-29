@@ -158,7 +158,9 @@ nonisolated enum CapabilityProbe {
         /// luck, and a strict `>` would exclude every 8 GB Mac.
         ///
         /// A Mac below this limit, or the next, shows nothing of Stems, also when
-        /// someone there already uses it; their model stays on disk.
+        /// someone there already uses it. Their model stays on disk, and so do the
+        /// recordings that wait: once the Mac is above the limit, as after an update of
+        /// macOS, those are split, however old they are by then.
         static let minimumMemoryBytes: UInt64 = 8 << 30
         /// The oldest macOS that Stems works on. 15 is the oldest that Home Rec
         /// itself runs on, so today this leaves no one out.
