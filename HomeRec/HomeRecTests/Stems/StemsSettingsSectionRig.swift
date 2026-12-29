@@ -139,6 +139,10 @@ final class StemsSettingsRig {
     let downloader = ScriptedModelDownloader()
     let recorder: RecorderViewModel
     let mayInstall = CurrentValueSubject<Bool, Never>(true)
+    /// Whether no recording's file is open.
+    let isFileClosed = CurrentValueSubject<Bool, Never>(true)
+    /// Where the app's end is announced.
+    let center = NotificationCenter()
     let store = TemporaryModelStore()
     /// On the Desktop, by default.
     let saveLocation = MockSaveLocationProviding(directory: URL(fileURLWithPath: "/Users/me/Desktop", isDirectory: true))
@@ -149,12 +153,15 @@ final class StemsSettingsRig {
     private final class Answers {
         var canSplitStems = true
         var isOn = false
+        var isQuitting = false
         var preferenceWrites: [Bool] = []
         var openedURLs: [URL] = []
     }
 
     var openedURLs: [URL] { answers.openedURLs }
     var isOn: Bool { answers.isOn }
+    /// What the recorder says once Quit has begun to close its file.
+    var isQuitting: Bool { get { answers.isQuitting } set { answers.isQuitting = newValue } }
     /// Everything stored as the user's choice, in order.
     var preferenceWrites: [Bool] { answers.preferenceWrites }
 
@@ -170,9 +177,10 @@ final class StemsSettingsRig {
         // It doesn't want the model, so that one put there by hand isn't warmed
         // up: no Core ML here.
         models = ModelManager(store: store.store, catalog: ModelCatalog(entries: [entry]), downloader: downloader,
-                              notificationCenter: NotificationCenter(), wantsModel: false,
+                              notificationCenter: center, wantsModel: false,
                               policy: StemsRunPolicy(delayAtLaunch: 0, delayAfterTake: 0), clock: ManualPollClock())
         models.bind(recordingGate: mayInstall.eraseToAnyPublisher())
+        models.bind(downloadGate: isFileClosed.eraseToAnyPublisher(), isQuitting: { answers.isQuitting })
         queue = harness.makeQueue(isEnabled: false)
         status = Self.makeStatus(models, queue, answers)
         let defaults = try #require(UserDefaults(suiteName: defaultsDomain))
@@ -252,6 +260,7 @@ final class StemsSettingsRig {
         case notEnoughSpace = "09-not-enough-space"
         case hidden = "10-hidden"
         case notKnownYet = "11-not-known-yet"
+        case waitingForRecording = "12-waiting-for-recording"
     }
 
     /// Reached the way a user reaches it.
@@ -261,6 +270,7 @@ final class StemsSettingsRig {
         switch scene {
         case .off, .hidden, .notKnownYet: break
         case .consent, .on: rig.status.chooseOn(in: .settings)
+        case .waitingForRecording: await rig.askDuringARecording()
         case .downloading: await rig.startDownload(reaching: 0.34)
         case .settingUp:
             rig.mayInstall.send(false)
@@ -272,6 +282,15 @@ final class StemsSettingsRig {
         case .notEnoughSpace: await rig.failDownload(.noSpace(requiredBytes: 1))
         }
         return rig
+    }
+
+    /// Download, pressed while a recording's file is open.
+    func askDuringARecording() async {
+        isFileClosed.send(false)
+        status.chooseOn(in: .settings)
+        status.confirmDownload()
+        // Until whatever would start it has had its chance.
+        await settle()
     }
 
     func startDownload(reaching fraction: Double) async {

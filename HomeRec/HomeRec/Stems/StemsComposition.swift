@@ -230,8 +230,9 @@ final class StemsComponents {
     /// the app has one recorder.
     ///
     /// The gates are subscribed before this returns, with the recorder's
-    /// publisher as it is. A `receive(on:)` would move both out of the
-    /// transition that opens a take, and let a model load start beside it.
+    /// publisher as it is. A `receive(on:)` would move them out of the
+    /// transition that opens a take, and let a model load or a download start
+    /// beside it.
     ///
     /// The hook is set in the same turn, before anything is known about this
     /// Mac: the recorder looks for it as a take starts, so one started a moment
@@ -243,6 +244,8 @@ final class StemsComponents {
         isConnected = true
         links.recordingURL = recorder.recordingURLProvider
         models.bind(recordingGate: recorder.allowsProcessTerminationPublisher)
+        models.bind(downloadGate: recorder.allowsProcessTerminationPublisher,
+                    isQuitting: { [weak recorder] in recorder?.isQuitting ?? true })
         runner.bind(recordingGate: recorder.allowsProcessTerminationPublisher)
         recorder.onTakeFinalized = { [weak queue] take in queue?.takeDidFinalize(take) }
         status.follow(lastRecording: recorder.$lastRecordingURL)
@@ -365,8 +368,8 @@ final class StemsComponents {
     /// that turned up later would start splitting takes unasked. The queue is
     /// on again when a model the user has just turned Stems on for arrives.
     ///
-    /// Only a model that is really gone clears the queue. While one is being
-    /// prepared, or has failed in a way that may pass, the jobs wait. The
+    /// Only a model that is really gone clears the queue. While one is on its
+    /// way, or has failed in a way that may pass, the jobs wait. The
     /// manager is silent until it has read its store, so "not read yet" is
     /// never taken for "gone".
     ///
@@ -385,7 +388,7 @@ final class StemsComponents {
             if isStemsWanted(), !queue.isEnabled { queue.setEnabled(true) }
             claimFolderIfNeeded()
             runner.jobsDidBecomeRunnable()
-        case .downloading, .preparing, .failed:
+        case .waitingForRecording, .downloading, .preparing, .failed:
             break
         }
     }

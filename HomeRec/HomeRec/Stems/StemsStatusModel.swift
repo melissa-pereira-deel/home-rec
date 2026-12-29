@@ -17,8 +17,7 @@
 //  percent on the line doesn't redraw Settings.
 //
 //  Nothing here touches a file, a volume or the recorder's work. While a take
-//  is recorded no stems are made. Only a download already under way goes on,
-//  and no view that follows it is on screen then.
+//  is recorded no stems are made. Only a download already under way goes on.
 //
 
 import AppKit
@@ -57,6 +56,7 @@ nonisolated enum StemsSettingsStatus: Equatable, Sendable {
         switch progress {
         case .ready: return nil
         case .downloading(let percent): return StemsCopy.downloading(percent)
+        case .waitingForRecording: return StemsCopy.downloadsAfterRecording
         case .settingUp: return StemsCopy.settingUp
         case .failed(.download): return StemsCopy.downloadFailed
         case .failed(.noConnection): return StemsCopy.noConnection
@@ -73,6 +73,7 @@ nonisolated enum StemsSettingsStatus: Equatable, Sendable {
         case .consent(let consent): consent.spokenValue
         case .on(.ready): StemsCopy.on
         case .on(.downloading(let percent)): StemsCopy.spokenDownloading(percent)
+        case .on(.waitingForRecording): StemsCopy.downloadsAfterRecording
         case .on(.settingUp): StemsCopy.spokenSettingUp
         case .on(.failed(.download)): StemsCopy.spokenDownloadFailed
         case .on(.failed(.noConnection)): StemsCopy.spokenNoConnection
@@ -83,8 +84,10 @@ nonisolated enum StemsSettingsStatus: Equatable, Sendable {
 
     /// Setting up has no ✕: it takes seconds, and Off stops it.
     var offersCancel: Bool {
-        if case .on(.downloading) = self { return true }
-        return false
+        switch self {
+        case .on(.waitingForRecording), .on(.downloading): true
+        case .on(.ready), .on(.settingUp), .on(.failed), .hidden, .notKnownYet, .off, .consent: false
+        }
     }
 
     var offersTryAgain: Bool {
@@ -96,6 +99,8 @@ nonisolated enum StemsSettingsStatus: Equatable, Sendable {
 /// How far the model is, with Stems on.
 nonisolated enum StemsModelProgress: Equatable, Sendable {
     case ready
+    /// The download starts once the recording that is open has been saved.
+    case waitingForRecording
     case downloading(StemsPercent)
     case settingUp
     case failed(StemsModelProblem)
@@ -150,6 +155,8 @@ nonisolated extension StemsSettingsStatus {
             // Off, whatever is wanted: On over a missing model would promise
             // stems that never come.
             self = facts.asking.map { .consent(StemsConsent($0)) } ?? .off
+        case .waitingForRecording:
+            self = facts.isWanted ? .on(.waitingForRecording) : .off
         case .downloading(let received, let total):
             self = facts.isWanted ? .on(.downloading(StemsPercent(received: received, total: total))) : .off
         case .preparing:
@@ -319,7 +326,7 @@ nonisolated struct StemsStep: Equatable, Sendable {
             case .terms:
                 switch model {
                 case .notInstalled, .failed: true
-                case .unavailable, .downloading, .preparing, .installed, nil: false
+                case .unavailable, .waitingForRecording, .downloading, .preparing, .installed, nil: false
                 }
             case .offQuestion: unfinishedJobs > 0
             }
@@ -591,8 +598,8 @@ final class StemsStatusModel {
         act { turnOff() }
     }
 
-    /// Ends the question, stops a download or the setting up, and drops every
-    /// unfinished job. The model and finished stems stay.
+    /// Ends the question, stops a download, the wait for one or the setting up,
+    /// and drops every unfinished job. The model and finished stems stay.
     private func turnOff() {
         placeAwaitingAnswer = nil
         step = nil
@@ -612,8 +619,8 @@ final class StemsStatusModel {
         act { startDownload(of: entry) }
     }
 
-    /// The ✕ beside the download in `place`. The same as Off: nothing would be
-    /// on.
+    /// The ✕ beside the download, or the wait for one, in `place`. The same as
+    /// Off: nothing would be on.
     func cancelDownload(in place: StemsPlace) {
         guard settings.offersCancel else { return }
         chooseOff(in: place)
@@ -658,11 +665,12 @@ final class StemsStatusModel {
         openURL(entry.licence.url)
     }
 
-    /// The preference is stored only once a download has begun: with no model
-    /// and none on its way, On is taken back as soon as it is stored.
+    /// The preference is stored only once a download has begun, or waits for a
+    /// recording to end: with no model and none on its way, On is taken back as
+    /// soon as it is stored.
     private func startDownload(of entry: ModelEntry) {
         models.startDownload(entry)
-        guard case .downloading = models.state else { return }
+        guard models.state.isOnItsWay else { return }
         placeAwaitingAnswer = nil
         // Not the Off question: a download is no answer to that one.
         if case .terms = step?.kind { step = nil }

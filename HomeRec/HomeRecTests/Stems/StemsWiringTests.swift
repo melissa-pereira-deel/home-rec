@@ -19,23 +19,24 @@ struct StemsWiringTests {
 
     /// What this Mac is has not been answered yet, so nothing has started. The
     /// gates are there already, in the turn that connected them.
-    @Test("Both gates follow the recorder from the moment it is connected, before anything starts")
+    @Test("Every gate follows the recorder from the moment it is connected, before anything starts")
     func gatesComeFirst() async throws {
         let rig = try StemsAppRig()
         defer { Task { await rig.tearDown() } }
         let answer = DispatchSemaphore(value: 0)
         rig.hardwareGate = answer
         rig.compose()
-        #expect(!rig.runner.isRecordingGateOpen && !rig.models.mayStartWork, "closed until the recorder says otherwise")
+        #expect(!rig.runner.isRecordingGateOpen && !rig.models.mayStartWork && !rig.models.mayStartDownload,
+                "closed until the recorder says otherwise")
 
         rig.delegate.connectStems(to: rig.recorder)
         #expect(rig.runner.isRecordingGateOpen)
-        #expect(rig.models.mayStartWork)
+        #expect(rig.models.mayStartWork && rig.models.mayStartDownload)
         #expect(rig.recorder.onTakeFinalized != nil, "a take started now would be missed")
 
         await rig.recorder.startRecording()
         #expect(!rig.runner.isRecordingGateOpen)
-        #expect(!rig.models.mayStartWork)
+        #expect(!rig.models.mayStartWork && !rig.models.mayStartDownload)
         #expect(!rig.models.isStateKnown && !rig.queue.isLoaded)
         #expect(rig.components.machinePolicy == nil)
         #expect(rig.components.capability == nil)

@@ -215,7 +215,7 @@ struct StemsStepTests {
     }
 
     @Test("The model decides about the terms, and the waiting recordings about the Off question", arguments: [
-        (nil, false), (.unavailable, false), (.notInstalled, true), (.downloading(received: 0, total: 1), false),
+        (nil, false), (.unavailable, false), (.notInstalled, true), (.waitingForRecording, false), (.downloading(received: 0, total: 1), false),
         (.preparing, false), (.installed(version: "1"), false), (.failed(.other), true),
     ] as [(ModelInstallState?, Bool)])
     func reasonToAsk(model: ModelInstallState?, asksForTheTerms: Bool) {

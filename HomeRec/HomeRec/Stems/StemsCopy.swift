@@ -25,6 +25,8 @@ nonisolated enum StemsCopy {
 
     static let consent = "Splits each new recording into vocals, drums, bass and other, on this Mac."
     static let readTheTerms = "Read the terms"
+    /// Shown and spoken.
+    static let downloadsAfterRecording = "Downloads after this recording"
     static let settingUp = "setting up…"
     static let downloadFailed = "download failed"
     static let noConnection = "no connection"

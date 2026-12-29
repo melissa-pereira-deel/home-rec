@@ -244,7 +244,7 @@ class RecorderViewModel: ObservableObject {
     /// A failure reported while a start or stop was in flight, waiting for that
     /// operation to land. See `handleTakeFailure`.
     private var pendingFailure: RecorderError?
-    private var isQuitting = false
+    private(set) var isQuitting = false
 
     /// Whether ending this process now is safe — quitting, or letting Sparkle
     /// replace the app.

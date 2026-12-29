@@ -228,6 +228,15 @@ struct StemsStatusWiringTests {
         #expect(rig.status.settings == .off && rig.storedPreference == false)
         #expect(rig.status.step == StemsStep(place: place, kind: .terms(offer.entry)))
         #expect(offer.server.requests.isEmpty)
+
+        // Agreed to in a recording: it waits for that to end.
+        await rig.recorder.startRecording()
+        rig.status.confirmDownload()
+        #expect(rig.status.step == nil && rig.status.settings == .on(.waitingForRecording))
+        await settle()
+        #expect(offer.server.requests.isEmpty)
+        await rig.recorder.stopRecording()
+        await waitUntil("the request") { offer.server.requests.count == 1 }
     }
 
     /// Plugging the Mac in would start nothing: there is no model yet.
@@ -304,9 +313,13 @@ struct StemsStatusWiringTests {
     func offStopsTheSettingUp() async throws {
         let rig = try StemsAppRig.offeringADownload()
         defer { Task { await rig.tearDown() } }
+        rig.holdDownloadsHalfway()
         await rig.launch()
-        await rig.recorder.startRecording()
         rig.agreeToTheDownload()
+        await waitUntil("the transfer") { rig.offer?.server.pauses == 1 }
+        // Holds the setting up back.
+        await rig.recorder.startRecording()
+        rig.offer?.server.release()
         await waitUntil("the setting up") { rig.status.settings == .on(.settingUp) }
         rig.status.cancelDownload(in: .settings)
         #expect(rig.status.settings == .on(.settingUp))

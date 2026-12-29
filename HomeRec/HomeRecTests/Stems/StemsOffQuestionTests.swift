@@ -8,6 +8,7 @@
 //
 
 import AppKit
+import Combine
 import Foundation
 import SwiftUI
 import Testing
@@ -24,7 +25,7 @@ struct StemsOffQuestionTests {
     // MARK: - Nothing to lose
 
     @Test("With no recording waiting, Off asks nothing and stops whatever was under way",
-          arguments: [StemsSettingsRig.Scene.on, .downloading, .settingUp, .noConnection], StemsPlace.allCases)
+          arguments: [StemsSettingsRig.Scene.on, .waitingForRecording, .downloading, .settingUp, .noConnection], StemsPlace.allCases)
     func nothingWaiting(scene: StemsSettingsRig.Scene, place: StemsPlace) async throws {
         let rig = try await StemsSettingsRig.showing(scene)
         defer { rig.cleanUp() }
@@ -167,7 +168,8 @@ struct StemsOffQuestionTests {
         }
     }
 
-    @Test("Turn off during a download or the setting up cancels it", arguments: [StemsSettingsRig.Scene.downloading, .settingUp])
+    @Test("Turn off cancels a download, one that waits for a recording included, and the setting up",
+          arguments: [StemsSettingsRig.Scene.waitingForRecording, .downloading, .settingUp])
     func turnOffCancelsTheSetup(scene: StemsSettingsRig.Scene) async throws {
         let rig = try await StemsSettingsRig.showing(scene)
         defer { rig.cleanUp() }
@@ -177,6 +179,10 @@ struct StemsOffQuestionTests {
         #expect(rig.models.state == before && rig.isOn)
         rig.status.confirmOff()
         #expect(rig.models.state == .notInstalled && !rig.isOn && rig.queue.jobs.isEmpty)
+        let started = rig.downloader.started
+        rig.isFileClosed.send(true)
+        await settle()
+        #expect(rig.downloader.started == started && rig.models.state == .notInstalled)
     }
 
     // MARK: - One question, in one place
@@ -287,7 +293,7 @@ struct StemsOffQuestionTests {
     }
 
     @Test("The place that asks shows both sentences and both buttons, Keep on first; the other shows the state",
-          arguments: [StemsSettingsRig.Scene.on, .downloading, .settingUp, .noConnection], StemsPlace.allCases)
+          arguments: [StemsSettingsRig.Scene.on, .waitingForRecording, .downloading, .settingUp, .noConnection], StemsPlace.allCases)
     func panelAsks(scene: StemsSettingsRig.Scene, place: StemsPlace) async throws {
         let rig = try await StemsSettingsRig.showing(scene)
         defer { rig.cleanUp() }

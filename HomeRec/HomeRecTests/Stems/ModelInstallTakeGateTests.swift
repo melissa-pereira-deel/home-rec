@@ -50,10 +50,51 @@ struct ModelInstallTakeGateTests {
                                    notificationCenter: rig.center)
         await rig.launch(manager)
         manager.startDownload(rig.entry)
+        await settle()
+        #expect(manager.state == .waitingForRecording)
+        #expect(rig.harness.server.requests.isEmpty)
+
+        manager.bind(downloadGate: Just(true).eraseToAnyPublisher(), isQuitting: { false })
         await waitUntil("the download") { manager.state == .preparing }
         await settle()
         #expect(rig.spy.compileCount == 0)
         manager.cancel()
+    }
+
+    /// The bytes come in beside the recording; what loads the Mac doesn't start.
+    @Test("A download goes on when a recording starts, and the setting up waits until it is over")
+    func recordingDuringADownload() async throws {
+        let rig = try ModelInstallRig()
+        defer { rig.cleanup() }
+        let (server, payload) = (rig.harness.server, rig.harness.payload)
+        server.setHandler { _, _ in
+            var reply = StubReply.ok(payload)
+            reply.pauseAfter = payload.count / 2
+            return reply
+        }
+        await rig.launch()
+        let log = StateLog(rig.manager)
+        rig.manager.startDownload(rig.entry)
+        await waitUntil("the transfer to stop half-way") { server.pauses == 1 }
+
+        rig.takeGate.send(false)
+        rig.downloadGate.send(false)
+        await settle()
+        guard case .downloading = rig.manager.state else {
+            Issue.record("the recording stopped the download: \(rig.manager.state)")
+            return
+        }
+        server.release()
+        await waitUntil("the archive") { rig.manager.state == .preparing }
+        await settle()
+        #expect(rig.spy.compileCount == 0 && rig.spy.loadCount == 0, "set up beside a recording")
+
+        rig.downloadGate.send(true)
+        rig.takeGate.send(true)
+        await rig.settled()
+        #expect(rig.manager.state == .installed(version: "1.0.0"))
+        #expect(server.requests.count == 1)
+        #expect(log.phases == ["notInstalled", "downloading", "preparing", "installed"])
     }
 
     @Test func aTakeThatStartsWhileUnpackingStopsItAndItStartsOverAfterwards() async throws {

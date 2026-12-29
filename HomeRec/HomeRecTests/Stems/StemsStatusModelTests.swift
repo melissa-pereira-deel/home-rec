@@ -188,6 +188,7 @@ struct StemsStatusModelTests {
     }
 
     @Test("A waiting recording waits for the setup first, then for another recording, and otherwise for nothing", arguments: [
+        (.waitingForRecording, .setup, .setup),
         (.downloading(received: 0, total: 1), .setup, .setup),
         (.preparing, .setup, .setup),
         (.failed(.offline), .setup, .setup),

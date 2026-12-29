@@ -12,6 +12,7 @@
 //
 
 import AppKit
+import Combine
 import SwiftUI
 import Testing
 @testable import HomeRec
@@ -131,10 +132,13 @@ struct StemsFocusTests {
         (.consent, "Download 84.3 megabytes"), (.noConnection, StemsCopy.tryAgain),
     ]
 
-    @Test("In Settings, the keyboard goes from what starts a download to the ✕, and from there to Off", arguments: starts)
-    func startAndCancelDownload(_ scene: StemsSettingsRig.Scene, _ button: String) async throws {
+    @Test("In Settings, the keyboard goes from what starts a download to the ✕, and from there to Off",
+          arguments: starts, [false, true])
+    func startAndCancelDownload(_ start: (StemsSettingsRig.Scene, String), duringARecording: Bool) async throws {
+        let (scene, button) = start
         let rig = try await StemsSettingsRig.showing(scene)
         defer { rig.cleanUp() }
+        if duringARecording { rig.isFileClosed.send(false) }
         let shown = await settings(rig.status, rig)
         defer { shown.close() }
         #expect(await shown.focus(controlAt: try #require(shown.element(button)).frame))
@@ -193,7 +197,8 @@ struct StemsFocusTests {
         #expect(shown.focusedButton == (button == "M4A" ? "M4A" : StemsCopy.on))
     }
 
-    nonisolated static let presses = starts + [(StemsSettingsRig.Scene.downloading, StemsCopy.spokenCancelDownload)]
+    nonisolated static let cancels: [StemsSettingsRig.Scene] = [.waitingForRecording, .downloading]
+    nonisolated static let presses = starts + cancels.map { ($0, StemsCopy.spokenCancelDownload) }
 
     @Test("In Settings, a press by mouse or VoiceOver leaves the keyboard where it is", arguments: presses, [true, false])
     func settingsPressWithoutTheKeyboard(_ press: (StemsSettingsRig.Scene, String), byMouse: Bool) async throws {
@@ -210,7 +215,7 @@ struct StemsFocusTests {
         // what macOS then does with it is left alone.
         if scene != .consent || !byMouse { #expect(shown.focusedButton == "M4A") }
         await shown.pressSpace()
-        #expect(rig.status.settings.offersCancel == (scene != .downloading), "the ✕ was given the keyboard")
+        #expect(rig.status.settings.offersCancel == !Self.cancels.contains(scene), "the ✕ was given the keyboard")
     }
 
     /// The failure is one from before launch, so the store is read again and

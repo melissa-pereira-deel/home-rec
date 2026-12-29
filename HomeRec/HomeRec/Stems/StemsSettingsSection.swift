@@ -135,7 +135,9 @@ struct StemsSettingsSection: View {
     }
 
     private func statusRow(_ text: String, _ status: StemsSettingsStatus) -> some View {
-        HStack(spacing: GlassSpacing.xxs) {
+        // The wait's words and the ✕ have the whole width between them, and the
+        // ✕ has air of its own.
+        HStack(spacing: status == .on(.waitingForRecording) ? 0 : GlassSpacing.xxs) {
             // A problem is a step brighter than progress.
             GlassMetaLabel(text, color: status.offersTryAgain ? .textSecondary : .textTertiary)
                 // In steps of ten percent, like the section's own value.
