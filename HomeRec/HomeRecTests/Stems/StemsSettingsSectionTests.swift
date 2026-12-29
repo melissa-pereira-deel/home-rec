@@ -56,11 +56,11 @@ struct StemsSettingsSectionTests {
         case .settingUp: on("text Setting up")
         case .on: on("text Installed Model by [its maker]", "button Terms (Opens in your browser)")
         case .onOldReceipt: on(adds)
-        case .downloadFailed: on("text Download failed", tryAgain)
+        case .downloadFailed: on("text Model didn't download", tryAgain)
         case .noConnection: on("text No internet connection", tryAgain)
         case .notEnoughSpace:
             on("text Not enough disk space", "text Stems need 224 MB free, plus room for your next recording.", tryAgain)
-        case .downloadNotAvailable: on("text Download not available", "text Check for an update to Home Rec.")
+        case .downloadNotAvailable: on("text Model not available", "text Check for an update to Home Rec.")
         }
     }
 
@@ -80,10 +80,10 @@ struct StemsSettingsSectionTests {
     /// elements above.
     nonisolated static let drawnWords: [(Scene, String, String?)] = [
         (.waitingForRecording, "Downloads after this recording", nil), (.downloading, "Downloading 34%", nil),
-        (.settingUp, "Setting up…", nil), (.downloadFailed, "Download failed", nil),
+        (.settingUp, "Setting up…", nil), (.downloadFailed, "Model didn't download", nil),
         (.noConnection, "No connection", nil),
         (.notEnoughSpace, "Not enough space", "Stems need 224\u{a0}MB free, plus room for your next recording."),
-        (.downloadNotAvailable, "Download not available", "Check for an update to Home Rec."),
+        (.downloadNotAvailable, "Model not available", "Check for an update to Home Rec."),
     ]
 
     @Test("The status on show is in the approved words, pixel for pixel", arguments: drawnWords, StemsPlace.allCases)
@@ -155,7 +155,7 @@ struct StemsSettingsSectionTests {
         #expect(!shown.contains { $0.isButton })
         #expect(shown.first { $0.isSwitch }?.isOn == true)
         #expect(shown.dropFirst().map(\.summary)
-                == ["text Download not available", "text Check for an update to Home Rec."])
+                == ["text Model not available", "text Check for an update to Home Rec."])
         #expect(!shown.contains { $0.hint.contains("update") })
         #expect(rig.status.tryDownloadAgain(in: place) == nil)
     }

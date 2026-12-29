@@ -51,7 +51,7 @@ nonisolated enum StemsCopy {
     /// Also in the menu.
     static let settingUp = "Setting up…"
     /// Shown and spoken.
-    static let downloadFailed = "Download failed"
+    static let downloadFailed = "Model didn't download"
     static let noConnection = "No connection"
     static let notEnoughSpace = "Not enough space"
     /// On a line of its own, like the advice below: the user has to know how much
@@ -60,7 +60,7 @@ nonisolated enum StemsCopy {
         "Stems need \(size(requiredBytes)) free, plus room for your next recording."
     }
     /// Shown and spoken.
-    static let downloadNotAvailable = "Download not available"
+    static let downloadNotAvailable = "Model not available"
     /// On a line of its own, always, and in the menu: there is no button here.
     static let downloadNotAvailableAdvice = "Check for an update to Home Rec."
     /// Also on the line under a recording.
@@ -105,6 +105,14 @@ nonisolated enum StemsCopy {
         "Stems for this recording need \(size(requiredBytes)) free, plus room for your next recording."
     }
 
+    // MARK: The strip, for a model that didn't download
+
+    // Whole sentences, like the announcements, which are made of these.
+    static let modelNotDownloaded = "Stems model didn't download."
+    static let modelNotAvailable = "Stems model isn't available."
+    static let becauseNoConnection = "\(spokenNoConnection)."
+    static let becauseNotEnoughSpace = "\(notEnoughSpace)."
+
     // MARK: VoiceOver
 
     /// Of the panel, the window and the line.
@@ -125,10 +133,10 @@ nonisolated enum StemsCopy {
     static let spokenFailed = "Failed"
 
     // Said by itself, in whole sentences: nothing on screen gives the context.
-    static let announcedDownloadFailed = "\(stemsDownloadFailed)."
-    static let announcedNoConnection = "\(announcedDownloadFailed) \(spokenNoConnection)."
-    static let announcedNotEnoughSpace = "\(announcedDownloadFailed) \(spokenNotEnoughSpace)."
-    static let announcedDownloadNotAvailable = "\(stemsDownloadNotAvailable). \(downloadNotAvailableAdvice)"
+    static let announcedDownloadFailed = modelNotDownloaded
+    static let announcedNoConnection = "\(modelNotDownloaded) \(becauseNoConnection)"
+    static let announcedNotEnoughSpace = "\(modelNotDownloaded) \(becauseNotEnoughSpace)"
+    static let announcedDownloadNotAvailable = "\(modelNotAvailable) \(downloadNotAvailableAdvice)"
     static let announcedSetupFinished = "Stems setup is finished."
     static let announcedTermsWaiting = "The stems terms are waiting in Settings, in the Home Rec window."
     /// The Off question as it is shown.
@@ -180,10 +188,10 @@ nonisolated struct StemsPercent: Equatable, Sendable {
 /// in "…" opens the small window. The words it shares with the panel are above.
 nonisolated extension StemsCopy {
     static let menuTitle = "Split into Stems"
-    static let menuTitleDownloadFailed = "Split into Stems (download failed)"
+    static let menuTitleDownloadFailed = "Split into Stems (model didn't download)"
     static let menuTitleNoConnection = "Split into Stems (no connection)"
     static let menuTitleNotEnoughSpace = "Split into Stems (not enough space)"
-    static let menuTitleDownloadNotAvailable = "Split into Stems (download not available)"
+    static let menuTitleDownloadNotAvailable = "Split into Stems (model not available)"
 
     static let menuOffAsks = "Off…"
     static let menuNewRecordings = "New Recordings"

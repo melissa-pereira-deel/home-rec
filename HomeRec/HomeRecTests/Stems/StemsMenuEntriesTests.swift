@@ -91,13 +91,13 @@ struct StemsMenuEntriesTests {
         State(stems: .on(.ready, offAsks: false), row: "✓ Split into Stems >", submenu: ["Off", "✓ New Recordings"]),
         State(stems: .on(.ready, offAsks: true), row: "✓ Split into Stems >", submenu: ["Off…", "✓ New Recordings"]),
         State(stems: .on(.failed(.download, tryAgainAsks: false), offAsks: false),
-              row: "✓ Split into Stems (download failed) >", submenu: ["Off", "✓ New Recordings", "—", "Try Again"]),
+              row: "✓ Split into Stems (model didn't download) >", submenu: ["Off", "✓ New Recordings", "—", "Try Again"]),
         State(stems: .on(.failed(.noConnection, tryAgainAsks: true), offAsks: true),
               row: "✓ Split into Stems (no connection) >", submenu: ["Off…", "✓ New Recordings", "—", "Try Again…"]),
         State(stems: .on(.failed(.notEnoughSpace(requiredBytes: 224_000_000), tryAgainAsks: false), offAsks: false),
               row: "✓ Split into Stems (not enough space) >", submenu: ["Off", "✓ New Recordings", "—", "Try Again"]),
         State(stems: .on(.failed(.downloadNotAvailable, tryAgainAsks: true), offAsks: false),
-              row: "✓ Split into Stems (download not available) >",
+              row: "✓ Split into Stems (model not available) >",
               submenu: ["Off", "✓ New Recordings", "—", "(Check for an update to Home Rec.)"]),
     ]
 
