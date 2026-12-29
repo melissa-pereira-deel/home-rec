@@ -270,7 +270,12 @@ final class StemJobQueue: ObservableObject {
 
     /// Whether Stems is on. Takes that finish while it is off never become
     /// jobs, and turning it on never looks back for them.
-    private(set) var isEnabled: Bool
+    private(set) var isEnabled: Bool {
+        didSet { if !isEnabled, !hasReadFile { wasOffBeforeFile = true } }
+    }
+    /// Stems was turned off with the file still unread. Its jobs go when it is
+    /// read, even if Stems is on again by then.
+    private var wasOffBeforeFile = false
     /// Whether the jobs in `queue.json` are among `jobs`. Until then nothing is
     /// written. From then on they can be counted, cancelled and turned off.
     private(set) var hasReadFile = false
@@ -369,7 +374,9 @@ final class StemJobQueue: ObservableObject {
             gain: nil
         )
         jobs.append(job)
-        enforceCapacity()
+        // The launch scan may still find jobs with nothing left to them. They
+        // must not push out one that has its take, so `apply` counts then.
+        if isLoaded { enforceCapacity() }
         persist()
         StemsLogEvent.enqueue.log(["job": StemsLogEvent.id(job.id), "dur_s": Self.wholeSeconds(take.duration)])
         resolveIdentity(of: job)
@@ -476,7 +483,7 @@ final class StemJobQueue: ObservableObject {
         let wasOff = !isEnabled
         let store = store
         let result = await StemsBackgroundIO.run { store.load() }
-        adopt(LaunchFile(result: result, wasOff: wasOff))
+        adopt(LaunchFile(result: result, wasOff: wasOff || wasOffBeforeFile))
     }
 
     /// Looks at what the jobs in the file are about, and cleans up after
@@ -511,9 +518,9 @@ final class StemJobQueue: ObservableObject {
     /// What `queue.json` said at launch.
     private nonisolated struct LaunchFile: Sendable {
         let result: StemJobStore.LoadResult
-        /// Stems was off when the read began, so its takes are not looked at.
-        /// All but finished jobs must be forgotten, even if it has been turned
-        /// on since.
+        /// Stems was off when the read began or at any time until it ended, so
+        /// its takes are not looked at. All but finished jobs must be
+        /// forgotten, even if it has been turned on since.
         let wasOff: Bool
 
         var contents: StemQueueFile? {
@@ -629,8 +636,7 @@ final class StemJobQueue: ObservableObject {
         var restored = file.contents?.jobs ?? []
         // Anything recorded since launch is newer than the file.
         if lastOutcome == nil { lastOutcome = file.contents?.lastOutcome }
-        // Off all along, or turned off while the file was being read.
-        if file.wasOff || !isEnabled, forgetUnfinished(in: &restored, reason: "off") { dirty = true }
+        if file.wasOff, forgetUnfinished(in: &restored, reason: "off") { dirty = true }
 
         // Takes enqueued since launch go after the restored ones and replace
         // any restored entry for the same path; the newest take is one of
@@ -677,6 +683,11 @@ final class StemJobQueue: ObservableObject {
         enforceCapacity()
         if !gone.isEmpty || !scan.cleanedUp.isEmpty || jobs.count != count { persist() }
         if jobs.contains(where: Self.isRunnable) { runner?.jobsDidBecomeRunnable() }
+        // A drive that came back since the scan looked has had its event, and
+        // `drivesDidChange` left these jobs to the scan.
+        for job in jobs where scan.away.contains(job.id) && job.phase == .queued && job.identity == nil {
+            resolveIdentity(of: job)
+        }
     }
 
     /// False if there was nothing to forget. A finished job stays: Show in
