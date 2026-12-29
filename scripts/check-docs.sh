@@ -310,6 +310,9 @@ fi
 # names, so one that came back under a new name would go unseen. Whole string
 # literals, up to the number where they have one: "Download \(" may not come back,
 # and the button that agrees to the terms may still be called Download.
+#
+# This reads StemsCopy.swift only. A word written straight into a view or a menu
+# is not seen here.
 stems_copy=HomeRec/HomeRec/Stems/StemsCopy.swift
 stems_removed_copy=(
   '"stems"' '"On"' '"Splits each new recording into vocals, drums, bass and other, on this Mac."'
