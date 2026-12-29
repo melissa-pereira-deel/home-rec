@@ -264,6 +264,13 @@ asks them again. `ShippedModelsTests` fails when a shipped entry is changed, or 
 removed without being withdrawn, or when Stems is switched off after a release
 offered it, and says what to do.
 
+**Never revert the commit that switched Stems on once it was released.** It takes
+the list that the test reads (`ShippedModels.all`) back as well, so the test passes,
+and the update leaves the model on people's Macs for good. Withdraw the model
+instead. `check-docs.sh --candidate` and `--release` compare that list with the one
+in the last release's tag and stop such an update. If a version was tagged but never
+published, delete its tag, or it counts as a release.
+
 No test can see the file itself, so these two are up to you:
 
 - **Never replace the file at its address.** Every released version checks the

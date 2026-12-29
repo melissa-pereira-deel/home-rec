@@ -31,6 +31,7 @@ set -uo pipefail
 
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 export HOME_REC_CHECK_DOCS_HARNESS=1
+export HOME_REC_PRIVACY_URL="http://127.0.0.1:9/privacy"   # For a case that names no page: never the live one.
 work=$(mktemp -d "${TMPDIR:-/tmp}/check-docs-stems.XXXXXX") || exit 2
 trap 'rm -rf "$work"' EXIT
 
@@ -854,6 +855,109 @@ fresh_copy release-new-page
 flip_on
 HOME_REC_PRIVACY_URL="file://$work/new.html" run_check "${release[@]}"
 expect "--release accepts a page that discloses the download" any "✓ Privacy page file://$work/new.html discloses the model download" "Privacy page file://$work/new.html lacks"
+
+# --- what has shipped, against the last release --------------------------------
+# released NAME [with-the-model]: a copy whose last release, v9.8.0, had Stems off
+# or offered the model, and a commit after it.
+released() {
+  fresh_copy "$1"
+  commit "before Stems"
+  [ "$#" -eq 1 ] || { flip_on; commit "switch Stems on"; }
+  in_case tag v9.8.0
+  printf 'More.\n' > "$case_dir/docs/seeded.md"
+  commit "work after it"
+}
+in_case() { git -C "$case_dir" -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false -c tag.gpgsign=false "$@"; }
+commit() { stage; in_case commit -qm "$1"; }
+
+candidate=("$checkdocs" --candidate 0.0.0 "$work/none.dmg")
+kept="✓ The list of shipped models still has all that v9.8.0 had"
+lost="✗ The list of shipped models is not what v9.8.0 had"
+
+released shipped-kept with-the-model
+run_check "${candidate[@]}"
+expect "a list that still has the last release's line is fine" any "$kept" "$lost"
+
+released shipped-first
+flip_on
+commit "switch Stems on"
+run_check "${candidate[@]}"
+expect "so is the first line, after a release without one" any "$kept: 0 models" "$lost"
+
+released shipped-reverted with-the-model
+in_case revert --no-edit v9.8.0 > /dev/null
+run_check "$checkdocs"
+expect "after a release, reverting the switch-on commit leaves a tree that looks right" 0 "✓ StemsFeature.isShipping is false" "✗"
+run_check "${candidate[@]}"
+expect "reverting the switch-on commit after a release fails" 1 "$lost"
+expect "and names the model" 1 "      test-model@1.0.0 is gone"
+expect "and what to do" 1 "revert that revert"
+run_check "${release[@]}"
+expect "with --release as well" 1 "$lost"
+
+released shipped-changed with-the-model
+replace "$shipped_list" "bytes: 48000000" "bytes: 48000001"
+run_check "${candidate[@]}"
+expect "a line that was changed fails, and says what was changed" 1 "      test-model@1.0.0 had bytes 48000000"
+
+released shipped-added with-the-model
+replace "$shipped_list" "        ShippedModel(id: \"test-model\"" "        ShippedModel(id: \"next\", version: \"1.0.0\", contract: \"c\", terms: \"t\", termsAddress: \"a\",
+                     termsHash: \"2\", address: \"b\", bytes: 48_000_000, sha256: \"c\"),
+        ShippedModel(id: \"test-model\""
+replace "$shipped_list" "bytes: 48000000, //" "bytes: 48_000_000, //"
+run_check "${candidate[@]}"
+expect "a new line, or the same number written another way, is no change" any "$kept: 1 model" "$lost"
+
+# The release that is being made is tagged before --release runs.
+released shipped-tagged with-the-model
+replace "$shipped_list" "$one_shipped" "$empty_list"
+commit "Revert the switch-on commit"
+in_case tag v9.9.0
+run_check "${release[@]}"
+expect "a tag on this very commit is not the last release" 1 "$lost"
+
+released shipped-elsewhere
+in_case checkout -q -b another
+flip_on
+commit "a release from another branch"
+in_case tag v9.9.0
+in_case checkout -q -
+run_check "${candidate[@]}"
+expect "nor is one on another branch" any "$kept" "$lost"
+
+released shipped-not-in-the-tag
+in_case checkout -q v9.8.0
+rm "$case_dir/$shipped_list"
+commit "before there was a list"
+in_case tag v9.8.1
+cp "$start/$shipped_list" "$case_dir/$shipped_list"
+commit "the list"
+run_check "${candidate[@]}"
+expect "a release from before the list had no models" any "✓ The list of shipped models still has all that v9.8.1 had: 0 models" "✗ The list"
+
+released shipped-moved with-the-model
+in_case mv "$shipped_list" HomeRec/HomeRecTests/ShippedModels.swift
+commit "move the list"
+in_case tag v9.8.1
+in_case mv HomeRec/HomeRecTests/ShippedModels.swift "$shipped_list"
+replace "$shipped_list" "$one_shipped" "$empty_list"
+commit "move it back, without the line"
+run_check "${candidate[@]}"
+expect "the list is found where the last release had it" 1 "✗ The list of shipped models is not what v9.8.1 had"
+
+fresh_copy shipped-no-tags
+commit "no release"
+run_check "${candidate[@]}"
+expect "without the tags of the releases there is nothing to compare with, so it fails" 1 \
+  "✗ Could not read the last release's tag" "✓ The list of shipped models"
+run_check "$checkdocs"
+expect "but not in the normal run, which has no tags in CI" 0 \
+  "• The list of shipped models is compared with the last release only for a release" "✗"
+
+released shipped-unreadable with-the-model
+replace "$shipped_list" "bytes: 48000000" "bytes: 48 * megabyte"
+run_check "${candidate[@]}"
+expect "a list that can't be read fails" 1 "✗ Could not read the list of shipped models" "$kept"
 
 echo
 echo "$passed passed, $failed failed"
