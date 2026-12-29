@@ -8,9 +8,9 @@
 //
 //      xcodebuild test … -only-testing:HomeRecTests/StandInOutputHashTests | grep standin-sha
 //
-//  The values are not pinned here: they hold for one Mac, macOS and Xcode, and
-//  Core ML and vDSP may round differently on another. What must hold
-//  everywhere is asserted: the same recording gives the same stems, bit for bit.
+//  On the Mac named in `StandInOutputHashValues` they must also be the values
+//  kept there; elsewhere they are only printed. What must hold everywhere is
+//  asserted everywhere: the same recording gives the same stems, bit for bit.
 //
 
 import CryptoKit
@@ -42,7 +42,7 @@ struct StandInOutputHashTests {
             }
         }
         let first = try await digest()
-        print("[standin-sha] prediction \(name) \(first)")
+        Self.report("prediction \(name)", first)
         #expect(try await digest() == first)
     }
 
@@ -68,8 +68,30 @@ struct StandInOutputHashTests {
             return Self.hex(hasher.finalize())
         }
         let first = try await digest()
-        print("[standin-sha] split \(name) \(Int(sampleRate)) \(first)")
+        Self.report("split \(name) \(Int(sampleRate))", first)
         #expect(try await digest() == first)
+    }
+
+    /// A Mac that isn't the one the values belong to has nothing to be held to.
+    @Test func onlyTheMacTheValuesBelongToIsHeldToThem() {
+        typealias Values = StandInOutputHashValues
+        #expect(Values.values.count == 15)
+        #expect(Values.values.values.allSatisfy { $0.count == 64 })
+        #expect(Values.values.keys.allSatisfy { Values.expected($0, on: Values.machine) != nil })
+        for change: WritableKeyPath<Values.Machine, String> in [\.mac, \.system, \.xcode] {
+            var other = Values.machine
+            other[keyPath: change] = "another"
+            #expect(Values.values.keys.allSatisfy { Values.expected($0, on: other) == nil })
+        }
+    }
+
+    private static func report(_ name: String, _ digest: String, sourceLocation: SourceLocation = #_sourceLocation) {
+        print("[standin-sha] \(name) \(digest)")
+        if let expected = StandInOutputHashValues.expected(name) {
+            #expect(digest == expected, "\(name) changed", sourceLocation: sourceLocation)
+        } else {
+            print("[standin-machine] \(name) not compared: this is \(StandInOutputHashValues.Machine.current)")
+        }
     }
 
     private static func hex(_ digest: SHA256.Digest) -> String {
