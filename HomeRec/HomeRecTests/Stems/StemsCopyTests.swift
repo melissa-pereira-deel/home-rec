@@ -61,6 +61,15 @@ struct StemsCopyTests {
         (StemsCopy.spokenNotEnoughSpace, "Not enough disk space"),
         (StemsCopy.spokenLinkHint, "Opens in your browser"),
         (StemsCopy.spokenTryDownloadAgainHint, "Downloads the model again"),
+        // Said by itself.
+        (StemsCopy.announcedDownloadFailed, "Stems download failed."),
+        (StemsCopy.announcedNoConnection, "Stems download failed. No internet connection."),
+        (StemsCopy.announcedNotEnoughSpace, "Stems download failed. Not enough disk space."),
+        (StemsCopy.announcedDownloadNotAvailable, "Stems download not available. Check for an update to Home Rec."),
+        (StemsCopy.announcedSetupFinished, "Stems setup is finished."),
+        (StemsCopy.announcedTermsWaiting, "The stems terms are waiting in Settings, in the Home Rec window."),
+        (StemsCopy.announcedOffQuestion(2), "2 recordings aren't split yet. If you turn this off, they can't be split later."),
+        (StemsCopy.announcedOffQuestion(1), "1 recording isn't split yet. If you turn this off, it can't be split later."),
         // The menu's.
         (StemsCopy.off, "Off"),
         (StemsCopy.menuTitle, "Split into Stems"),

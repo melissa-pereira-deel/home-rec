@@ -10,6 +10,7 @@
 //
 
 import AppKit
+import Combine
 import SwiftUI
 import Testing
 @testable import HomeRec
@@ -56,8 +57,11 @@ final class StemsStatusLineRig {
             queue: queue,
             preference: StemsStatusModel.Preference(isOn: { true }, set: { _ in }),
             canSplitStems: { true },
-            openURL: { _ in Issue.record("the line opens no page") }
+            openURL: { _ in Issue.record("the line opens no page") },
+            isAppActive: { true },
+            announce: { Issue.record("announced: \($0)") }
         )
+        status.bind(recordingGate: Just(true).eraseToAnyPublisher(), isQuitting: { false })
         status.follow(lastRecording: recorder.$lastRecordingURL)
         await queue.load()
         await settle()

@@ -425,6 +425,8 @@ final class StemsStatusModel {
     @ObservationIgnored private let preference: Preference
     @ObservationIgnored private let canSplitStems: @MainActor () -> Bool
     @ObservationIgnored private let openURL: @MainActor (URL) -> Void
+    @ObservationIgnored private let isAppActive: @MainActor () -> Bool
+    @ObservationIgnored private let announce: @MainActor (String) -> Void
 
     /// The recording on show.
     @ObservationIgnored private var take: URL?
@@ -439,6 +441,15 @@ final class StemsStatusModel {
     /// The model the user agreed to since launch. Try again asks no second time
     /// for it, and never starts any other without asking.
     @ObservationIgnored private var agreedTo: ModelEntry?
+    /// These three as in `StemsAnnouncement.Moment`.
+    @ObservationIgnored private var awaitsSetup = false
+    @ObservationIgnored private var timesOffAsked = 0
+    @ObservationIgnored private var timesTermsHidden = 0
+    @ObservationIgnored private var isRecordingFileOpen = true
+    @ObservationIgnored private var isQuitting: @MainActor () -> Bool = { false }
+    @ObservationIgnored private var recordingGateCancellable: AnyCancellable?
+    /// How things were when it was last decided whether to announce something.
+    @ObservationIgnored private var lastMoment = StemsAnnouncement.Moment()
     /// The job of the recording on show was last seen waiting or running.
     @ObservationIgnored private var isUnderWay = false
     @ObservationIgnored private var isSavedUnclaimed = false
@@ -447,12 +458,15 @@ final class StemsStatusModel {
     @ObservationIgnored private var subscriptions: Set<AnyCancellable> = []
 
     init(models: ModelManager, queue: StemJobQueue, preference: Preference,
-         canSplitStems: @escaping @MainActor () -> Bool, openURL: @escaping @MainActor (URL) -> Void) {
+         canSplitStems: @escaping @MainActor () -> Bool, openURL: @escaping @MainActor (URL) -> Void,
+         isAppActive: @escaping @MainActor () -> Bool, announce: @escaping @MainActor (String) -> Void) {
         self.models = models
         self.queue = queue
         self.preference = preference
         self.canSplitStems = canSplitStems
         self.openURL = openURL
+        self.isAppActive = isAppActive
+        self.announce = announce
     }
 
     /// Starts following the two objects and the recording on show.
@@ -471,6 +485,28 @@ final class StemsStatusModel {
         lastRecording.sink { [weak self] url in
             MainActor.assumeIsolated { self?.show(url) }
         }.store(in: &subscriptions)
+    }
+
+    /// Keeps how a setup ended to itself while a recording's file is open:
+    /// VoiceOver would be heard in it. Pass
+    /// `RecorderViewModel.allowsProcessTerminationPublisher` as it is, with no
+    /// `receive(on:)`, which would let something be said after a take had
+    /// begun. Until the first value a file counts as open.
+    ///
+    /// In the recorder's own turn this only takes note. The rest is a turn
+    /// later, when the next recording may have begun already.
+    ///
+    /// - Parameter isQuitting: a recording that Quit closes opens the gate too,
+    ///   and nothing is said then.
+    func bind(recordingGate: AnyPublisher<Bool, Never>, isQuitting: @escaping @MainActor () -> Bool) {
+        self.isQuitting = isQuitting
+        recordingGateCancellable = recordingGate.sink { [weak self] isOpen in
+            MainActor.assumeIsolated {
+                self?.isRecordingFileOpen = !isOpen
+                guard isOpen else { return }
+                Task { [weak self] in self?.announceNews() }
+            }
+        }
     }
 
     // MARK: Following
@@ -502,6 +538,7 @@ final class StemsStatusModel {
         guard !isActing else { return }
         refreshSettings()
         refreshRecording()
+        announceNews()
     }
 
     private func refreshSettings() {
@@ -563,6 +600,20 @@ final class StemsStatusModel {
         refresh()
     }
 
+    // MARK: Announcing
+
+    /// Has VoiceOver say what is new since the last call.
+    private func announceNews() {
+        let now = StemsAnnouncement.Moment(
+            settings: settings, awaitsSetup: awaitsSetup, isSetupNewsHeld: isRecordingFileOpen || isQuitting(), step: step,
+            unfinishedCount: unfinishedCount, timesOffAsked: timesOffAsked, timesTermsHidden: timesTermsHidden
+        )
+        let news = StemsAnnouncement.due(from: lastMoment, to: now)
+        awaitsSetup = now.isSetupStillToTell
+        lastMoment = now
+        for announcement in news { announce(announcement.words) }
+    }
+
     // MARK: The question
 
     /// The model whose terms are asked in `place`, if they are.
@@ -597,6 +648,14 @@ final class StemsStatusModel {
         guard let step, step.place == place else { return }
         if step.outlivesNextClose {
             self.step?.outlivesNextClose = false
+            // Not said to a user who closed Settings: Home Rec is still in front
+            // then. A turn later, because AppKit may close a popover before it
+            // calls the app inactive.
+            Task {
+                guard !isAppActive() else { return }
+                timesTermsHidden += 1
+                announceNews()
+            }
         } else {
             self.step = nil
         }
@@ -630,6 +689,7 @@ final class StemsStatusModel {
             // The queue is asked, not `unfinishedCount`, which is a turn behind.
             if isOn, !queue.unfinishedJobs.isEmpty {
                 ask(.offQuestion, in: place)
+                timesOffAsked += 1
             } else {
                 turnOff()
             }
@@ -737,6 +797,7 @@ final class StemsStatusModel {
         // Not the Off question: a download is no answer to that one.
         if case .terms = step?.kind { step = nil }
         agreedTo = entry
+        awaitsSetup = true
         preference.set(true)
     }
 
