@@ -426,6 +426,11 @@ final class StemsStatusModel {
     /// app watched. The moment to call `claimSavedAnnouncement()`.
     private(set) var savedCount = 0
 
+    /// Whether the menu-bar popover is open, once it has opened all the way. Its
+    /// views learn it here: they are kept while it is closed, and SwiftUI doesn't
+    /// promise to tell them. See `follow(_:)`.
+    private(set) var isPopoverOpen = false
+
     /// The line under Show in Finder, when there is one. A surface that shows the
     /// strip leaves it out.
     var line: StemsLine? {
@@ -486,6 +491,7 @@ final class StemsStatusModel {
     @ObservationIgnored private var isRecordingFileOpen = true
     @ObservationIgnored private var isQuitting: @MainActor () -> Bool = { false }
     @ObservationIgnored private var recordingGateCancellable: AnyCancellable?
+    @ObservationIgnored private var popoverCancellable: AnyCancellable?
     /// How things were when it was last decided whether to announce something.
     @ObservationIgnored private var lastMoment = StemsAnnouncement.Moment()
     /// The job of the recording on show was last seen waiting or running.
@@ -556,6 +562,22 @@ final class StemsStatusModel {
                 }
             }
         }
+    }
+
+    /// Follows the popover that the menu bar's icon opens.
+    ///
+    /// By what AppKit posts, which it does on the main thread and in the same
+    /// turn. Not as the popover begins to open: its views are laid out then, with
+    /// what changed while nobody saw them, and that is to be there at once.
+    func follow(_ popover: NSPopover) {
+        isPopoverOpen = popover.isShown
+        let center = NotificationCenter.default
+        popoverCancellable = center.publisher(for: NSPopover.didShowNotification, object: popover)
+            .merge(with: center.publisher(for: NSPopover.didCloseNotification, object: popover))
+            .sink { [weak self] notification in
+                let isOpen = notification.name == NSPopover.didShowNotification
+                MainActor.assumeIsolated { self?.isPopoverOpen = isOpen }
+            }
     }
 
     // MARK: Following

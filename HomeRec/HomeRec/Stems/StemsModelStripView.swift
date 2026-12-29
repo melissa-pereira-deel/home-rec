@@ -25,8 +25,11 @@ struct StemsModelStripSlot: View {
     static func height(compact: Bool) -> CGFloat { compact ? 40 : 36 }
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// The window's.
+    @State private var hasAppeared = false
+
     /// What changed while nobody could see it is simply there on opening.
-    @State private var isOnScreen = false
+    private var isOnScreen: Bool { compact ? stems.isPopoverOpen : hasAppeared }
 
     var body: some View {
         let strip = isCovered ? nil : stems.strip
@@ -45,8 +48,8 @@ struct StemsModelStripSlot: View {
         // from behind this frame's lower edge, which is the window's.
         .frame(maxWidth: .infinity)
         .frame(height: compact && strip == nil ? 0 : height, alignment: .top)
-        .onAppear { isOnScreen = true }
-        .onDisappear { isOnScreen = false }
+        .onAppear { hasAppeared = true }
+        .onDisappear { hasAppeared = false }
     }
 
     private var transition: AnyTransition {

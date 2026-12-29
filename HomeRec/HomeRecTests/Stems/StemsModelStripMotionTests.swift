@@ -173,6 +173,34 @@ struct StemsModelStripMotionTests {
         #expect(await frames { shown.render().isSame(as: back) }.allSatisfy { $0 }, "it arrived after the recording")
     }
 
+    /// As in `StemsPopoverRoomTests`, with the views left in the window or not.
+    @Test("What comes, changes or goes while the popover is closed is not animated", arguments: [false, true])
+    func closedMeanwhile(leavesTheWindow: Bool) async throws {
+        let rig = try await StemsStatusLineRig()
+        defer { rig.cleanUp() }
+        let shown = await UnseenSurface(.popover, rig, stems: rig.status)
+        defer { shown.close() }
+        func whileClosed(_ change: () async throws -> Void) async throws {
+            await shown.update()
+            shown.closePopover()
+            if leavesTheWindow { shown.window.contentView = nil }
+            await settle()
+            try await change()
+            if leavesTheWindow { shown.window.contentView = shown.hosting }
+            await shown.update()
+            let first = shown.render()
+            shown.openPopover()
+            let pictures = await frames { shown.render() }
+            #expect(pictures.allSatisfy { $0.isSame(as: first) }, "it moved on opening")
+        }
+        try await whileClosed { try await rig.failSetup(.offline) }
+        #expect(shown.strip?.label == StemsModelStrip.failed(.noConnection).spokenLabel)
+        try await whileClosed { try await rig.downloadAgain(reaching: 0.2) }
+        #expect(shown.strip?.value == "20 percent")
+        try await whileClosed { rig.turnOff() }
+        #expect(shown.strip == nil)
+    }
+
     @Test("A new percent is not animated", arguments: StemsSurface.allCases)
     func percentIsNotAnimated(_ surface: StemsSurface) async throws {
         let rig = try await StemsStatusLineRig()

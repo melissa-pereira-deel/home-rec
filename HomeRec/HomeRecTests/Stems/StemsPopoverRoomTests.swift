@@ -136,10 +136,10 @@ struct StemsPopoverRoomTests {
         #expect(shown.hosting.fittingSize.height == bare)
     }
 
-    /// Taken out of its window and put back, which is what AppKit does with a
-    /// popover's content.
-    @Test("What went while the popover was closed leaves nothing to wait for on opening")
-    func closedMeanwhile() async throws {
+    /// AppKit may leave the views in the closed popover's window or take them out
+    /// of it, and SwiftUI may tell them so or not. Neither may matter.
+    @Test("What went while the popover was closed leaves nothing to wait for on opening", arguments: [false, true])
+    func closedMeanwhile(leavesTheWindow: Bool) async throws {
         let rig = try await StemsStatusLineRig()
         defer { rig.cleanUp() }
         try await rig.showTake()
@@ -147,12 +147,44 @@ struct StemsPopoverRoomTests {
         let shown = await UnseenSurface(.popover, rig, stems: rig.status)
         defer { shown.close() }
         let open = shown.hosting.fittingSize.height
-        shown.window.contentView = nil
+        shown.closePopover()
+        if leavesTheWindow { shown.window.contentView = nil }
         await settle()
         await rig.finish(attempt, with: .done(folder: rig.harness.saveDirectory))
-        shown.window.contentView = shown.hosting
-        let reopened = await heights(shown) {}
+        if leavesTheWindow { shown.window.contentView = shown.hosting }
+        let reopened = await heights(shown) {} + heights(shown) { shown.openPopover() }
         #expect(reopened.allSatisfy { $0 == open - 32 }, "it opened too high: \(Set(reopened).sorted())")
         #expect(rig.stripClock.sleeperCount == 0)
+
+        // Open again, it waits as before.
+        await rig.finish(try await rig.beginAnother(), with: .failed(.engine))
+        await shown.update()
+        #expect(shown.hosting.fittingSize.height == open)
+        rig.status.cancelStems()
+        await shown.update()
+        #expect(shown.hosting.fittingSize.height == open)
+        await rig.letPopoverShrink()
+        await shown.update()
+        #expect(shown.hosting.fittingSize.height == open - 32)
+    }
+
+    @Test("Closed while it still keeps a height, it opens without")
+    func closedWhileKeeping() async throws {
+        let rig = try await StemsStatusLineRig()
+        defer { rig.cleanUp() }
+        try await rig.showTake()
+        let shown = await UnseenSurface(.popover, rig, stems: rig.status)
+        defer { shown.close() }
+        let bare = shown.hosting.fittingSize.height
+        await rig.finish(try rig.begin(), with: .failed(.engine))
+        await shown.update()
+        rig.status.cancelStems()
+        await shown.update()
+        #expect(shown.hosting.fittingSize.height == bare + 32)
+        await waitUntil("the wait") { rig.stripClock.sleeperCount == 1 }
+        shown.closePopover()
+        await waitUntil("the wait to be over") { rig.stripClock.sleeperCount == 0 }
+        let reopened = await heights(shown) {} + heights(shown) { shown.openPopover() }
+        #expect(reopened.allSatisfy { $0 == bare }, "it opened too high: \(Set(reopened).sorted())")
     }
 }

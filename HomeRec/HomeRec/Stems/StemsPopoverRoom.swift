@@ -23,25 +23,24 @@ struct StemsPopoverRoom: View {
     private static let shortestStay: TimeInterval = 0.5
 
     @Environment(\.glassTheme) private var theme
-    /// The most that was needed lately. Nil while the popover is closed: what
-    /// went then leaves nothing to wait for.
+    /// The most that was needed lately. Counts only while the popover is open:
+    /// what went before leaves nothing to wait for.
     @State private var kept: CGFloat?
 
     var body: some View {
-        let needed = needed
+        let needed = needed, isOpen = stems.isPopoverOpen
         Color.clear
             // Worked out here and not once `kept` has changed, or there would be
             // a moment without either.
-            .frame(height: max(0, (kept ?? 0) - needed))
+            .frame(height: isOpen ? max(0, (kept ?? 0) - needed) : 0)
             .accessibilityHidden(true)
-            .onAppear { kept = needed }
-            .onDisappear { kept = nil }
+            .onChange(of: isOpen, initial: true) { _, isOpen in kept = isOpen ? needed : nil }
             .onChange(of: needed) { _, needed in
                 if let kept, needed > kept { self.kept = needed }
             }
             // Starts over with every change, and ends when the popover closes.
-            .task(id: needed) {
-                guard let kept, needed < kept,
+            .task(id: isOpen ? needed : nil) {
+                guard isOpen, let kept, needed < kept,
                       (try? await stems.clock.sleep(for: Self.shortestStay)) != nil, !Task.isCancelled else { return }
                 self.kept = needed
             }

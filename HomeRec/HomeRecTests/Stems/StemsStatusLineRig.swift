@@ -179,6 +179,12 @@ final class StemsStatusLineRig {
         return try #require(queue.beginAttempt(jobID: job.id))
     }
 
+    /// The next recording, which is on show from here.
+    func beginAnother() async throws -> StemAttempt {
+        try await showTake("recording_2026-12-26_11-05-40.wav")
+        return try begin()
+    }
+
     func finish(_ attempt: StemAttempt, with result: StemAttemptResult) async {
         queue.finishAttempt(attempt, with: result)
         await settle()
@@ -381,10 +387,15 @@ final class UnseenWindow: NSWindow {
 final class UnseenSurface {
     let window: UnseenWindow
     let hosting: NSHostingView<AnyView>
+    /// Never shown. It only posts what AppKit posts for the real one, whose
+    /// place `window` takes.
+    private let popover = NSPopover()
 
     convenience init(_ surface: StemsSurface, _ rig: StemsStatusLineRig, stems: StemsStatusModel?,
                      contrast: ColorSchemeContrast = .standard, reduceMotion: Bool = false,
                      hasKeyboardNavigation: Bool = false) async {
+        // Closed until it has been laid out, whatever was open before it.
+        stems?.follow(NSPopover())
         await self.init(surface.view(rig, stems: stems)
             .background(surface.ground)
             .homeRecTheme()
@@ -392,7 +403,15 @@ final class UnseenSurface {
             // settings write, so a view that reads one itself follows it too.
             .environment(\._colorSchemeContrast, contrast)
             .environment(\._accessibilityReduceMotion, reduceMotion), hasKeyboardNavigation: hasKeyboardNavigation)
+        guard surface == .popover, let stems else { return }
+        stems.follow(popover)
+        openPopover()
+        await update()
     }
+
+    /// The popover has closed, and has opened again. Its views stay as they are.
+    func closePopover() { NotificationCenter.default.post(name: NSPopover.didCloseNotification, object: popover) }
+    func openPopover() { NotificationCenter.default.post(name: NSPopover.didShowNotification, object: popover) }
 
     init(_ root: some View, hasKeyboardNavigation: Bool = false) async {
         Self.setAccessibility(on: true)
