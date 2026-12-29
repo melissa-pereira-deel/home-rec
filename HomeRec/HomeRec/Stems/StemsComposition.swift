@@ -296,8 +296,6 @@ final class StemsComponents {
         Task(priority: .utility) { [weak self, queue] in
             await queue.load()
             self?.applyModelState()
-            // Only now can Settings say what Off would cost.
-            self?.status.refresh()
         }
     }
 

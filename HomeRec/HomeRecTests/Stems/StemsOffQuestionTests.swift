@@ -114,6 +114,19 @@ struct StemsOffQuestionTests {
         #expect(rig.models.state == .notInstalled)
     }
 
+    /// The number on show follows a turn later, and Off can come before it.
+    @Test("Off in the very moment a recording stops asks about it")
+    func aRecordingThatJustStopped() async throws {
+        let rig = try await StemsSettingsRig.showing(.on)
+        defer { rig.cleanUp() }
+        rig.queue.takeDidFinalize(rig.harness.take(at: try rig.harness.makeTakeFile(), duration: 12))
+        rig.status.chooseOff(in: .settings)
+        #expect(rig.status.step == Self.question(in: .settings))
+        #expect(rig.status.unfinishedCount == 1)
+        #expect(rig.isOn && rig.queue.jobs.count == 1)
+        await rig.queue.waitUntilSettled()
+    }
+
     // MARK: - The answers
 
     enum Answer: CaseIterable, Sendable { case keepOn, close, turnOff }
@@ -239,11 +252,14 @@ struct StemsOffQuestionTests {
 
     // MARK: - What can't be told yet
 
-    @Test("While On and the queue unread, neither Off nor On does anything", arguments: StemsPlace.allCases)
-    func nothingBeforeTheQueueIsRead(place: StemsPlace) async throws {
+    /// With no job on disk either: the queue has to tell of a read that found
+    /// nothing, or Settings would stay at "not known yet".
+    @Test("While On and the queue unread, neither Off nor On does anything; once it is read, both do",
+          arguments: StemsPlace.allCases, [2, 0])
+    func nothingBeforeTheQueueIsRead(place: StemsPlace, waiting: Int) async throws {
         let rig = try await StemsSettingsRig.showing(.on)
         defer { rig.cleanUp() }
-        try await rig.finishTakes(2)
+        try await rig.finishTakes(waiting)
         await rig.queue.waitUntilSettled()
         let queue = rig.harness.makeQueue()
         let status = rig.makeStatus(over: queue)
@@ -255,9 +271,12 @@ struct StemsOffQuestionTests {
         #expect(rig.isOn && rig.preferenceWrites == writes)
 
         await queue.load()
-        status.refresh()
+        await settle()
+        #expect(status.settings == .on(.ready))
         status.chooseOff(in: place)
-        #expect(status.step == Self.question(in: place) && status.unfinishedCount == 2)
+        #expect(status.unfinishedCount == waiting)
+        #expect(status.step == (waiting > 0 ? Self.question(in: place) : nil))
+        #expect(rig.isOn == (waiting > 0))
     }
 
     // MARK: - On show
