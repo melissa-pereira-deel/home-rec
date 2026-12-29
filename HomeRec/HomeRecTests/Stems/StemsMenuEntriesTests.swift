@@ -93,7 +93,7 @@ struct StemsMenuEntriesTests {
               row: "✓ Split into Stems (download failed) >", submenu: ["Off", "✓ New Recordings", "—", "Try Again"]),
         State(stems: .on(.failed(.noConnection, tryAgainAsks: true), offAsks: true),
               row: "✓ Split into Stems (no connection) >", submenu: ["Off…", "✓ New Recordings", "—", "Try Again…"]),
-        State(stems: .on(.failed(.notEnoughSpace, tryAgainAsks: false), offAsks: false),
+        State(stems: .on(.failed(.notEnoughSpace(requiredBytes: 224_000_000), tryAgainAsks: false), offAsks: false),
               row: "✓ Split into Stems (not enough space) >", submenu: ["Off", "✓ New Recordings", "—", "Try Again"]),
         State(stems: .on(.failed(.downloadNotAvailable, tryAgainAsks: true), offAsks: false),
               row: "✓ Split into Stems (download not available) >", submenu: ["Off", "✓ New Recordings"]),
@@ -191,7 +191,8 @@ struct StemsMenuEntriesTests {
         // Agreed to in this launch, so Try Again asks nothing.
         (.downloadFailed, .on(.failed(.download, tryAgainAsks: false), offAsks: false)),
         (.noConnection, .on(.failed(.noConnection, tryAgainAsks: false), offAsks: false)),
-        (.notEnoughSpace, .on(.failed(.notEnoughSpace, tryAgainAsks: false), offAsks: false)),
+        (.notEnoughSpace,
+         .on(.failed(.notEnoughSpace(requiredBytes: 224_000_000), tryAgainAsks: false), offAsks: false)),
     ] as [(StemsSettingsRig.Scene, StemsMenuSnapshot?)])
     func snapshot(of scene: StemsSettingsRig.Scene, is expected: StemsMenuSnapshot?) async throws {
         let rig = try await StemsSettingsRig.showing(scene)
@@ -203,7 +204,7 @@ struct StemsMenuEntriesTests {
 
     @Test("A model that is here needs no terms, and one that is gone from the host no Try Again")
     func modelHereOrGone() async throws {
-        let here = try await StemsSettingsRig(isInstalled: true)
+        let here = try await StemsSettingsRig(installed: StemsSettingsRig.receipt)
         defer { here.cleanUp() }
         #expect(here.status.menuSnapshot == .off(needsTerms: false))
 

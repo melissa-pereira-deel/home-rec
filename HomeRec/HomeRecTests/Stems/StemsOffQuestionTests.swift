@@ -146,7 +146,7 @@ struct StemsOffQuestionTests {
         rig.status.chooseOff(in: place)
         #expect(rig.status.step == Self.question(in: place))
         #expect(rig.isOn && rig.preferenceWrites == writes && rig.queue.jobs.count == 2)
-        #expect(rig.status.settings(in: place) == .on(.ready), "On is lit until the answer")
+        #expect(rig.status.isAskingOff(in: place) && rig.status.settings == .on(.ready), "it is on until the answer")
 
         switch answer {
         case .keepOn: rig.status.dismissStep(in: place)
@@ -251,7 +251,7 @@ struct StemsOffQuestionTests {
         await waitUntil("the failure") { rig.status.settings.offersTryAgain }
         rig.status.chooseOff(in: place)
         rig.status.tryDownloadAgain(in: Self.other(than: place))
-        #expect(rig.status.settings.offersCancel, "agreed to in this launch, it starts at once")
+        #expect(rig.status.settings.isDownloading, "agreed to in this launch, it starts at once")
         #expect(rig.status.step == Self.question(in: place))
         #expect(rig.isOn)
     }
@@ -299,16 +299,17 @@ struct StemsOffQuestionTests {
         defer { rig.cleanUp() }
         try await rig.finishTakes(2)
         let asking = panel(rig, in: place), other = panel(rig, in: Self.other(than: place))
-        let before = other.stems()?.children.map(\.summary)
-        try asking.press("Off")
-        func detail(_ shown: HostedSettings) -> [String] { shown.stems()?.children.dropFirst(3).map(\.summary) ?? [] }
+        let before = other.spoken
+        try asking.pressSwitch()
+        // Under the switch.
+        func detail(_ shown: HostedSettings) -> [String] { Array(shown.spoken.dropFirst()) }
         #expect(detail(asking) == [
             "text 2 recordings aren't split yet.", "text If you turn this off, they can't be split later.",
             "button Keep on", "button Turn off (2 recordings won't be split, now or later.)",
         ])
-        #expect(asking.stems()?.children.first { $0.label == "On" }?.isSelected == true)
-        #expect(other.stems()?.children.map(\.summary) == before)
-        for element in asking.stems()?.children ?? [] where element.isButton {
+        #expect(asking.panel().first?.isOn == true, "off before the answer")
+        #expect(other.spoken == before)
+        for element in asking.panel() where element.isButton {
             #expect(min(element.frame.width, element.frame.height) >= 28, "\(element.summary)")
         }
 
@@ -321,24 +322,27 @@ struct StemsOffQuestionTests {
         ])
 
         try asking.press("Keep on")
-        #expect(rig.isOn && asking.stems()?.children.map(\.summary) == before)
-        try asking.press("Off")
+        #expect(rig.isOn && asking.spoken == before)
+        try asking.pressSwitch()
         try asking.press("Turn off")
         #expect(!rig.isOn && rig.queue.jobs.isEmpty)
-        for shown in [asking, other] { #expect(shown.stems()?.value == "Off") }
+        for shown in [asking, other] {
+            #expect(shown.spoken.dropFirst().first == "text Adds 4 files: vocals, drums, bass, other.")
+            #expect(shown.panel().contains { $0.isOn == true } == false)
+        }
     }
 
-    @Test("The ✕ of a download asks as well, and the popover keeps its width")
-    func cancelAsks() async throws {
+    @Test("Off during a download asks as well, stops nothing before the answer, and keeps the popover's width")
+    func asksDuringADownload() async throws {
         let rig = try await StemsSettingsRig.showing(.downloading)
         defer { rig.cleanUp() }
         try await rig.finishTakes()
         let shown = HostedSettings(rig)
         let width = shown.size.width
-        try shown.press("Cancel download")
+        try shown.pressSwitch()
         #expect(rig.status.step == Self.question(in: .settings))
-        #expect(rig.isOn && rig.status.settings.offersCancel, "the download was stopped before the answer")
-        #expect(shown.stems()?.children.contains { $0.label == "Turn off" } == true)
+        #expect(rig.isOn && rig.status.settings.isDownloading, "the download was stopped before the answer")
+        #expect(shown.panel().contains { $0.label == "Turn off" })
         #expect(shown.size.width == width)
     }
 }

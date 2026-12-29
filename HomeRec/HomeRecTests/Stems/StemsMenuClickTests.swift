@@ -84,7 +84,7 @@ struct StemsMenuClickTests {
     private func rig(for opening: Opening) async throws -> (StemsSettingsRig, StemsStatusModel) {
         let rig = switch opening {
         case .off: try await StemsSettingsRig()
-        case .offWithAModel: try await StemsSettingsRig(isInstalled: true)
+        case .offWithAModel: try await StemsSettingsRig(installed: StemsSettingsRig.receipt)
         case .on, .onWithJobs: try await StemsSettingsRig.showing(.on)
         case .waiting: try await StemsSettingsRig.showing(.waitingForRecording)
         case .downloading, .downloadingWithJobs, .failedWithJobs: try await StemsSettingsRig.showing(.downloading)
@@ -130,7 +130,7 @@ struct StemsMenuClickTests {
         try OpenMenu(off).click("New Recordings…")
         #expect(off.preferenceWrites.isEmpty && off.models.state == .notInstalled && off.downloader.started == 0)
 
-        let here = try await StemsSettingsRig(isInstalled: true)
+        let here = try await StemsSettingsRig(installed: StemsSettingsRig.receipt)
         defer { here.cleanUp() }
         try OpenMenu(here).click("New Recordings")
         #expect(here.preferenceWrites == [true] && here.status.settings == .on(.ready))
@@ -202,7 +202,7 @@ struct StemsMenuClickTests {
             #expect(menu.shown.isEmpty && rig.status.step == nil)
 
         case .theModelGoes:
-            rig = try await StemsSettingsRig(isInstalled: true)
+            rig = try await StemsSettingsRig(installed: StemsSettingsRig.receipt)
             menu = OpenMenu(rig)
             try FileManager.default.removeItem(at: rig.store.root)
             await rig.models.refresh()
@@ -276,7 +276,7 @@ struct StemsMenuClickTests {
             #expect(rig.downloader.started == 2 && menu.shown.isEmpty)
 
         case .stemsAreHidden:
-            rig = try await StemsSettingsRig(canSplitStems: false, isInstalled: true)
+            rig = try await StemsSettingsRig(canSplitStems: false, installed: StemsSettingsRig.receipt)
             menu = OpenMenu(rig)
             #expect(menu.titles.isEmpty)
             for click in StemsMenuClick.allCases {

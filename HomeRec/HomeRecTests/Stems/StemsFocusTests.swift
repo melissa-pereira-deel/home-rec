@@ -21,26 +21,49 @@ import Testing
 @Suite(.serialized)
 struct StemsFocusTests {
     typealias Control = StemsFocus.Control
+    typealias Panel = StemsFocus.Panel
 
     // MARK: - The rule
 
-    @Test("Only a control that is gone after a press sends the keyboard anywhere", arguments: Control.allCases)
-    func rule(_ pressed: Control) {
-        let expected: Control? = switch pressed {
-        case .cancelStems: .showInFinder
-        case .cancelDownload: .off
-        case .download, .tryDownloadAgain: .cancelDownload
-        case .keepOn: .on
-        case .turnOff: .off
-        case .showInFinder, .off, .on: nil
+    @Test("The keyboard follows a control that is gone to the one the panel is then about", arguments: [
+        // "Set up…", and Try again that has to ask first.
+        (.setUp, .termsStep, .licenseLink), (.tryAgain, .termsStep, .licenseLink),
+        (.download, .toggle, .toggle), (.tryAgain, .toggle, .toggle),
+        // An old failure under the terms, and none.
+        (.notNow, .toggleAndTryAgain, .tryAgain), (.notNow, .setUp, .setUp),
+        (.toggle, .offQuestion, .keepOn),
+        (.keepOn, .toggle, .toggle), (.keepOn, .toggleAndTryAgain, .toggle),
+        (.turnOff, .toggle, .toggle), (.turnOff, .setUp, .setUp),
+        // Without a model, and with one.
+        (.toggle, .setUp, .setUp), (.toggle, .toggle, nil),
+        // Still there: a failure whose store is being read.
+        (.tryAgain, .toggleAndTryAgain, nil), (.setUp, .setUp, nil), (.licenseLink, .termsStep, nil),
+        (.toggle, .nothing, nil),
+    ] as [(Control, Panel, Control?)])
+    func rule(_ pressed: Control, _ panel: Panel, _ expected: Control?) {
+        #expect(StemsFocus.destination(afterPressing: pressed, showing: panel) == expected)
+    }
+
+    @Test("Nothing ever sends the keyboard to Download or to Turn off")
+    func neverToWhatAgreesOrLoses() {
+        for panel in Panel.allCases {
+            for pressed in Control.allCases {
+                let next = StemsFocus.destination(afterPressing: pressed, showing: panel)
+                #expect(next != .download && next != .turnOff, "\(pressed), \(panel)")
+            }
+            #expect(StemsFocus.first(in: panel) != .download && StemsFocus.first(in: panel) != .turnOff)
         }
+    }
+
+    @Test("Only a press with the keyboard moves it: no click, and no control that didn't have it")
+    func onlyByKeyboard() {
         for event in [NSEvent.EventType.keyDown, .keyUp, .mouseMoved, nil] {
-            #expect(StemsFocus.destination(afterPressing: pressed, hadKeyboard: true, during: event) == expected)
+            #expect(StemsFocus.movesKeyboard(hadKeyboard: true, during: event))
+            #expect(!StemsFocus.movesKeyboard(hadKeyboard: false, during: event))
         }
         for event in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-            #expect(StemsFocus.destination(afterPressing: pressed, hadKeyboard: true, during: event) == nil)
+            #expect(!StemsFocus.movesKeyboard(hadKeyboard: true, during: event))
         }
-        #expect(StemsFocus.destination(afterPressing: pressed, hadKeyboard: false, during: .keyUp) == nil)
     }
 
     // MARK: - The line
@@ -127,58 +150,162 @@ struct StemsFocusTests {
             hasKeyboardNavigation: true)
     }
 
-    /// The controls that start a download, and where each of them is.
-    nonisolated static let starts: [(StemsSettingsRig.Scene, String)] = [
-        (.consent, "Download 84.3 megabytes"), (.noConnection, StemsCopy.tryAgain),
-    ]
+    private func window(_ status: StemsStatusModel) async -> UnseenSurface {
+        await UnseenSurface(StemsWindowController.section(status, notNow: { status.placeDidClose(.window) }).homeRecTheme(),
+                            hasKeyboardNavigation: true)
+    }
 
-    @Test("In Settings, the keyboard goes from what starts a download to the ✕, and from there to Off",
-          arguments: starts, [false, true])
-    func startAndCancelDownload(_ start: (StemsSettingsRig.Scene, String), duringARecording: Bool) async throws {
-        let (scene, button) = start
-        let rig = try await StemsSettingsRig.showing(scene)
+    private func focus(_ label: String, in shown: UnseenSurface) async throws {
+        #expect(await shown.focus(controlAt: try #require(shown.element(label), "there is no \(label)").frame), "\(label)")
+    }
+
+    private static let license = "MIT license, stated by the publisher"
+
+    // What Space does tells what has the keyboard: a control that has just
+    // appeared has no view of its own to ask until the window next works out
+    // its Tab order.
+
+    @Test("From Set up… the keyboard goes to the licence link, after Download to the switch, and after Off back to Set up…")
+    func throughTheFirstDownload() async throws {
+        let rig = try await StemsSettingsRig()
+        defer { rig.cleanUp() }
+        let shown = await settings(rig.status, rig)
+        defer { shown.close() }
+        try await focus("Set up…", in: shown)
+        await shown.pressSpace()
+        #expect(rig.status.entryAskedAbout(in: .settings) != nil)
+        await shown.pressSpace()
+        #expect(rig.openedURLs.count == 1 && !rig.isOn, "the licence link didn't have the keyboard")
+
+        try await focus(StemsSettingsRig.download, in: shown)
+        await shown.pressSpace()
+        #expect(rig.status.settings.isDownloading)
+        await shown.pressSpace()
+        #expect(rig.status.settings == .off, "the switch didn't have the keyboard")
+        await shown.pressSpace()
+        #expect(rig.status.entryAskedAbout(in: .settings) != nil, "Set up… didn't have the keyboard")
+    }
+
+    @Test("After Try again the switch has the keyboard", arguments: [false, true])
+    func tryAgain(duringARecording: Bool) async throws {
+        let rig = try await StemsSettingsRig.showing(.noConnection)
         defer { rig.cleanUp() }
         if duringARecording { rig.isFileClosed.send(false) }
         let shown = await settings(rig.status, rig)
         defer { shown.close() }
-        #expect(await shown.focus(controlAt: try #require(shown.element(button)).frame))
+        try await focus("Try again", in: shown)
         await shown.pressSpace()
-        #expect(rig.status.settings.offersCancel)
-        // What Space presses is what has the keyboard. The ✕ has no view of its
-        // own to ask until the window next works out its Tab order.
+        #expect(rig.status.settings.isDownloading)
         await shown.pressSpace()
         #expect(rig.status.settings == .off)
-        #expect(shown.focusedButton == StemsCopy.off)
     }
 
-    /// What asks before Stems goes off with a recording waiting.
-    nonisolated static let waysOff = [StemsCopy.off, StemsCopy.spokenCancelDownload]
+    /// The failure is one from before launch, so the store is read again and
+    /// the terms are asked again.
+    @Test("After Try again that has to ask, the licence link has the keyboard, and after Not now Try again")
+    func tryAgainThatAsks() async throws {
+        let rig = try await StemsSettingsRig.showing(.noConnection)
+        defer { rig.cleanUp() }
+        let status = rig.statusOfTheNextLaunch()
+        let shown = await settings(status, rig)
+        defer { shown.close() }
+        try await focus("Try again", in: shown)
+        await shown.pressSpace()
+        await waitUntil("the question") { status.entryAskedAbout(in: .settings) != nil }
+        await shown.update()
+        await shown.pressSpace()
+        #expect(rig.openedURLs.count == 1, "the licence link didn't have the keyboard")
 
-    @Test("The Off question has the keyboard on Keep on, and from there it goes to On, or after Turn off to Off", arguments: waysOff)
-    func offQuestion(_ button: String) async throws {
-        let rig = try await StemsSettingsRig.showing(.downloading)
+        try await focus("Not now", in: shown)
+        await shown.pressSpace()
+        #expect(status.step == nil)
+        await shown.pressSpace()
+        await waitUntil("the question again") { status.entryAskedAbout(in: .settings) != nil }
+        #expect(rig.isOn, "the switch had the keyboard")
+    }
+
+    @Test("After Not now in Settings, Set up… has the keyboard")
+    func notNow() async throws {
+        let rig = try await StemsSettingsRig.showing(.consent)
+        defer { rig.cleanUp() }
+        let shown = await settings(rig.status, rig)
+        defer { shown.close() }
+        try await focus("Not now", in: shown)
+        await shown.pressSpace()
+        #expect(rig.status.step == nil)
+        await shown.pressSpace()
+        #expect(rig.status.entryAskedAbout(in: .settings) != nil)
+    }
+
+    /// The menu opens the window with its question already asked.
+    @Test("Opened by the menu, the window has the keyboard on the licence link, on Keep on, or on its first control")
+    func arrivingInTheWindow() async throws {
+        let rig = try await StemsSettingsRig()
+        defer { rig.cleanUp() }
+        rig.status.chooseOn(in: .window)
+        var shown = await window(rig.status)
+        shown.window.becomeKey()
+        await shown.update()
+        await shown.pressSpace()
+        #expect(rig.openedURLs.count == 1 && !rig.isOn)
+        shown.close()
+
+        let on = try await StemsSettingsRig.showing(.on)
+        defer { on.cleanUp() }
+        try await on.finishTakes()
+        on.status.chooseOff(in: .window)
+        shown = await window(on.status)
+        defer { shown.close() }
+        shown.window.becomeKey()
+        await shown.update()
+        await shown.pressSpace()
+        #expect(on.status.step == nil && on.isOn)
+    }
+
+    @Test("Return agrees to nothing at the terms, wherever the keyboard is", arguments: StemsPlace.allCases)
+    func returnNeverDownloads(place: StemsPlace) async throws {
+        let rig = try await StemsSettingsRig()
+        defer { rig.cleanUp() }
+        rig.status.chooseOn(in: place)
+        let shown = place == .settings ? await settings(rig.status, rig) : await window(rig.status)
+        defer { shown.close() }
+        for control in [Self.license, StemsSettingsRig.download, "Not now"] {
+            try await focus(control, in: shown)
+            await shown.pressReturn()
+            #expect(rig.preferenceWrites.isEmpty && rig.downloader.started == 0, "\(control)")
+            #expect(rig.models.state == .notInstalled)
+        }
+    }
+
+    @Test("The Off question has the keyboard on Keep on; from there it goes to the switch, and after Turn off to Set up…, or the switch with a model",
+          arguments: [StemsSettingsRig.Scene.downloading, .on])
+    func offQuestion(_ scene: StemsSettingsRig.Scene) async throws {
+        let rig = try await StemsSettingsRig.showing(scene)
         defer { rig.cleanUp() }
         try await rig.finishTakes()
         let shown = await settings(rig.status, rig)
         defer { shown.close() }
-        #expect(await shown.focus(controlAt: try #require(shown.element(button)).frame))
+        #expect(await shown.focusSwitch())
         await shown.pressSpace()
         #expect(rig.status.step?.kind == .offQuestion)
-        // What Space presses is what has the keyboard.
         await shown.pressSpace()
         #expect(rig.status.step == nil && rig.isOn, "Keep on didn't have the keyboard")
-        #expect(shown.focusedButton == StemsCopy.on)
+        await shown.pressSpace()
+        #expect(rig.status.step?.kind == .offQuestion, "the switch didn't have the keyboard")
 
-        rig.status.chooseOff(in: .settings)
-        await shown.update()
-        #expect(await shown.focus(controlAt: try #require(shown.element(StemsCopy.turnOff)).frame))
+        try await focus("Turn off", in: shown)
         await shown.pressSpace()
         #expect(!rig.isOn)
-        #expect(shown.focusedButton == StemsCopy.off)
+        await shown.pressSpace()
+        if scene == .on {
+            #expect(rig.isOn, "the switch didn't have the keyboard")
+        } else {
+            #expect(rig.status.entryAskedAbout(in: .settings) != nil, "Set up… didn't have the keyboard")
+        }
     }
 
-    @Test("When the last waiting recording is done, the Off question goes and the keyboard with it to On; elsewhere it stays",
-          arguments: [StemsCopy.keepOn, StemsCopy.turnOff, "M4A"])
+    @Test("When the last waiting recording is done, the Off question goes and the keyboard with it to the switch; elsewhere it stays",
+          arguments: ["Keep on", "Turn off", "M4A"])
     func offQuestionEndsByItself(_ button: String) async throws {
         let rig = try await StemsSettingsRig.showing(.on)
         defer { rig.cleanUp() }
@@ -187,18 +314,21 @@ struct StemsFocusTests {
         defer { shown.close() }
         rig.status.chooseOff(in: .settings)
         await shown.update()
-        #expect(await shown.focus(controlAt: try #require(shown.element(button)).frame))
+        try await focus(button, in: shown)
         #expect(shown.focusedButton == button)
 
         try await rig.finish(job, with: .done(folder: rig.harness.saveDirectory))
         await shown.update()
         #expect(rig.status.step == nil && rig.isOn)
-        #expect(shown.element(StemsCopy.keepOn) == nil)
-        #expect(shown.focusedButton == (button == "M4A" ? "M4A" : StemsCopy.on))
+        #expect(shown.element("Keep on") == nil)
+        #expect(shown.hasSwitchFocus == (button != "M4A"))
+        if button == "M4A" { #expect(shown.focusedButton == "M4A") }
     }
 
-    nonisolated static let cancels: [StemsSettingsRig.Scene] = [.waitingForRecording, .downloading]
-    nonisolated static let presses = starts + cancels.map { ($0, StemsCopy.spokenCancelDownload) }
+    /// What ends with each press, by its place in the panel.
+    nonisolated static let presses: [(StemsSettingsRig.Scene, String)] = [
+        (.consent, StemsSettingsRig.download), (.consent, "Not now"), (.noConnection, "Try again"),
+    ]
 
     @Test("In Settings, a press by mouse or VoiceOver leaves the keyboard where it is", arguments: presses, [true, false])
     func settingsPressWithoutTheKeyboard(_ press: (StemsSettingsRig.Scene, String), byMouse: Bool) async throws {
@@ -207,30 +337,15 @@ struct StemsFocusTests {
         defer { rig.cleanUp() }
         let shown = await settings(rig.status, rig)
         defer { shown.close() }
-        #expect(await shown.focus(controlAt: try #require(shown.element("M4A")).frame))
+        try await focus("M4A", in: shown)
         let element = try #require(shown.element(button))
         if byMouse { await shown.click(at: element.center) } else { await shown.voiceOverPress(element) }
         #expect(shown.element(button) == nil, "nothing was pressed")
-        // Like every pill, Download takes the keyboard when it is clicked, and
+        // Like every pill, these take the keyboard when they are clicked, and
         // what macOS then does with it is left alone.
-        if scene != .consent || !byMouse { #expect(shown.focusedButton == "M4A") }
+        if !byMouse { #expect(shown.focusedButton == "M4A") }
+        let isOn = rig.isOn
         await shown.pressSpace()
-        #expect(rig.status.settings.offersCancel == !Self.cancels.contains(scene), "the ✕ was given the keyboard")
-    }
-
-    /// The failure is one from before launch, so the store is read again and
-    /// the terms are asked again: there is no ✕ to go to.
-    @Test("In Settings, Try again that leads to a question leaves the keyboard to macOS")
-    func tryAgainWithoutADownload() async throws {
-        let rig = try await StemsSettingsRig.showing(.noConnection)
-        defer { rig.cleanUp() }
-        let status = rig.statusOfTheNextLaunch()
-        let shown = await settings(status, rig)
-        defer { shown.close() }
-        #expect(await shown.focus(controlAt: try #require(shown.element(StemsCopy.tryAgain)).frame))
-        await shown.pressSpace()
-        await waitUntil("the question") { if case .consent = status.settings(in: .settings) { true } else { false } }
-        await shown.update()
-        #expect(shown.focusedButton != nil)
+        #expect(rig.isOn == isOn && rig.status.step == nil, "a control of the panel was given the keyboard")
     }
 }

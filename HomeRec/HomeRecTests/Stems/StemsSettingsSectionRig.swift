@@ -69,6 +69,8 @@ struct SpokenElement {
     let hint: String
     let isSelected: Bool
     let isEnabled: Bool
+    /// Of a switch. Nil for anything else.
+    let isOn: Bool?
     let frame: CGRect
     let children: [SpokenElement]
     private let object: NSObject
@@ -83,6 +85,7 @@ struct SpokenElement {
         hint = text("accessibilityHelp")
         isSelected = object.value(forKey: "accessibilitySelected") as? Bool ?? false
         isEnabled = object.value(forKey: "accessibilityEnabled") as? Bool ?? false
+        isOn = role == .checkBox ? (object.value(forKey: "accessibilityValue") as? NSNumber)?.boolValue : nil
         frame = (object.value(forKey: "accessibilityFrame") as? NSValue)?.rectValue ?? .null
         children = (object.value(forKey: "accessibilityChildren") as? [NSObject] ?? []).map(SpokenElement.init)
     }
@@ -96,12 +99,16 @@ struct SpokenElement {
 
     var descendants: [SpokenElement] { children.flatMap { [$0] + $0.descendants } }
     var isButton: Bool { role == .button }
+    var isSwitch: Bool { role == .checkBox }
 
     func press() { object.perform(#selector(NSAccessibilityProtocol.accessibilityPerformPress)) }
 
     /// What VoiceOver has to go on, in one line.
     var summary: String {
-        var parts = [isButton ? "button" : "text", label.isEmpty ? value : label]
+        // It says both where they differ.
+        let words = [label, value == label ? "" : value].filter { !$0.isEmpty }.joined(separator: ", then ")
+        var parts = [isSwitch ? "switch" : isButton ? "button" : "text", words]
+        if let isOn { parts.append(isOn ? "on" : "off") }
         if isSelected { parts.append("selected") }
         if !isEnabled { parts.append("dimmed") }
         if !hint.isEmpty { parts.append("(\(hint))") }
@@ -113,24 +120,38 @@ struct SpokenElement {
 final class StemsSettingsRig {
     /// The size in the approved design.
     static let entry = entry(terms: "MIT license")
+    /// The spoken name of the button that agrees to `entry`'s terms.
+    /// `StemsCopyTests` has the words; what is provisional is written only here.
+    nonisolated static let download = "Agree and download 48 megabytes"
 
-    static func entry(terms: String, at url: URL = URL(string: "https://example.com/terms")!) -> ModelEntry { ModelEntry(
+    static func entry(terms: String = "MIT license", at url: URL = URL(string: "https://example.com/terms")!,
+                      bytes: Int64 = 48_000_000) -> ModelEntry { ModelEntry(
         id: "model", version: "1.0.0", contract: ModelContract.cacSTFTHTDemucsV1, displayName: "Model",
-        url: URL(string: "https://example.com/model.aar")!, archiveBytes: 84_300_000,
+        url: URL(string: "https://example.com/model.aar")!, archiveBytes: bytes,
         archiveSHA256: ModelFixtures.sha("a"), installedBytes: 176_000_000,
         licence: ModelLicence(statement: terms, url: url, termsHash: "terms-1"),
         publisher: "[maker]", trainingData: "[training data]"
     ) }
 
-    /// Of a model this build can use.
-    static let receipt = ModelReceipt(
-        id: entry.id, version: entry.version, contract: entry.contract, archiveSHA256: entry.archiveSHA256,
-        source: .catalog, compiledOnOSBuild: "25A100", installedAt: ModelFixtures.fixedDate,
-        contractMetadata: [
-            "homerec.io": entry.contract, "homerec.sampleRate": "44100", "homerec.segmentFrames": "22050",
-            "homerec.nfft": "4096", "homerec.hop": "1024", "homerec.overlap": "0.25",
-            "homerec.sources": "drums,bass,other,vocals", "homerec.framing": "htdemucs",
-        ])
+    /// Of a model this build can use, warmed up already. Its facts are not the
+    /// entry's: what is on show for it must come from here.
+    static let receipt = receipt(name: "Installed Model", publisher: "[its maker]",
+                                 termsURL: URL(string: "https://example.com/installed-terms"))
+    /// From before the facts were kept.
+    static let oldReceipt = receipt(name: nil, publisher: nil, termsURL: nil)
+
+    static func receipt(name: String?, publisher: String?, termsURL: URL?) -> ModelReceipt {
+        ModelReceipt(
+            id: entry.id, version: entry.version, contract: entry.contract, archiveSHA256: entry.archiveSHA256,
+            source: .catalog, compiledOnOSBuild: "25A100", installedAt: ModelFixtures.fixedDate,
+            contractMetadata: [
+                "homerec.io": entry.contract, "homerec.sampleRate": "44100", "homerec.segmentFrames": "22050",
+                "homerec.nfft": "4096", "homerec.hop": "1024", "homerec.overlap": "0.25",
+                "homerec.sources": "drums,bass,other,vocals", "homerec.framing": "htdemucs",
+            ],
+            warmedOnOSBuild: ModelInstallEnvironment.currentOSBuild,
+            displayName: name, publisher: publisher, termsURL: termsURL)
+    }
 
     let status: StemsStatusModel
     let models: ModelManager
@@ -167,13 +188,13 @@ final class StemsSettingsRig {
 
     /// - Parameter launches: false leaves the store and the queue unread, as
     ///   while another copy of the app has them.
-    init(canSplitStems: Bool = true, isInstalled: Bool = false, launches: Bool = true,
+    init(canSplitStems: Bool = true, installed: ModelReceipt? = nil, launches: Bool = true,
          offering entry: ModelEntry = StemsSettingsRig.entry) async throws {
         harness = try StemJobQueueHarness()
         let answers = Answers()
         answers.canSplitStems = canSplitStems
         self.answers = answers
-        if isInstalled { try store.install(Self.receipt) }
+        if let installed { try store.install(installed) }
         // It doesn't want the model, so that one put there by hand isn't warmed
         // up: no Core ML here.
         models = ModelManager(store: store.store, catalog: ModelCatalog(entries: [entry]), downloader: downloader,
@@ -217,9 +238,10 @@ final class StemsSettingsRig {
     /// agreed to: a failure on show is one from before this launch.
     func statusOfTheNextLaunch() -> StemsStatusModel { makeStatus(over: queue) }
 
-    func makeStatus(over queue: StemJobQueue) -> StemsStatusModel {
+    func makeStatus(over queue: StemJobQueue,
+                    lastRecording: some Publisher<URL?, Never> = Empty<URL?, Never>()) -> StemsStatusModel {
         let status = Self.makeStatus(models, queue, answers)
-        status.follow(lastRecording: Empty<URL?, Never>())
+        status.follow(lastRecording: lastRecording)
         status.refresh()
         return status
     }
@@ -248,7 +270,7 @@ final class StemsSettingsRig {
 
     // MARK: Every state
 
-    /// The states of the section, by the name of their image in the design.
+    /// The states of the panel, by the name of their picture.
     enum Scene: String, CaseIterable, Sendable {
         case off = "01-off"
         case consent = "02-consent"
@@ -261,15 +283,26 @@ final class StemsSettingsRig {
         case hidden = "10-hidden"
         case notKnownYet = "11-not-known-yet"
         case waitingForRecording = "12-waiting-for-recording"
+        case offModelHere = "13-off-model-here"
+        case downloadNotAvailable = "14-download-not-available"
+        case onOldReceipt = "15-on-old-receipt"
+
+        @MainActor fileprivate var installed: ModelReceipt? {
+            switch self {
+            case .on, .offModelHere: receipt
+            case .onOldReceipt: oldReceipt
+            default: nil
+            }
+        }
     }
 
     /// Reached the way a user reaches it.
     static func showing(_ scene: Scene) async throws -> StemsSettingsRig {
-        let rig = try await StemsSettingsRig(canSplitStems: scene != .hidden, isInstalled: scene == .on,
+        let rig = try await StemsSettingsRig(canSplitStems: scene != .hidden, installed: scene.installed,
                                              launches: scene != .notKnownYet)
         switch scene {
-        case .off, .hidden, .notKnownYet: break
-        case .consent, .on: rig.status.chooseOn(in: .settings)
+        case .off, .offModelHere, .hidden, .notKnownYet: break
+        case .consent, .on, .onOldReceipt: rig.status.chooseOn(in: .settings)
         case .waitingForRecording: await rig.askDuringARecording()
         case .downloading: await rig.startDownload(reaching: 0.34)
         case .settingUp:
@@ -279,7 +312,8 @@ final class StemsSettingsRig {
             await waitUntil("the setting up") { rig.status.settings == .on(.settingUp) }
         case .downloadFailed: await rig.failDownload(.other(.timeout))
         case .noConnection: await rig.failDownload(.offline)
-        case .notEnoughSpace: await rig.failDownload(.noSpace(requiredBytes: 1))
+        case .notEnoughSpace: await rig.failDownload(.noSpace(requiredBytes: 224_000_000))
+        case .downloadNotAvailable: await rig.failDownload(.withdrawn)
         }
         return rig
     }
@@ -312,7 +346,7 @@ final class StemsSettingsRig {
     func failDownload(_ error: ModelDownloadError) async {
         await startDownload(reaching: 0.1)
         downloader.end(.failure(error))
-        await waitUntil("the failure") { status.settings.offersTryAgain }
+        await waitUntil("the failure") { status.settings.isFailure }
     }
 }
 
@@ -325,15 +359,13 @@ final class HostedSettings {
     private var hosting: NSView { controller.view }
     private let window: NSWindow
 
-    /// - Parameter contrast: the palette. SwiftUI's own contrast value is
-    ///   read-only, so this is the palette the setting leads to, not the setting.
-    convenience init(_ rig: StemsSettingsRig, stems: Bool = true, contrast: ColorSchemeContrast = .standard) {
+    convenience init(_ rig: StemsSettingsRig, stems: Bool = true) {
         self.init(AnyView(
             SettingsPopoverContent(stems: stems ? rig.status : nil)
                 // What the glass measures over a mid-grey desktop. An offscreen
                 // window has no desktop to blur.
                 .heldToTop(over: Color(glassHex: 0x26282E))
-                .environment(\.glassTheme, .homeRec(contrast: contrast))
+                .homeRecTheme()
                 .environmentObject(rig.recorder)
         ))
     }
@@ -354,27 +386,6 @@ final class HostedSettings {
     /// Text drawn as on a Retina display, whatever this Mac has.
     private final class DoubleResolutionWindow: NSWindow {
         override var backingScaleFactor: CGFloat { 2 }
-    }
-
-    /// The view as it would be drawn, at 2x.
-    func image() throws -> NSBitmapImageRep {
-        layOut()
-        let size = hosting.bounds.size
-        let bitmap = try #require(NSBitmapImageRep(
-            bitmapDataPlanes: nil, pixelsWide: Int(size.width * 2), pixelsHigh: Int(size.height * 2),
-            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
-        bitmap.size = size
-        if let layer = hosting.layer { Self.useCircularCorners(in: layer) }
-        hosting.cacheDisplay(in: hosting.bounds, to: bitmap)
-        return bitmap
-    }
-
-    /// Drawn offscreen, a capsule outline with a continuous corner gets stray
-    /// ticks at both ends. On screen it doesn't.
-    private static func useCircularCorners(in layer: CALayer) {
-        layer.cornerCurve = .circular
-        layer.sublayers?.forEach(useCircularCorners(in:))
     }
 
     /// Gives the view the size it asks for, as a popover does.
@@ -414,11 +425,21 @@ final class HostedSettings {
 
     func stems(height: CGFloat? = nil) -> SpokenElement? { group(StemsCopy.spokenLabel, height: height) }
 
-    /// Clicks a button of the stems section.
+    /// The panel's words and controls, in reading order.
+    func panel(height: CGFloat? = nil) -> [SpokenElement] { stems(height: height)?.children ?? [] }
+
+    /// The panel as VoiceOver has it, a line for each thing in it.
+    var spoken: [String] { panel().map(\.summary) }
+
+    /// Presses a button or the switch of the panel.
     func press(_ label: String, sourceLocation: SourceLocation = #_sourceLocation) throws {
-        let button = stems()?.children.first { $0.isButton && $0.label == label }
-        try #require(button, "there is no \(label) button", sourceLocation: sourceLocation).press()
+        let control = panel().first { ($0.isButton || $0.isSwitch) && $0.label == label }
+        try #require(control, "there is no \(label)", sourceLocation: sourceLocation).press()
         layOut()
+    }
+
+    func pressSwitch(sourceLocation: SourceLocation = #_sourceLocation) throws {
+        try press("Split new recordings into stems", sourceLocation: sourceLocation)
     }
 
     /// Where an element is, from the top left of the content.

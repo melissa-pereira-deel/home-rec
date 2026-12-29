@@ -42,7 +42,7 @@ nonisolated enum StemsMenuSnapshot: Equatable, Sendable {
         switch settings {
         case .hidden: return nil
         case .notKnownYet: self = .notKnownYet
-        case .off, .consent: self = .off(needsTerms: needsTerms)
+        case .off: self = .off(needsTerms: needsTerms)
         case .on(let progress):
             let setup: Setup = switch progress {
             case .ready: .ready
