@@ -72,31 +72,54 @@ menu-bar icon (follows the menu bar), `NSOpenPanel` and TCC prompts
 
 ## Stems in Settings
 
-`Stems/StemsSettingsSection.swift`, the second section of the Settings popover.
-It reads `StemsStatusModel` itself, so a download's percent redraws this section
-and not the popover. Every word comes from `StemsCopy`; add none here.
+`Stems/StemsSettingsSection.swift` is the Stems panel. It is the second section
+of the Settings popover, and all there is in the small window that the ••• menu
+opens (`StemsWindowController`). It is the same view in both, told by `place`
+where it is. It reads `StemsStatusModel` itself, so a download's percent redraws
+the panel and not what is around it. Every word comes from `StemsCopy`; add none
+here.
 
-- **Off** and **On** are `GlassChip`s. On is lit from the moment Download is
-  pressed, through the download, the setting up and any failure, and not
-  before. While the app can't tell which is true, neither is lit and both are
-  disabled.
-- **Consent** opens in place, 8 pt under the chips and 214 pt wide, which is the
-  popover's 250 pt minimum less its insets, so the text wraps and the popover
-  never gets wider. The two sentences are `.captionSmall` in `textSecondary`,
-  the link is a `GlassNavLink` pulled 8 pt left so its words line up with them,
-  and the button is a mini `.primaryNeutral` pill that carries the size.
-- **The status row** is 28 pt high with no gap above it. Progress is
-  `textTertiary`; a problem is `textSecondary` and always has a "Try again"
-  link. Only a download has a ✕. No bar, badge, colour or animation.
-- **The popover grows downwards.** Nothing above the row or the consent moves.
-  AppKit animates the new height, and `heldToTop(over:)` keeps the content at
-  the top, at its full height, until the popover gets there.
-- **VoiceOver** gets one group, "Stems", whose value is the state in words.
-  Percentages are spoken in steps of ten.
-- Closing the popover closes consent, except after "Read the terms": the browser
-  closes the popover, and the gear then opens it on consent again. A download
-  goes on either way.
-- On a Mac that can't split stems, "saving to" is there instead of this section.
+- **The label row** is at least 28 pt high: "Split new recordings into stems" in
+  `.caption` and `textPrimary`, with no heading above it. Under it is one line in
+  `.captionSmall` and `textSecondary` that says what Stems adds, how a download is
+  going, or which model is in use. The panel is 244 pt wide, 280 with its insets.
+- **The switch** is macOS's own, `.mini`, tinted `textTertiary`: the accent is red,
+  and red means recording. It takes clicks over the full 28 pt. It is there only
+  while Stems is on, or off with a model on this Mac. It follows the state and
+  not the click, so it goes back to On when Off asks something first.
+- **Without a model** there is no switch, so nothing can look on that nobody
+  agreed to. "Set up…" opens the terms. While the app can't tell what is on this
+  Mac, there is no control at all.
+- **The terms** open under the label: what Stems adds, whose model it is in
+  `textPrimary`, what it learned from, and the license as an underlined link. The
+  link has the keyboard first, not the button that agrees.
+- **The Off question** takes the line's place when recordings still wait for their
+  stems. The switch stays on until it is answered, and "Keep on" has the keyboard.
+- **Buttons.** The light fill (`.primaryNeutral`, mini) is for the answer to a
+  question that is safe or asked for: "Agree and Download" with the size, and "Keep
+  on". "Not now" and "Turn off" are `.tertiary`. "Set up…" and "Try again" stand
+  alone under a line of text, so they are tertiary pills on a `surfaceInset` plate,
+  10 pt under it.
+- **A failure** is the line in `textPrimary`, with "Try again" under it. The
+  exception is "Download not available": only an update to the app can help, so it
+  has no button, and its tooltip says so. "Not enough space" has the size that is
+  needed in its tooltip. No bar, badge, colour, animation or ✕; the switch stops
+  a download, and its tooltip says so.
+- **It grows downwards.** The label, the switch's place and the line never move.
+  AppKit animates the popover's new height, and `heldToTop(over:)` keeps the
+  content at the top until it gets there. The window keeps its top edge, and moves
+  up only if its end would leave the display.
+- **VoiceOver** gets one group, "Stems". Percentages are spoken in steps of ten,
+  and tooltips are read as hints.
+- **Closing** the popover or the window ends the question that is open there and
+  stores nothing; a download goes on. One close doesn't count: the license link
+  brings the browser forward, which closes Settings, and the gear then opens it on
+  the terms again. The window stays open behind the browser.
+- **Where nothing of Stems may show**, as on a Mac that can't split stems or with
+  no model to offer, "saving to" is there instead of the panel, and there is no
+  menu row and no window.
+- **During a recording** the gear is hidden, as always. The menu row and the window
+  still work.
 
 `StemsSettingsSectionSnapshots` photographs every state; see the note at its top.
 
