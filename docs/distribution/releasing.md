@@ -275,15 +275,10 @@ instead. `check-docs.sh --candidate` and `--release` compare that list with the 
 in the last release's tag and stop such an update. If a version was tagged but never
 published, delete its tag, or it counts as a release.
 
-No test can see the file itself, so these two are up to you:
-
-- **Never replace the file at its address.** Every released version checks the
-  download against the size and hash it was built with, so with another file there
-  nobody can set up Stems. A new file gets a new address, in an entry with a new id.
-- **Never take the file down before an update has withdrawn the model.** Until then
-  every released version still offers it, and the download would fail. First ship an
-  update with the model's id in `revokedModelIDs`. People who have not updated still
-  ask for the file after that, so leave it up as long as you can.
+No test can see the file itself, so two rules are up to you: never replace it at its
+address, and never take it down before an update has withdrawn the model. They are in
+full, with the one exception, under
+[Two rules that no test can guard](#two-rules-that-no-test-can-guard).
 
 To check that a file is the one in the catalog, before you upload it and at its
 address after, and once more before each release that offers it:
@@ -415,11 +410,12 @@ The address, size and hash of a model are compiled into every version that offer
 it. The file is on a host, where no test of ours looks.
 
 1. **Never replace a file at an address that shipped.** Older versions check the
-   file against the hash they know, so for them every download would fail from then
-   on. A changed model gets a new address and a new id.
+   file against the size and hash they know, so for them every download would fail
+   from then on. A changed model gets a new address and a new id.
 2. **Never take a file down before an update withdraws the model**, unless there is
    no choice. Deleting the release, its tag or its repository, or making the
-   repository private, takes the file down too.
+   repository private, takes the file down too. After the update, people who haven't
+   installed it still ask for the file, so leave it up as long as you can.
 
 If there is no choice, such as a legal demand with a deadline, take the file down
 first and go through the steps above at once. Taking it down stops new downloads and
