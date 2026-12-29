@@ -293,7 +293,7 @@ struct StemsMenuClickTests {
         defer { rig.cleanUp() }
         #expect(OpenMenu(rig).titles.isEmpty)
         for click in StemsMenuClick.allCases {
-            #expect(rig.status.menuRowChosen(click) { Issue.record("the window was to be shown") } == nil)
+            rig.status.menuRowChosen(click) { Issue.record("the window was to be shown") }
         }
         #expect(rig.preferenceWrites.isEmpty && rig.status.step == nil && rig.downloader.started == 0)
     }

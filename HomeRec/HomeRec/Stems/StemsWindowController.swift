@@ -70,8 +70,7 @@ final class StemsWindowController: NSObject {
     /// For "Try Again…", where only a read of the disk tells whether the terms
     /// are needed. The window must not open before, or without a question:
     ///
-    ///     await stems.tryDownloadAgain(in: .window)?.value
-    ///     if stems.step?.place == .window { show() }
+    ///     stems.tryDownloadAgain(in: .window) { show() }
     func show() {
         guard stems.settings != .hidden else { return }
         let window = window ?? StemsWindow()

@@ -396,6 +396,8 @@ final class StemsStatusModel {
     /// the terms have to be asked. Nil once that place has closed or the user
     /// has settled it some other way: the answer then opens nothing.
     @ObservationIgnored private var placeAwaitingAnswer: StemsPlace?
+    /// What that press wants done once its terms are asked.
+    @ObservationIgnored private var whenAsked: @MainActor () -> Void = {}
     /// The model the user agreed to since launch. Try again asks no second time
     /// for it, and never starts any other without asking.
     @ObservationIgnored private var agreedTo: ModelEntry?
@@ -634,15 +636,19 @@ final class StemsStatusModel {
     /// last place that Try again was pressed in, unless that place closed
     /// meanwhile: they would be there, unasked for, the next time.
     ///
+    /// - Parameter whenAsked: called as the terms are asked because of this
+    ///   press, by whichever reading. Not for a question that anything else
+    ///   opened, which may be the one on show when a slow reading ends.
     /// - Returns: that reading, or nil if there was none to do.
     @discardableResult
-    func tryDownloadAgain(in place: StemsPlace) -> Task<Void, Never>? {
+    func tryDownloadAgain(in place: StemsPlace, whenAsked: @escaping @MainActor () -> Void = {}) -> Task<Void, Never>? {
         guard settings(in: place).offersTryAgain else { return nil }
         if let agreedTo, agreedTo == models.offeredEntry {
             act { startDownload(of: agreedTo) }
             return nil
         }
         placeAwaitingAnswer = place
+        self.whenAsked = whenAsked
         return Task {
             await models.refresh()
             // Any reading answers for the last press, and only once.
@@ -650,7 +656,9 @@ final class StemsStatusModel {
             placeAwaitingAnswer = nil
             guard let entry = models.offeredEntry else { return }
             let terms = StemsStep.Kind.terms(entry)
-            if terms.hasReason(with: models.state, unfinishedJobs: unfinishedCount) { ask(terms, in: place) }
+            guard terms.hasReason(with: models.state, unfinishedJobs: unfinishedCount) else { return }
+            ask(terms, in: place)
+            self.whenAsked()
         }
     }
 

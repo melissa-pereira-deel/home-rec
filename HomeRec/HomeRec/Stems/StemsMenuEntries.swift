@@ -151,10 +151,8 @@ extension StemsStatusModel {
     ///
     /// - Parameter showWindow: opens the small window or brings it forward.
     ///   Called only with a question open in it.
-    /// - Returns: the read of the disk that Try Again… begins with, after which
-    ///   the window may still open. Nil if there was none to do.
-    @discardableResult
-    func menuRowChosen(_ click: StemsMenuClick, showWindow: @escaping @MainActor () -> Void) -> Task<Void, Never>? {
+    ///   For Try Again… that may be after a read of the disk.
+    func menuRowChosen(_ click: StemsMenuClick, showWindow: @escaping @MainActor () -> Void) {
         switch (click, menuSnapshot) {
         case (.off, .on):
             chooseOff(in: .window)
@@ -163,24 +161,14 @@ extension StemsStatusModel {
             chooseOn(in: .window)
             if step?.place == .window { showWindow() }
         case (.tryAgain, .on(.failed(let problem, _), _)) where problem != .downloadNotAvailable:
-            guard let reading = tryDownloadAgain(in: .window) else {
-                // Either it downloads already, or the window asks already.
-                showTerms(with: showWindow)
-                return nil
-            }
-            return Task {
-                await reading.value
-                showTerms(with: showWindow)
+            if let step, step.place == .window, case .terms = step.kind {
+                // It asks already, perhaps behind other windows.
+                showWindow()
+            } else {
+                tryDownloadAgain(in: .window, whenAsked: showWindow)
             }
         case (.off, _), (.on, _), (.tryAgain, _):
             break
         }
-        return nil
-    }
-
-    /// Not for an open Off question, which Try Again leaves where it is.
-    private func showTerms(with showWindow: @MainActor () -> Void) {
-        guard let step, step.place == .window, case .terms = step.kind else { return }
-        showWindow()
     }
 }
