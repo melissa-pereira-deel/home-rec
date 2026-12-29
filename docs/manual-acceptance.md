@@ -810,7 +810,9 @@ model is in [`stems-dev.md`](stems-dev.md).
 7. [ ] **The menu's looks:** the Stems row lines up with the rows around it, its
        tick is in the tick column, and grey rows look grey. Resting the pointer on
        the Stems row shows no tip over its submenu; resting it on New Recordings
-       shows "Adds 4 files: vocals, drums, bass, other." and leaves Off in sight
+       shows "Adds 4 files: vocals, drums, bass, other." and leaves Off in sight.
+       After a failed download (`scripts/stems/try-example.sh fail`), the tip of
+       New Recordings also leaves **Try Again** readable
 8. [ ] **The switch in a window that isn't in front:** can you still tell On from
        Off?
 9. [ ] **Tests that open a real popover**, which CI skips. Run them and record the
