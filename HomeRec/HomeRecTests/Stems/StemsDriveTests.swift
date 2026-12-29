@@ -542,6 +542,25 @@ struct StemRunnerDriveTests {
         await waitUntil("the stems of both") { rig.stemsFolders().count == 2 }
     }
 
+    @Test("Memory that runs short while a lost drive is being noticed costs an attempt only if the drive is still here",
+          arguments: [true, false])
+    func memoryRunsShortBeforeTheDriveIsMissed(hasGone: Bool) async throws {
+        let rig = try await StemRunnerRig()
+        defer { Task { await rig.tearDown() } }
+        rig.files.probe.setExternal()
+        rig.performer.update { $0.errorAfterRun = SeparationError.inputUnreadable }
+        let take = try await rig.recordTake()
+        await rig.passResumeDelay()
+        await waitUntil("the failure") { rig.runner.attemptsStarted == 1 && rig.clock.sleeperCount == 1 }
+
+        if hasGone { rig.files.probe.setUnplugged(true, drive: rig.files.saveDirectory) }
+        rig.runner.setMachinePauseReasons([.memoryPressure])
+        await rig.waitForRunnerIdle()
+        #expect(rig.queue.jobs.map(\.takePath) == [take.path])
+        #expect(rig.queue.jobs.first?.phase == .queued)
+        #expect(rig.queue.jobs.first?.attempts == (hasGone ? 0 : 1))
+    }
+
     /// The folder can't be deleted while the drive is away, and its space may
     /// be needed for the next attempt.
     @Test("What an attempt left on a drive is gone before the next attempt there starts")

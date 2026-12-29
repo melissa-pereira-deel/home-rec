@@ -562,7 +562,8 @@ final class StemJobRunner: StemJobRunning {
         let signpostID: OSSignpostID
         var task: Task<AttemptEnd, Never>?
         var cancelReason: CancelReason?
-        /// A take, a drive or another machine state asked it to stop too.
+        /// A take, a drive or another machine state asked it to stop too, or
+        /// its drive has gone.
         var hasCauseBesidesMemory = false
         var pauseStartedAt: TimeInterval?
         var pauseSignpost: OSSignpostIntervalState?
@@ -829,11 +830,15 @@ final class StemJobRunner: StemJobRunning {
         let interrupted = AttemptEnd.ended(.interrupted, reason: "")
         let fileSystem = dependencies.fileSystem
         let path = job.takePath
-        if await StemsBackgroundIO.run({ fileSystem.isUnplugged(path) }) { return interrupted }
+        if await StemsBackgroundIO.run({ fileSystem.isUnplugged(path) }) {
+            context.hasCauseBesidesMemory = true
+            return interrupted
+        }
         guard fileSystem.isOnExternalDrive(path) else { return end }
         let reasonBefore = context.cancelReason
         try? await dependencies.clock.sleep(for: dependencies.policy.unplugNoticeDelay)
         let hasGone = await StemsBackgroundIO.run { fileSystem.isUnplugged(path) }
+        if hasGone { context.hasCauseBesidesMemory = true }
         // Stopped during the wait, by a take say: the wait was cut short, so
         // the drive may still be going.
         let wasStopped = context.cancelReason != reasonBefore || context.cancelReason == .driveLeaving
