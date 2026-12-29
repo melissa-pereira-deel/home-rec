@@ -157,12 +157,22 @@ What it says is one value, `StemsStatusModel.strip`, the same for both.
 - **Motion.** In the window it slides up from the edge and fades in with `.reveal`,
   and goes back with `.swap`. In the popover it only fades, in its final place:
   AppKit animates the height, and `heldToTop(over:)` keeps the rest still. From
-  failure to download the content and the fill cross-fade with `.quick`; the
+  failure to download the fill cross-fades with `.quick`, but two sentences are
+  never seen through each other: the old words and button go first (`.press`), the
+  new ones come after them (`.quick`, 0.10 s later). The
   percent is never animated. With Reduce Motion there are only fades. What
   changed while a surface was closed, or behind a recording, is simply there.
 - **Keyboard and VoiceOver.** The text and the button are two elements, after
-  everything else on the surface. When Try again goes away under the keyboard, Show in Finder
-  gets it. The strip announces nothing; `StemsAnnouncement` already has.
+  everything else on the surface. When Try again goes away under the keyboard,
+  Show in Finder gets it. The strip announces nothing; `StemsAnnouncement` already has.
+
+**The popover never dips.** It grows at once for the line under a recording and for
+the strip, and gives the height back only when nothing has needed it for 0.5 s.
+Until then the freed height is plain ground at the bottom
+([StemsPopoverRoom](../HomeRec/HomeRec/Stems/StemsPopoverRoom.swift)); the words
+themselves change at once. A recording that starts or ends, and opening or closing
+the popover, wait for nothing. Anything else about stems that is given a row in the
+popover has to be counted there.
 
 `StemsModelStripSnapshots` photographs every state, and five moments of each way
 it comes, changes and goes.

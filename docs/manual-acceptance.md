@@ -841,7 +841,10 @@ model is in [`stems-dev.md`](stems-dev.md).
 10. [ ] **The strip's motion.** With `scripts/stems/try-example.sh fail`, the main
         window open and agreed to in Settings: the strip slides up from the bottom
         edge as the download fails, and back down on Off. With the popover open,
-        its height changes smoothly and nothing above the strip wobbles. With
+        its height changes smoothly and nothing above the strip wobbles. When the
+        strip or the line under a recording goes, the popover stays as high for
+        about half a second, then shrinks once; if something else comes first, it
+        doesn't shrink in between. With
         Reduce Motion on, both only fade. With the popover closed as it fails, the
         strip is there on opening, without fading in. With the "Applications
         folder" notice up, the window has no strip until the notice is dismissed.
