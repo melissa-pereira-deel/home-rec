@@ -296,6 +296,9 @@ final class StemsComponents {
         Task(priority: .utility) { [weak self, queue] in
             await queue.load()
             self?.applyModelState()
+            // The preference may just have been taken back, which nothing else
+            // tells Settings in the same turn.
+            self?.status.refresh()
         }
     }
 
