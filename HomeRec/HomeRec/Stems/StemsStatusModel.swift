@@ -60,6 +60,7 @@ nonisolated enum StemsSettingsStatus: Equatable, Sendable {
         case .failed(.download): return StemsCopy.downloadFailed
         case .failed(.noConnection): return StemsCopy.noConnection
         case .failed(.notEnoughSpace): return StemsCopy.notEnoughSpace
+        case .failed(.downloadNotAvailable): return StemsCopy.downloadNotAvailable
         }
     }
 
@@ -75,6 +76,7 @@ nonisolated enum StemsSettingsStatus: Equatable, Sendable {
         case .on(.failed(.download)): StemsCopy.spokenDownloadFailed
         case .on(.failed(.noConnection)): StemsCopy.spokenNoConnection
         case .on(.failed(.notEnoughSpace)): StemsCopy.spokenNotEnoughSpace
+        case .on(.failed(.downloadNotAvailable)): StemsCopy.downloadNotAvailable
         }
     }
 
@@ -103,6 +105,8 @@ nonisolated enum StemsModelProblem: Equatable, Sendable {
     case download
     case noConnection
     case notEnoughSpace
+    /// The host no longer has the file.
+    case downloadNotAvailable
 }
 
 /// What the user is asked to agree to before the first download.
@@ -168,6 +172,7 @@ nonisolated extension StemsModelProblem {
         switch failure {
         case .offline: self = .noConnection
         case .noSpace: self = .notEnoughSpace
+        case .downloadNotAvailable: self = .downloadNotAvailable
         case .integrity, .other: self = .download
         }
     }

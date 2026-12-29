@@ -41,7 +41,8 @@ nonisolated enum ModelContract {
 
 /// The terms a model is offered under, as shown at the moment of consent.
 nonisolated struct ModelLicence: Codable, Equatable, Hashable, Sendable {
-    /// One or two sentences for the consent row.
+    /// The licence's bare name, such as "MIT license": no sentence, no full
+    /// stop and no "stated by", which the panel adds itself.
     let statement: String
     /// Where the full terms can be read, opened by the user in the browser.
     let url: URL
@@ -76,6 +77,10 @@ nonisolated struct ModelEntry: Codable, Equatable, Hashable, Sendable {
     /// Space the extracted and compiled model takes, for the disk preflight.
     let installedBytes: Int64
     let licence: ModelLicence
+    /// Who made the model, as named on screen.
+    let publisher: String
+    /// The songs it learned from, as named on screen.
+    let trainingData: String
 
     /// `"<id>@<version>"`, the form logs and support reports use.
     var reference: String { "\(id)@\(version)" }
@@ -180,8 +185,14 @@ nonisolated struct ModelCatalog: Equatable, Sendable {
             if entry.installedBytes <= 0 { problems.append("\(ref): installed size is not positive") }
             if entry.displayName.isEmpty { problems.append("\(ref): display name is empty") }
             if entry.licence.statement.isEmpty { problems.append("\(ref): licence statement is empty") }
+            if entry.licence.statement.hasSuffix(".") { problems.append("\(ref): licence statement ends in a full stop") }
+            if entry.licence.statement.localizedCaseInsensitiveContains("stated by") {
+                problems.append("\(ref): licence statement says \"stated by\"")
+            }
             if entry.licence.termsHash.isEmpty { problems.append("\(ref): terms hash is empty") }
             if entry.licence.url.scheme?.lowercased() != "https" { problems.append("\(ref): licence URL is not https") }
+            if entry.publisher.isEmpty { problems.append("\(ref): publisher is empty") }
+            if entry.trainingData.isEmpty { problems.append("\(ref): training data is empty") }
         }
         if let recommendedModelID, !entries.contains(where: { $0.id == recommendedModelID }) {
             problems.append("recommended model \(recommendedModelID) is not pinned")

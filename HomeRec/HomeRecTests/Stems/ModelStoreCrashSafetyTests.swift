@@ -49,7 +49,7 @@ struct ModelStoreCrashSafetyTests {
         }
         try temp.relaunched.performLaunchMaintenance(revoked: [])
 
-        let model = try #require(try temp.relaunched.activeModel(in: catalog, supported: F.supported))
+        let model = try #require(try temp.relaunched.installedModels(in: catalog, supported: F.supported).first)
         #expect([Self.oldDate, Self.newDate].contains(model.receipt.installedAt))
         #expect(FileManager.default.fileExists(atPath: model.compiledURL.path))
         #expect(try temp.contents() == ["htdemucs-4s"])
