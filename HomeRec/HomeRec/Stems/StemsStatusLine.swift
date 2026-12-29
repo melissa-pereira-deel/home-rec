@@ -111,8 +111,7 @@ private struct StemsStatusRow: View {
             symbolSize: 9
         ) {
             // First, while this is still here to have the keyboard.
-            if StemsFocus.destination(afterPressing: .cancelStems, hadKeyboard: focus == .cancel,
-                                      during: NSApp.currentEvent?.type) == .showInFinder {
+            if StemsFocus.movesKeyboard(hadKeyboard: focus == .cancel, during: NSApp.currentEvent?.type) {
                 focusShowInFinder()
             }
             cancel()

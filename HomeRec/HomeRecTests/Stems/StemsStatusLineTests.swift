@@ -8,6 +8,7 @@
 //
 
 import AppKit
+import Combine
 import SwiftUI
 import Testing
 @testable import HomeRec
@@ -91,7 +92,7 @@ struct StemsStatusLineTests {
     }
 
     @Test("While a recording is under way there is no line", arguments: StemsSurface.allCases)
-    func hiddenWhileRecording(_ surface: StemsSurface) async throws {
+    func noLineWhileRecording(_ surface: StemsSurface) async throws {
         let rig = try await StemsStatusLineRig()
         defer { rig.cleanUp() }
         try await rig.showTake(at: .battery)
@@ -101,6 +102,29 @@ struct StemsStatusLineTests {
 
         await rig.recorder.startRecording()
         #expect(rig.recorder.state == .recording)
+        await shown.update()
+        #expect(shown.line == nil)
+    }
+
+    @Test("While a recording is under way the panel still answers, and puts no line under the recorder",
+          arguments: StemsSurface.allCases)
+    func panelAnswersWhileRecording(_ surface: StemsSurface) async throws {
+        let rig = try await StemsSettingsRig()
+        defer { rig.cleanUp() }
+        await rig.recorder.startRecording()
+        #expect(rig.recorder.state == .recording)
+        rig.isFileClosed.send(false)
+        let shown = await UnseenSurface(surface.view(of: rig.recorder, stems: rig.status).homeRecTheme())
+        defer { shown.close() }
+
+        let panel = HostedSettings(AnyView(StemsWindowController.section(rig.status, notNow: {}).homeRecTheme()))
+        try panel.press("Set up…")
+        try panel.press(StemsSettingsRig.download)
+        #expect(panel.spoken.last == "text Downloads after this recording")
+        await shown.update()
+        #expect(shown.line == nil)
+        try panel.pressSwitch()
+        #expect(!rig.isOn && panel.spoken.last == "button Set up…")
         await shown.update()
         #expect(shown.line == nil)
     }

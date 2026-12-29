@@ -100,8 +100,7 @@ struct StemsStatusWiringTests {
 
         rig.status.chooseOn(in: place)
         #expect(rig.status.step == StemsStep(place: place, kind: .terms(offer.entry)))
-        #expect(rig.status.settings(in: place) == .consent(StemsConsent(offer.entry)))
-        #expect(rig.status.settings(in: place).isOn == false)
+        #expect(rig.status.entryAskedAbout(in: place) == offer.entry)
         #expect(rig.status.settings == .off)
         await settle()
         #expect(rig.storedPreference == nil)
@@ -149,17 +148,17 @@ struct StemsStatusWiringTests {
         #expect(rig.queue.isEnabled)
         #expect(rig.models.wantsModel)
         await waitUntil("the transfer to stop half-way") { offer.server.pauses == 1 }
-        await waitUntil("some progress") { rig.status.settings.text.map { $0 != "downloading 0%" } ?? false }
+        await waitUntil("some progress") { rig.status.settings.text.map { $0 != "Downloading 0%" } ?? false }
         #expect(rig.status.settings.isOn == true)
-        // Settings closing takes consent away, and no download.
+        // Settings closing takes a question away, and no download.
         rig.status.placeDidClose(.settings)
-        #expect(rig.status.settings.offersCancel)
+        #expect(rig.status.settings.isDownloading)
 
         // Held in setting up by a take, as it would be by a user's.
         await rig.recorder.startRecording()
         offer.server.release()
         await waitUntil("the setting up") { rig.status.settings == .on(.settingUp) }
-        #expect(!rig.status.settings.offersCancel)
+        #expect(!rig.status.settings.isDownloading)
         await rig.recorder.stopRecording()
         await waitUntil("the delay after the take") { rig.clock.sleeperCount >= 1 }
         rig.clock.advance(by: 10)
@@ -168,7 +167,7 @@ struct StemsStatusWiringTests {
 
         // Agreed to already, a moment ago.
         rig.status.tryDownloadAgain(in: .settings)
-        #expect(rig.status.settings.offersCancel)
+        #expect(rig.status.settings.isDownloading)
         await waitUntil("the second request") { offer.server.requests.count == 2 }
     }
 
@@ -291,8 +290,8 @@ struct StemsStatusWiringTests {
 
     // MARK: - Turning it off
 
-    @Test("The ✕ on the download turns Stems off", arguments: [true, false])
-    func cancellingTheDownload(byChoosingOff: Bool) async throws {
+    @Test("Off stops the download, in both places", arguments: StemsPlace.allCases)
+    func cancellingTheDownload(place: StemsPlace) async throws {
         let rig = try StemsAppRig.offeringADownload()
         defer { Task { await rig.tearDown() } }
         rig.holdDownloadsHalfway()
@@ -300,7 +299,7 @@ struct StemsStatusWiringTests {
         rig.agreeToTheDownload()
         await waitUntil("the transfer") { rig.offer?.server.pauses == 1 }
 
-        if byChoosingOff { rig.status.chooseOff(in: .settings) } else { rig.status.cancelDownload(in: .settings) }
+        rig.status.chooseOff(in: place)
         #expect(rig.status.settings == .off)
         #expect(rig.models.state == .notInstalled)
         #expect(rig.storedPreference == false)
@@ -309,7 +308,7 @@ struct StemsStatusWiringTests {
         #expect(rig.status.settings == .off)
     }
 
-    @Test("Off stops the setting up, which has no ✕")
+    @Test("Off stops the setting up")
     func offStopsTheSettingUp() async throws {
         let rig = try StemsAppRig.offeringADownload()
         defer { Task { await rig.tearDown() } }
@@ -321,8 +320,6 @@ struct StemsStatusWiringTests {
         await rig.recorder.startRecording()
         rig.offer?.server.release()
         await waitUntil("the setting up") { rig.status.settings == .on(.settingUp) }
-        rig.status.cancelDownload(in: .settings)
-        #expect(rig.status.settings == .on(.settingUp))
         rig.status.chooseOff(in: .settings)
         #expect(rig.status.settings == .off)
         #expect(rig.storedPreference == false)
@@ -437,7 +434,6 @@ struct StemsStatusModelWiringTests {
         for place in StemsPlace.allCases {
             rig.status.chooseOff(in: place)
             rig.status.chooseOn(in: place)
-            rig.status.cancelDownload(in: place)
         }
         #expect(rig.status.step == nil)
         #expect(rig.storedPreference == true && rig.queue.isEnabled)

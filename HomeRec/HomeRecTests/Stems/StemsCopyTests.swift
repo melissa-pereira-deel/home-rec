@@ -13,68 +13,170 @@ import Testing
 
 struct StemsCopyTests {
 
-    static func entry(bytes: Int64 = 84_300_000) -> ModelEntry { ModelFixtures.entry(archiveBytes: bytes) }
-
-    private static func facts(_ model: ModelInstallState?, isWanted: Bool = true, asking: ModelEntry? = nil)
-        -> StemsSettingsStatus.Facts {
-        StemsSettingsStatus.Facts(canSplitStems: true, model: model, isWanted: isWanted,
-                                  isDownloadOffered: true, asking: asking)
+    private static func facts(_ model: ModelInstallState?, isWanted: Bool = true) -> StemsSettingsStatus.Facts {
+        StemsSettingsStatus.Facts(canSplitStems: true, model: model, isWanted: isWanted, isDownloadOffered: true)
     }
 
-    // MARK: - Settings
+    // MARK: - Every word
+
+    private static let bytes: Int64 = 48_000_000
+    private static let percent = StemsPercent(fraction: 0.34)
+
+    /// All of `StemsCopy` but the menu's words, which have a table with the menu.
+    private static let words: [(String, String)] = [
+        (StemsCopy.panelLabel, "Split new recordings into stems"),
+        (StemsCopy.addsFiles, "Adds 4 files: vocals, drums, bass, other."),
+        (StemsCopy.noMicrophoneRecordings, "Microphone recordings aren't split."),
+        (StemsCopy.setUp, "Set up…"),
+        (StemsCopy.credit(model: "Model", publisher: "Maker"), "Model by Maker"),
+        (StemsCopy.runsHere(trainingData: "MUSIC"), "Runs on this Mac. Learned from MUSIC."),
+        (StemsCopy.licenseLink("MIT license"), "MIT license, stated by the publisher"),
+        // Provisional, and so is its spoken name.
+        (StemsCopy.download(bytes: bytes), "Agree and Download 48 MB"),
+        (StemsCopy.spokenDownload(bytes: bytes), "Agree and download 48 megabytes"),
+        (StemsCopy.notNow, "Not now"),
+        (StemsCopy.downloadsAfterRecording, "Downloads after this recording"),
+        (StemsCopy.downloading(percent), "Downloading 34%"),
+        (StemsCopy.settingUp, "Setting up…"),
+        (StemsCopy.terms, "Terms"),
+        (StemsCopy.downloadFailed, "Download failed"),
+        (StemsCopy.noConnection, "No connection"),
+        (StemsCopy.notEnoughSpace, "Not enough space"),
+        (StemsCopy.downloadNotAvailable, "Download not available"),
+        (StemsCopy.tryAgain, "Try again"),
+        (StemsCopy.notSplitYet(2), "2 recordings aren't split yet."),
+        (StemsCopy.lostByTurningOff(2), "If you turn this off, they can't be split later."),
+        (StemsCopy.keepOn, "Keep on"),
+        (StemsCopy.turnOff, "Turn off"),
+        (StemsCopy.spokenTurnOffHint(2), "2 recordings won't be split, now or later."),
+        (StemsCopy.switchTooltip, "Microphone recordings and recordings under 10 seconds aren't split."),
+        (StemsCopy.stopsDownloadTooltip, "Turning this off stops the download."),
+        (StemsCopy.downloadNotAvailableTooltip, "Check for an update to Home Rec."),
+        (StemsCopy.notEnoughSpaceTooltip(requiredBytes: 224_000_000),
+         "Stems need 224 MB free, plus room for your next recording."),
+        (StemsCopy.spokenLabel, "Stems"),
+        (StemsCopy.spokenDownloading(percent), "Downloading, 30 percent"),
+        (StemsCopy.spokenSettingUp, "Setting up"),
+        (StemsCopy.spokenNoConnection, "No internet connection"),
+        (StemsCopy.spokenNotEnoughSpace, "Not enough disk space"),
+        (StemsCopy.spokenLinkHint, "Opens in your browser"),
+        (StemsCopy.spokenTryDownloadAgainHint, "Downloads the model again"),
+        // The menu's.
+        (StemsCopy.off, "Off"),
+        // The line's.
+        (StemsCopy.waiting, "Stems waiting"),
+        (StemsCopy.waitingTooltip, "Splitting another recording first."),
+        (StemsCopy.waitingForSetupTooltip, "Stems start when setup is finished."),
+        (StemsCopy.making(percent), "Stems 34%"),
+        (StemsCopy.pausedOnBattery, "Stems paused on battery"),
+        (StemsCopy.pausedOnBatteryTooltip, "Stems start again when your Mac is plugged in."),
+        (StemsCopy.pausedInLowPowerMode, "Stems paused in Low Power Mode"),
+        (StemsCopy.pausedInLowPowerModeTooltip, "Stems start again when Low Power Mode is off."),
+        (StemsCopy.paused, "Stems paused"),
+        (StemsCopy.pausedTooltip, "Your Mac is busy or hot. Stems start again by themselves."),
+        (StemsCopy.failed, "Stems failed"),
+        (StemsCopy.noSpace, "No space for stems"),
+        (StemsCopy.noSpaceTooltip(requiredBytes: 1_200_000_000),
+         "Stems for this recording need 1.2 GB free, plus room for your next recording."),
+        (StemsCopy.spokenCancelStems, "Cancel stems for this recording"),
+        (StemsCopy.spokenTryStemsAgainHint, "Makes stems for this recording again"),
+        (StemsCopy.spokenSaved, "Stems saved"),
+        (StemsCopy.spokenWaiting, "Waiting"),
+        (StemsCopy.spokenPausedOnBattery, "Paused on battery"),
+        (StemsCopy.spokenPausedInLowPowerMode, "Paused in Low Power Mode"),
+        (StemsCopy.spokenPaused, "Paused"),
+        (StemsCopy.spokenFailed, "Failed"),
+    ]
+
+    /// With the menu's own words, as the first design had them.
+    private static let removed = [
+        "stems", "On", "Splits each new recording into vocals, drums, bass and other, on this Mac.", "Read the terms",
+        "setting up…", "download failed", "no connection", "not enough space", "downloading 34%",
+        "Another recording's stems are being made first.", "Cancel download", "Off. Download available, 48 megabytes",
+        "Download 48 MB", "Download 48 megabytes",
+    ]
+
+    @Test("Every word is the approved one, and none of the first design's is left")
+    func everyWord() {
+        for (word, approved) in Self.words {
+            #expect(word.replacing("\u{a0}", with: " ") == approved)
+            #expect(!Self.removed.contains(approved))
+        }
+    }
+
+    /// Off keeps nothing for later, and On looks back for nothing: which
+    /// recording is the first one is not a promise to make in words.
+    @Test("No text says from which recording on")
+    func noTextNamesTheNextRecording() {
+        for (word, _) in Self.words {
+            #expect(!word.localizedCaseInsensitiveContains("from the next recording"), "\(word)")
+            #expect(!word.localizedCaseInsensitiveContains("from now on"), "\(word)")
+        }
+    }
+
+    // MARK: - The panel
 
     struct SettingsRow: Sendable, CustomTestStringConvertible {
         let status: StemsSettingsStatus
         var text: String?
-        let spoken: String
-        var cancels = false
+        /// As the text, where nothing else is said.
+        var spoken: String?
+        var tooltip: String?
         var retries = false
-        var testDescription: String { spoken }
+        var stopsDownload = false
+        var testDescription: String { text ?? "\(status)" }
     }
 
     static let settingsRows: [SettingsRow] = [
-        SettingsRow(status: .off, spoken: "Off"),
-        SettingsRow(status: .consent(StemsConsent(entry())), spoken: "Off. Download available, 84.3 megabytes"),
-        SettingsRow(status: .on(.ready), spoken: "On"),
-        SettingsRow(status: .on(.waitingForRecording), text: "Downloads after this recording",
-                    spoken: "Downloads after this recording", cancels: true),
-        SettingsRow(status: .on(.downloading(StemsPercent(fraction: 0.34))), text: "downloading 34%",
-                    spoken: "Downloading, 30 percent", cancels: true),
-        SettingsRow(status: .on(.settingUp), text: "setting up…", spoken: "Setting up"),
-        SettingsRow(status: .on(.failed(.download)), text: "download failed", spoken: "Download failed", retries: true),
-        SettingsRow(status: .on(.failed(.noConnection)), text: "no connection", spoken: "No internet connection", retries: true),
-        SettingsRow(status: .on(.failed(.notEnoughSpace)), text: "not enough space", spoken: "Not enough disk space", retries: true),
-        // The panel's own item takes "Try again" away.
+        SettingsRow(status: .notKnownYet),
+        SettingsRow(status: .off),
+        SettingsRow(status: .on(.ready)),
+        SettingsRow(status: .on(.waitingForRecording), text: "Downloads after this recording", stopsDownload: true),
+        SettingsRow(status: .on(.downloading(StemsPercent(fraction: 0.34))), text: "Downloading 34%",
+                    spoken: "Downloading, 30 percent", stopsDownload: true),
+        SettingsRow(status: .on(.settingUp), text: "Setting up…", spoken: "Setting up"),
+        SettingsRow(status: .on(.failed(.download)), text: "Download failed", retries: true),
+        SettingsRow(status: .on(.failed(.noConnection)), text: "No connection", spoken: "No internet connection",
+                    retries: true),
+        SettingsRow(status: .on(.failed(.notEnoughSpace(requiredBytes: 224_000_000))), text: "Not enough space",
+                    spoken: "Not enough disk space",
+                    tooltip: "Stems need 224 MB free, plus room for your next recording.", retries: true),
+        // Only an update can bring the file back.
         SettingsRow(status: .on(.failed(.downloadNotAvailable)), text: "Download not available",
-                    spoken: "Download not available", retries: true),
+                    tooltip: "Check for an update to Home Rec."),
     ]
 
-    @Test("Each Settings state has the design's words and controls", arguments: settingsRows)
+    @Test("Each state has its words, its tooltips and its Try again", arguments: settingsRows)
     func settingsRow(_ row: SettingsRow) {
         #expect(row.status.text == row.text)
-        #expect(row.status.spokenValue == row.spoken)
-        #expect(row.status.offersCancel == row.cancels)
+        #expect(row.status.spokenValue == row.spoken ?? row.text)
+        #expect(row.status.tooltip?.replacing("\u{a0}", with: " ") == row.tooltip)
         #expect(row.status.offersTryAgain == row.retries)
+        #expect(row.status.switchTooltip == (row.stopsDownload ? "Turning this off stops the download."
+            : "Microphone recordings and recordings under 10 seconds aren't split."))
     }
 
-    @Test("Settings' fixed words are the design's")
-    func settingsWords() {
-        #expect(StemsCopy.settingsLabel == "stems")
-        #expect(StemsCopy.off == "Off")
-        #expect(StemsCopy.on == "On")
-        #expect(StemsCopy.tryAgain == "Try again")
-        #expect(StemsCopy.readTheTerms == "Read the terms")
-        #expect(StemsCopy.onTooltip == "Microphone recordings and recordings under 10 seconds aren't split.")
-    }
-
-    @Test("Consent carries the model's own terms and the exact size of its download")
+    @Test("The terms step has the entry's own facts and the exact size of its download")
     func consent() {
-        let consent = StemsConsent(Self.entry(bytes: 84_345_678))
-        #expect(consent.explanation == "Splits each new recording into vocals, drums, bass and other, on this Mac.")
-        #expect(consent.terms == "License of htdemucs-4s")
-        #expect(consent.downloadTitle == "Download 84.3 MB")
-        #expect(consent.spokenDownloadTitle == "Download 84.3 megabytes")
-        #expect(StemsConsent(Self.entry(bytes: 131_000_000)).downloadTitle == "Download 131 MB")
+        let consent = StemsConsent(ModelFixtures.entry(archiveBytes: 84_345_678))
+        #expect(consent.credit == "Model htdemucs-4s by Publisher of htdemucs-4s")
+        #expect(consent.facts == "Runs on this Mac. Learned from songs for htdemucs-4s.")
+        #expect(consent.license == "License of htdemucs-4s, stated by the publisher")
+        #expect(consent.downloadTitle.replacing("\u{a0}", with: " ") == "Agree and Download 84.3 MB")
+        #expect(consent.spokenDownloadTitle == "Agree and download 84.3 megabytes")
+    }
+
+    @Test("The model in use is named by its receipt, and not at all by one without every fact")
+    @MainActor func installedModel() {
+        let url = URL(string: "https://example.com/terms")
+        func model(_ name: String?, _ publisher: String?, _ url: URL?) -> StemsInstalledModel? {
+            StemsInstalledModel(StemsSettingsRig.receipt(name: name, publisher: publisher, termsURL: url))
+        }
+        #expect(model("Model", "Maker", url)?.credit == "Model by Maker")
+        #expect(model("Model", "Maker", url)?.termsURL == url)
+        #expect(model(nil, nil, nil) == nil)
+        #expect(model(nil, "Maker", url) == nil && model("Model", nil, url) == nil && model("Model", "Maker", nil) == nil)
+        #expect(model("", "Maker", url) == nil && model("Model", "", url) == nil)
     }
 
     @Test("The Off question counts the recordings it is about, and says what they lose", arguments: [
@@ -128,17 +230,6 @@ struct StemsCopyTests {
         #expect(row.line.offersTryAgain == row.retries)
     }
 
-    @Test("The buttons and the announcement have the design's spoken names")
-    func spokenWords() {
-        #expect(StemsCopy.spokenLabel == "Stems")
-        #expect(StemsCopy.spokenCancelDownload == "Cancel download")
-        #expect(StemsCopy.spokenCancelStems == "Cancel stems for this recording")
-        #expect(StemsCopy.spokenSaved == "Stems saved")
-        #expect(StemsCopy.spokenReadTheTermsHint == "Opens in your browser")
-        #expect(StemsCopy.spokenTryDownloadAgainHint == "Downloads the model again")
-        #expect(StemsCopy.spokenTryStemsAgainHint == "Makes stems for this recording again")
-    }
-
     // MARK: - Numbers
 
     /// Whatever region this Mac is set to: the comparison is with English text,
@@ -187,7 +278,7 @@ struct StemsCopyTests {
         (.preparing, .on(.settingUp), .off),
         (.installed(version: "1.0.0"), .on(.ready), .off),
         (.failed(.offline), .on(.failed(.noConnection)), .off),
-        (.failed(.noSpace(requiredBytes: 1)), .on(.failed(.notEnoughSpace)), .off),
+        (.failed(.noSpace(requiredBytes: 1)), .on(.failed(.notEnoughSpace(requiredBytes: 1))), .off),
         (.failed(.integrity), .on(.failed(.download)), .off),
         (.failed(.other), .on(.failed(.download)), .off),
         (.failed(.downloadNotAvailable), .on(.failed(.downloadNotAvailable)), .off),
@@ -197,24 +288,7 @@ struct StemsCopyTests {
         #expect(StemsSettingsStatus(Self.facts(model, isWanted: false)) == notWanted)
     }
 
-    @Test("Only a missing model is asked about, and Off stays lit while asking")
-    func consentMapping() {
-        let asking = Self.entry()
-        for isWanted in [true, false] {
-            for model in [ModelInstallState.notInstalled, .failed(.offline)] {
-                let status = StemsSettingsStatus(Self.facts(model, isWanted: isWanted, asking: asking))
-                #expect(status == .consent(StemsConsent(asking)))
-                #expect(status.isOn == false)
-            }
-            for model in [ModelInstallState.waitingForRecording, .preparing, .installed(version: "1"),
-                          .downloading(received: 0, total: 1)] {
-                let status = StemsSettingsStatus(Self.facts(model, isWanted: isWanted, asking: asking))
-                #expect(status.isOn == isWanted, "\(model)")
-            }
-        }
-    }
-
-    @Test("On stays lit from the download through setting up and every failure", arguments: [
+    @Test("On stays on from the download through setting up and every failure", arguments: [
         ModelInstallState.waitingForRecording, .downloading(received: 0, total: 1), .preparing, .installed(version: "1"),
         .failed(.offline), .failed(.noSpace(requiredBytes: 1)), .failed(.integrity), .failed(.other),
         .failed(.downloadNotAvailable),
@@ -226,10 +300,10 @@ struct StemsCopyTests {
     @Test("What can't be told yet is neither On nor Off, and offers nothing")
     func notKnownYet() {
         for isWanted in [true, false] {
-            let status = StemsSettingsStatus(Self.facts(nil, isWanted: isWanted, asking: Self.entry()))
+            let status = StemsSettingsStatus(Self.facts(nil, isWanted: isWanted))
             #expect(status == .notKnownYet)
             #expect(status.isOn == nil && status.text == nil && status.spokenValue == nil)
-            #expect(!status.offersCancel && !status.offersTryAgain)
+            #expect(!status.isDownloading && !status.offersTryAgain)
         }
     }
 
@@ -237,7 +311,7 @@ struct StemsCopyTests {
         nil, .notInstalled, .installed(version: "1"), .preparing, .failed(.other), .downloading(received: 1, total: 2),
     ] as [ModelInstallState?])
     func unsupportedHasNoSection(_ model: ModelInstallState?) {
-        var facts = Self.facts(model, asking: Self.entry())
+        var facts = Self.facts(model)
         facts.canSplitStems = false
         #expect(StemsSettingsStatus(facts) == .hidden)
         #expect(StemsSettingsStatus.hidden.isOn == nil)

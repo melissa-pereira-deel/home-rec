@@ -117,12 +117,11 @@ final class StemsWindowController: NSObject {
         window.makeKeyAndOrderFront(nil)
     }
 
-    /// The section as Settings shows it, at the width that it has there.
+    /// The panel as Settings shows it, at the same width.
     static func section(_ stems: StemsStatusModel, notNow: @escaping @MainActor () -> Void) -> AnyView {
         AnyView(
-            StemsSettingsSection(stems: stems, place: .window)
+            StemsSettingsSection(stems: stems, place: .window, notNow: notNow)
                 .padding([.horizontal, .bottom], GlassSpacing.xl)
-                .frame(width: 250, alignment: .leading)
         )
     }
 }

@@ -195,7 +195,7 @@ struct StemsHeldDownloadTests {
             #expect(rig.status.settings == .on(.waitingForRecording))
             // Once with the wait begun, and once in the same turn.
             await settle()
-            rig.status.cancelDownload(in: .settings)
+            rig.status.chooseOff(in: .window)
             #expect(rig.status.settings == .off && rig.storedPreference == false)
             rig.agreeToTheDownload()
             rig.status.chooseOff(in: .settings)
