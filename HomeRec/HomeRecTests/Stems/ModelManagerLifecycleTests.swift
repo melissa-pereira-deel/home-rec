@@ -272,6 +272,62 @@ struct ModelManagerLifecycleTests {
         #expect(rig.names() == [rig.entry.id, ModelStore.acknowledgmentsName])
     }
 
+    @Test func factsSurviveRecompiling() async throws {
+        let rig = try ModelInstallRig()
+        defer { rig.cleanup() }
+        await rig.install()
+        let before = try #require(rig.receipt())
+        // Written at install, from the entry that was downloaded.
+        #expect(before.publisher == rig.entry.publisher)
+        #expect(before.displayName == rig.entry.displayName)
+        #expect(before.trainingData == rig.entry.trainingData)
+        #expect(before.termsURL == rig.entry.licence.url)
+        #expect(before.termsHash == rig.entry.licence.termsHash)
+        try rig.damageCompiledModel()
+        rig.spy.set { $0.osBuild = "26B200" }
+
+        await rig.relaunch()
+
+        #expect(rig.spy.compileCount == 2, "it was recompiled")
+        let after = try #require(rig.receipt())
+        #expect(after.publisher == before.publisher)
+        #expect(after.displayName == before.displayName)
+        #expect(after.trainingData == before.trainingData)
+        #expect(after.termsURL == before.termsURL)
+        #expect(after.termsHash == before.termsHash)
+        // And nothing else is lost, whatever a receipt comes to hold.
+        var expected = before
+        expected.compiledOnOSBuild = "26B200"
+        expected.recompiledOnOSBuild = "26B200"
+        expected.recompileCount = 1
+        expected.warmedOnOSBuild = "26B200"
+        #expect(after == expected)
+    }
+
+    /// A receipt without the facts is one from an earlier build. Its model is
+    /// in use: nothing about it may change for want of them.
+    @Test func aModelWithoutTheFactsIsKeptAndRecompiled() async throws {
+        let rig = try ModelInstallRig()
+        defer { rig.cleanup() }
+        await rig.install()
+        let installed = try #require(try rig.store.installedModels(in: rig.harness.catalog).first)
+        try rig.store.updateReceipt(of: installed) {
+            ($0.displayName, $0.publisher, $0.trainingData, $0.termsURL, $0.termsHash) = (nil, nil, nil, nil, nil)
+        }
+
+        await rig.relaunch()
+        #expect(rig.manager.state == .installed(version: "1.0.0"))
+        try rig.damageCompiledModel()
+        rig.spy.set { $0.osBuild = "26B200" }
+        await rig.relaunch()
+
+        #expect(rig.manager.state == .installed(version: "1.0.0"))
+        #expect(rig.manager.isModelReady)
+        #expect(rig.manager.lastInstallFailure == nil)
+        #expect(rig.receipt()?.compiledOnOSBuild == "26B200")
+        #expect(rig.receipt()?.publisher == nil && rig.receipt()?.termsURL == nil)
+    }
+
     /// The warm-up is an optimisation for a model that was already in use:
     /// stopping it must not cost the user the download.
     @Test func cancellingTheLaunchWarmUpKeepsTheModel() async throws {

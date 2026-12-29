@@ -133,6 +133,7 @@ struct StemsDevSessionTests {
         let states: [ModelInstallState] = [
             .unavailable, .downloading(received: 1, total: 2), .preparing, .installed(version: "1"),
             .failed(.integrity), .failed(.noSpace(requiredBytes: 5)), .failed(.offline), .failed(.other),
+            .failed(.downloadNotAvailable),
         ]
         let statuses: [StemJobStatus] = [
             .queued, .running(fraction: 0.5), .paused(.recording), .paused(.battery), .failed(.engine),

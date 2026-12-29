@@ -111,14 +111,15 @@ struct SpokenElement {
 
 @MainActor
 final class StemsSettingsRig {
-    /// The size in the approved design, and text of the length it allows for.
-    static let entry = entry(terms: "Uses [model name] by [maker]. [One sentence about its terms.]")
+    /// The size in the approved design.
+    static let entry = entry(terms: "MIT license")
 
     static func entry(terms: String) -> ModelEntry { ModelEntry(
         id: "model", version: "1.0.0", contract: ModelContract.cacSTFTHTDemucsV1, displayName: "Model",
         url: URL(string: "https://example.com/model.aar")!, archiveBytes: 84_300_000,
         archiveSHA256: ModelFixtures.sha("a"), installedBytes: 176_000_000,
-        licence: ModelLicence(statement: terms, url: URL(string: "https://example.com/terms")!, termsHash: "terms-1")
+        licence: ModelLicence(statement: terms, url: URL(string: "https://example.com/terms")!, termsHash: "terms-1"),
+        publisher: "[maker]", trainingData: "[training data]"
     ) }
 
     /// Of a model this build can use.

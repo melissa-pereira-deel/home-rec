@@ -402,7 +402,7 @@ struct ModelDownloaderTests {
     // MARK: - Status and network errors
 
     @Test(arguments: [404, 410])
-    func aWithdrawnAssetMapsToWithdrawnAndShowsTryAgain(status: Int) async throws {
+    func aWithdrawnAssetMapsToWithdrawnAndIsNotAvailable(status: Int) async throws {
         let h = DownloadHarness(payload: syntheticArchive(1024)) { _, _ in
             var reply = StubReply.ok(Data("Not Found".utf8))
             reply.status = status
@@ -413,7 +413,7 @@ struct ModelDownloaderTests {
         let result = await h.outcome()
 
         #expect(result.failure == .withdrawn)
-        #expect(result.failure?.installFailure == .other)
+        #expect(result.failure?.installFailure == .downloadNotAvailable)
         #expect(result.failure?.logReason == "withdrawn")
         #expect(h.stagingLeft().isEmpty)
         #expect(h.server.requests.count == 1)

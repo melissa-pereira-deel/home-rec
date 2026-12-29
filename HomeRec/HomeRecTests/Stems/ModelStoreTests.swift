@@ -23,7 +23,7 @@ struct ModelStoreTests {
         let catalog = ModelCatalog(entries: [F.entry()])
 
         #expect(try store.installedModels(in: catalog, supported: F.supported) == [])
-        #expect(try store.activeModel(in: catalog, supported: F.supported) == nil)
+        #expect(try store.installedModels(in: catalog, supported: F.supported).first == nil)
         #expect(store.acknowledgment(for: "htdemucs-4s") == nil)
         #expect(store.mustAskForAcknowledgment(of: F.entry()))
         #expect(throws: ModelDownloadRefusal.termsNotAcknowledged) {
@@ -188,7 +188,7 @@ struct ModelStoreTests {
         #expect(try temp.contents() == ["htdemucs-4s", ModelStore.acknowledgmentsName])
         #expect(try temp.snapshot(of: kept.directory) == keptBefore)
         #expect(try Data(contentsOf: temp.root.appending(path: ModelStore.acknowledgmentsName)) == acknowledgmentsBefore)
-        #expect(try temp.store.activeModel(in: catalog, supported: F.supported) == kept)
+        #expect(try temp.store.installedModels(in: catalog, supported: F.supported).first == kept)
     }
 
     @Test func launchMaintenanceDeletesARevokedInstalledModel() throws {
@@ -201,7 +201,7 @@ struct ModelStoreTests {
         try temp.store.performLaunchMaintenance(revoked: catalog.revokedModelIDs)
 
         #expect(!temp.exists("old"))
-        let active = try temp.store.activeModel(in: catalog, supported: F.supported)
+        let active = try temp.store.installedModels(in: catalog, supported: F.supported).first
         #expect(catalog.launchState(installed: active, supported: F.supported) == .unavailable)
     }
 
@@ -213,7 +213,7 @@ struct ModelStoreTests {
         let entry = F.entry()
         let catalog = ModelCatalog(entries: [entry])
         let model = try temp.install(F.receipt(for: entry))
-        #expect(try temp.store.activeModel(in: catalog, supported: F.supported) == model)
+        #expect(try temp.store.installedModels(in: catalog, supported: F.supported).first == model)
         #expect(temp.store.isExactCatalogMatch(model, in: catalog, supported: F.supported))
         #expect(catalog.launchState(installed: model, supported: F.supported) == .installed(version: "1.0.0"))
     }
@@ -223,7 +223,7 @@ struct ModelStoreTests {
         defer { temp.cleanup() }
         let catalog = ModelCatalog(entries: [F.entry(version: "1.0.0")])
         let old = try temp.install(F.receipt(for: F.entry(version: "0.9.0", sha256: F.sha("9"))))
-        #expect(try temp.store.activeModel(in: catalog, supported: F.supported) == old)
+        #expect(try temp.store.installedModels(in: catalog, supported: F.supported).first == old)
         #expect(!temp.store.isExactCatalogMatch(old, in: catalog, supported: F.supported))
     }
 
@@ -294,7 +294,7 @@ struct ModelStoreTests {
         // One that can be read is found beside it, where it can be looked for.
         if what != .store {
             let other = try temp.install(F.receipt(for: F.entry(id: "other")))
-            #expect(try temp.store.activeModel(in: catalog, supported: F.supported) == other)
+            #expect(try temp.store.installedModels(in: catalog, supported: F.supported).first == other)
         }
 
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: blocked.path)
@@ -313,9 +313,71 @@ struct ModelStoreTests {
             $0["addedInAFutureBuild"] = ["nested": true]
             $0["source"] = "importedFromSomewhereNew"
         }
-        let read = try #require(try temp.store.activeModel(in: catalog, supported: F.supported))
+        let read = try #require(try temp.store.installedModels(in: catalog, supported: F.supported).first)
         #expect(read.receipt.source == .localArchive)
         #expect(!temp.store.isExactCatalogMatch(read, in: catalog, supported: F.supported))
+    }
+
+    /// Byte for byte what a build without the facts wrote.
+    private static let receiptFromBeforeTheFacts = """
+    {
+      "archiveSHA256" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "compiledOnOSBuild" : "25A100",
+      "contract" : "cac-stft-htdemucs-v1",
+      "contractMetadata" : {
+        "homerec.framing" : "htdemucs",
+        "homerec.hop" : "1024",
+        "homerec.io" : "cac-stft-htdemucs-v1",
+        "homerec.nfft" : "4096",
+        "homerec.overlap" : "0.25",
+        "homerec.sampleRate" : "44100",
+        "homerec.segmentFrames" : "22050",
+        "homerec.sources" : "drums,bass,other,vocals"
+      },
+      "id" : "htdemucs-4s",
+      "installedAt" : "2027-01-15T08:00:00Z",
+      "recompileCount" : 1,
+      "recompiledOnOSBuild" : "25A100",
+      "schema" : 1,
+      "source" : "catalog",
+      "version" : "1.0.0",
+      "warmedOnOSBuild" : "25A100"
+    }
+    """
+
+    @Test func aReceiptFromBeforeTheFactsStillLoadsAndIsKept() throws {
+        let temp = TemporaryModelStore()
+        defer { temp.cleanup() }
+        let catalog = ModelCatalog(entries: [F.entry()])
+        let installed = try temp.install(F.receipt(for: F.entry()))
+        try Data(Self.receiptFromBeforeTheFacts.utf8)
+            .write(to: installed.directory.appending(path: ModelStore.receiptName))
+
+        try temp.store.performLaunchMaintenance(revoked: [])
+        let model = try #require(try temp.store.installedModels(in: catalog, supported: F.supported).first)
+
+        #expect(model.receipt.schema == 1)
+        #expect(temp.store.isExactCatalogMatch(model, in: catalog, supported: F.supported))
+        #expect(ReadyStemModel(model) != nil)
+        #expect(model.receipt.displayName == nil && model.receipt.publisher == nil && model.receipt.trainingData == nil)
+        #expect(model.receipt.termsURL == nil && model.receipt.termsHash == nil)
+        // Writing it again adds nothing and loses nothing.
+        try temp.store.updateReceipt(of: model) { _ in }
+        #expect(try String(contentsOf: model.directory.appending(path: ModelStore.receiptName), encoding: .utf8)
+            == Self.receiptFromBeforeTheFacts)
+    }
+
+    @Test func receiptKeepsTheFacts() throws {
+        let temp = TemporaryModelStore()
+        defer { temp.cleanup() }
+        var receipt = F.receipt(for: F.entry())
+        receipt.publisher = "Maker"
+        receipt.displayName = "Model"
+        receipt.trainingData = "songs"
+        receipt.termsURL = URL(string: "https://example.com/terms")
+        receipt.termsHash = "terms-1"
+        let model = try temp.install(receipt)
+        #expect(ModelStore.readReceipt(in: model.directory) == receipt)
     }
 
     /// Rewrites the receipt as the default receipt's JSON with `mutate` applied.
@@ -357,7 +419,7 @@ struct ModelStoreTests {
         let local = try temp.install(F.receipt(for: entry, source: ModelInstallSource.localArchive(temp.base).receiptSource))
 
         #expect(local.receipt.source == .localArchive)
-        #expect(try temp.store.activeModel(in: catalog, supported: F.supported) == local)
+        #expect(try temp.store.installedModels(in: catalog, supported: F.supported).first == local)
         #expect(!temp.store.isExactCatalogMatch(local, in: catalog, supported: F.supported))
     }
 
