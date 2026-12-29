@@ -61,8 +61,9 @@
 //  Quit and updates never wait for any of this: nothing here is registered
 //  with either gate. On `willTerminate` the download is told to stop and no
 //  further step may start; what is left on disk is swept at the next launch.
-//  A quit that has a take to close announces it closed like any other, so a
-//  waiting download also asks whether the app is quitting.
+//  A quit that has a take to close announces it closed like any other, so
+//  every download also asks whether the app is quitting, right before its
+//  first request.
 //
 
 import AppKit
@@ -374,10 +375,12 @@ final class ModelManager: ObservableObject, ModelInstalling {
             }
             if waits {
                 do { try await self.downloadGate.waitUntilOpen() } catch { return self.failed(id, nil) }
-                // Never while quitting. The state stays as it is, and Off works.
-                guard !self.isQuitting() else { return }
-                self.publish(atStart)
             }
+            // Asked for a download that didn't wait as well: Quit may have come
+            // while the agreement was written down, and `willTerminate` cancels
+            // only what is in flight. The state stays as it is, and Off works.
+            guard !self.isQuitting(), !self.isTerminating else { return }
+            if waits { self.publish(atStart) }
             let archive: DownloadedModelArchive
             do throws(ModelDownloadError) {
                 archive = try await downloader.download(permit) { [weak self] progress in
