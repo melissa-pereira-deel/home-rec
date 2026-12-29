@@ -28,11 +28,11 @@ cp "$repo/scripts/stems/verify-model.sh" "$repo/scripts/stems/read-catalog.pl" "
 bytes=$(wc -c < "$model" | tr -d '[:space:]')
 sha256=$(shasum -a 256 < "$model" | cut -d' ' -f1)
 
-# pin ENTRIES: a catalog of its own with these entries, because the app's real one
+# pin ENTRIES [WITHDRAWN]: a catalog of its own with these entries, because the app's real one
 # changes when a model is added or withdrawn. That one is read by check-docs.sh.
 pin() {
-  printf 'struct ModelCatalog {\n    static let shipped = ModelCatalog(entries: [%s], revokedModelIDs: [], recommendedModelID: nil)\n}\n' \
-    "$1" > "$catalog"
+  printf 'struct ModelCatalog {\n    static let shipped = ModelCatalog(entries: [%s], revokedModelIDs: [%s], recommendedModelID: nil)\n}\n' \
+    "$1" "${2:-}" > "$catalog"
 }
 entry="
         ModelEntry(
@@ -45,22 +45,27 @@ entry="
     "
 pin "$entry"
 
-# Delivers $SERVED, or fails as a missing file does.
+# Delivers $SERVED, or fails as a missing file does. As the real one, it stops at a
+# size limit, and fails as a stalled download does when $STALLS.
 cat > "$work/bin/curl" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$CALLS"
 [ -n "${SERVED:-}" ] || exit 22
+out= limit=
 while [ "$#" -gt 0 ]; do
-  [ "$1" != -o ] || { cp "$SERVED" "$2"; exit; }
+  case $1 in -o) out=$2; shift ;; --max-filesize) limit=$2; shift ;; esac
   shift
 done
-exit 64
+[ -n "$out" ] || exit 64
+[ -z "${STALLS:-}" ] || { head -c 100 "$SERVED" > "$out"; exit 28; }
+[ -z "$limit" ] || [ "$(wc -c < "$SERVED")" -le "$limit" ] || { head -c "$limit" "$SERVED" > "$out"; exit 63; }
+cp "$SERVED" "$out"
 STUB
 chmod +x "$work/bin/curl"
 
 verify() {
   : > "$work/calls"
-  output=$(cd "$work" && PATH="$work/bin:$PATH" TMPDIR="$work/tmp" CALLS="$work/calls" SERVED="${served:-}" \
+  output=$(cd "$work" && PATH="$work/bin:$PATH" TMPDIR="$work/tmp" CALLS="$work/calls" SERVED="${served:-}" STALLS="${stalls:-}" \
     bash "$checkout/scripts/stems/verify-model.sh" "$@" 2>&1)
   status=$?
 }
@@ -122,6 +127,18 @@ expect "the same file elsewhere passes, but says where the app looks" 0 "Home Re
 served="$work/changed.aar"
 verify "$address"
 expect "one changed byte at the address fails" 1 "$wrong" "$right"
+served="$work/longer.aar"
+verify "$address"
+expect "a file there that is too long is not downloaded to its end" 1 "✗ The size is wrong: the file at this address has more than the $bytes bytes" "$right"
+expect "and that is enough to know it is another file" 1 "$wrong"
+grep -qF -- "--max-filesize $bytes " "$work/calls" || status=99
+expect "the limit is the size in the catalog" 1 "$wrong"
+served=$model stalls=1
+verify "$address"
+expect "a download that stops coming is given up" 2 "The download stopped before the end" "$right"
+grep -qE -- "--connect-timeout [0-9]+ --speed-limit [0-9]+ --speed-time [0-9]+ " "$work/calls" || status=99
+expect "after a while without data" 2 "The download stopped before the end"
+stalls=
 served=
 verify "$address"
 expect "an address with no file can't be compared" 2 "could not be downloaded from this address" "$right"
@@ -140,6 +157,17 @@ expect "two files named" 2 "Usage:"
 pin ""
 verify "$model"
 expect "an empty catalog has nothing to compare with" 2 "Home Rec offers no model yet" "$right"
+pin "" '"standin"'
+verify "$model"
+expect "after the only model was withdrawn there is nothing either, and it says why" 2 \
+  "Home Rec offers no model any more. Withdrawn: standin" "First add the model"
+expect "and what that means for the file" 2 "Leave its file at its address"
+pin "$entry" '"standin"'
+verify "$model"
+expect "a model that is both offered and withdrawn is withdrawn" 2 "Home Rec offers no model any more. Withdrawn: standin" "$right"
+pin "$entry" '"older"'
+verify "$model"
+expect "another one that was withdrawn doesn't matter" 0 "$right"
 pin "$entry$entry"
 verify "$model"
 expect "two models are not guessed between" 2 "more than one model" "$right"
