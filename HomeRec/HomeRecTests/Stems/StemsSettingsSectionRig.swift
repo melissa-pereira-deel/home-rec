@@ -105,7 +105,9 @@ struct SpokenElement {
 
     /// What VoiceOver has to go on, in one line.
     var summary: String {
-        var parts = [isSwitch ? "switch" : isButton ? "button" : "text", label.isEmpty ? value : label]
+        // It says both where they differ.
+        let words = [label, value == label ? "" : value].filter { !$0.isEmpty }.joined(separator: ", then ")
+        var parts = [isSwitch ? "switch" : isButton ? "button" : "text", words]
         if let isOn { parts.append(isOn ? "on" : "off") }
         if isSelected { parts.append("selected") }
         if !isEnabled { parts.append("dimmed") }
@@ -236,9 +238,10 @@ final class StemsSettingsRig {
     /// agreed to: a failure on show is one from before this launch.
     func statusOfTheNextLaunch() -> StemsStatusModel { makeStatus(over: queue) }
 
-    func makeStatus(over queue: StemJobQueue) -> StemsStatusModel {
+    func makeStatus(over queue: StemJobQueue,
+                    lastRecording: some Publisher<URL?, Never> = Empty<URL?, Never>()) -> StemsStatusModel {
         let status = Self.makeStatus(models, queue, answers)
-        status.follow(lastRecording: Empty<URL?, Never>())
+        status.follow(lastRecording: lastRecording)
         status.refresh()
         return status
     }

@@ -106,27 +106,34 @@ struct StemsStatusLineTests {
         #expect(shown.line == nil)
     }
 
-    @Test("While a recording is under way the panel still answers, and puts no line under the recorder",
+    @Test("While a recording is under way the line is gone, and the panel still turns Stems off and on",
           arguments: StemsSurface.allCases)
     func panelAnswersWhileRecording(_ surface: StemsSurface) async throws {
-        let rig = try await StemsSettingsRig()
+        let rig = try await StemsSettingsRig.showing(.on)
         defer { rig.cleanUp() }
+        let take = try #require(try await rig.finishTakes().first).takeURL
+        // It keeps to the old recording, so the line is only the window's to hide.
+        let status = rig.makeStatus(over: rig.queue, lastRecording: Just(take))
+        rig.recorder.lastRecordingURL = take
+        let shown = await UnseenSurface(surface.view(of: rig.recorder, stems: status).homeRecTheme())
+        defer { shown.close() }
+        #expect(shown.line != nil, "there is nothing to hide")
+
         await rig.recorder.startRecording()
         #expect(rig.recorder.state == .recording)
         rig.isFileClosed.send(false)
-        let shown = await UnseenSurface(surface.view(of: rig.recorder, stems: rig.status).homeRecTheme())
-        defer { shown.close() }
+        await shown.update()
+        #expect(status.line != nil && shown.line == nil)
 
-        let panel = HostedSettings(AnyView(StemsWindowController.section(rig.status, notNow: {}).homeRecTheme()))
-        try panel.press("Set up…")
-        try panel.press(StemsSettingsRig.download)
-        #expect(panel.spoken.last == "text Downloads after this recording")
-        await shown.update()
-        #expect(shown.line == nil)
+        let panel = HostedSettings(AnyView(StemsWindowController.section(status, notNow: {}).homeRecTheme()))
         try panel.pressSwitch()
-        #expect(!rig.isOn && panel.spoken.last == "button Set up…")
+        #expect(status.step?.kind == .offQuestion)
         await shown.update()
         #expect(shown.line == nil)
+        try panel.press("Turn off")
+        #expect(!rig.isOn && panel.panel().first?.isOn == false)
+        try panel.pressSwitch()
+        #expect(rig.isOn && panel.panel().first?.isOn == true)
     }
 
     // MARK: - The ✕

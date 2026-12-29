@@ -76,6 +76,36 @@ struct StemsSettingsSectionTests {
         #expect((shown.group("Save location") != nil) == (scene == .hidden))
     }
 
+    /// What is spoken is not what is drawn, and only the first is in the
+    /// elements above.
+    nonisolated static let drawnWords: [(Scene, String)] = [
+        (.waitingForRecording, "Downloads after this recording"), (.downloading, "Downloading 34%"),
+        (.settingUp, "Setting up…"), (.downloadFailed, "Download failed"), (.noConnection, "No connection"),
+        (.notEnoughSpace, "Not enough space"), (.downloadNotAvailable, "Download not available"),
+    ]
+
+    @Test("The status on show is in the approved words, pixel for pixel", arguments: drawnWords, StemsPlace.allCases)
+    func drawnStatus(_ row: (Scene, String), place: StemsPlace) async throws {
+        let rig = try await StemsSettingsRig.showing(row.0)
+        defer { rig.cleanUp() }
+        func draw(_ view: some View) async -> [Data] {
+            let shown = await UnseenSurface(view.padding(GlassSpacing.xl).background(Color(glassHex: 0x26282E)).homeRecTheme())
+            defer { shown.close() }
+            return shown.render().part(CGRect(x: GlassSpacing.xl, y: GlassSpacing.xl + 28, width: 244, height: 14))
+        }
+        func line(_ words: String) -> some View {
+            VStack(alignment: .leading, spacing: 0) {
+                Color.clear.frame(width: 244, height: 28)
+                Text(words).monospacedDigit()
+                    .glassText(.captionSmall, color: rig.status.settings.isFailure ? .textPrimary : .textSecondary)
+            }
+        }
+        let drawn = await draw(StemsSettingsSection(stems: rig.status, place: place))
+        let approved = await draw(line(row.1)), other = await draw(line(row.1 + "."))
+        #expect(drawn == approved)
+        #expect(drawn != other, "the comparison can't tell words apart")
+    }
+
     @Test("The terms step has the entry's own facts, in order, in the place that asks; the other shows the state",
           arguments: StemsPlace.allCases)
     func termsStep(place: StemsPlace) async throws {
@@ -339,6 +369,20 @@ struct StemsSettingsSectionTests {
 
     // MARK: - Layout
 
+    /// The rows with the label's ink, from its tallest letter to its lowest. Its
+    /// element is no help: where there is a switch, that speaks for it.
+    private func drawnLabel(_ rig: StemsSettingsRig, in place: StemsPlace) async throws -> ClosedRange<CGFloat> {
+        let view = place == .settings
+            ? AnyView(SettingsPopoverContent(stems: rig.status).environmentObject(rig.recorder))
+            : StemsWindowController.section(rig.status, notNow: {})
+        let shown = await UnseenSurface(view.background(Color(glassHex: 0x26282E)).homeRecTheme())
+        defer { shown.close() }
+        // Under the formats, and left of the switch.
+        let top = place == .settings ? try #require(shown.element("M4A")).frame.maxY : 0
+        let area = CGRect(x: GlassSpacing.xl, y: top, width: 170, height: 60)
+        return try #require(shown.render().firstInk(in: area))
+    }
+
     /// The label's row and the line under it, from the top of Settings or of
     /// the window. Not of the panel's group, whose frame begins at whatever is
     /// first in it.
@@ -355,10 +399,11 @@ struct StemsSettingsSectionTests {
           arguments: StemsPlace.allCases)
     func linesStayPut(place: StemsPlace) async throws {
         var tops: [String: [CGFloat]] = [:]
-        func measure(_ name: String, _ rig: StemsSettingsRig) throws {
+        func measure(_ name: String, _ rig: StemsSettingsRig) async throws {
             let shown = panel(rig.status, rig, in: place)
             let found = try top(shown)
-            tops[name] = [found.label, found.line].map { ($0 * 2).rounded() / 2 }
+            let label = try await drawnLabel(rig, in: place)
+            tops[name] = [label.lowerBound, label.upperBound] + [found.label, found.line].map { ($0 * 2).rounded() / 2 }
             #expect(shown.size.width == 280, "\(name)")
         }
         for scene in Self.shownScenes {
@@ -366,11 +411,11 @@ struct StemsSettingsSectionTests {
             defer { rig.cleanUp() }
             // The one scene that asks does it in Settings.
             if scene == .consent { rig.status.chooseOn(in: place) }
-            try measure(scene.rawValue, rig)
+            try await measure(scene.rawValue, rig)
             guard scene == .on else { continue }
             try await rig.finishTakes(2)
             rig.status.chooseOff(in: place)
-            try measure("off question", rig)
+            try await measure("off question", rig)
         }
         #expect(tops.count == Self.shownScenes.count + 1)
         #expect(Set(tops.values).count == 1, "\(tops)")
@@ -514,6 +559,16 @@ private func contrast(_ one: Double, _ other: Double) -> Double {
 }
 
 private extension RenderedSurface {
+    /// The first unbroken run of rows, in points, with something light in them.
+    func firstInk(in area: CGRect) -> ClosedRange<CGFloat>? {
+        let ground = luminance(at: area.origin)
+        func hasInk(_ y: CGFloat) -> Bool { strongestContrast(with: ground, in: CGRect(x: area.minX, y: y, width: area.width, height: 0.5)) > 3 }
+        let rows = Array(stride(from: area.minY.rounded(.up), to: area.maxY, by: 0.5))
+        guard let first = rows.firstIndex(where: hasInk) else { return nil }
+        let last = rows[first...].firstIndex { !hasInk($0) } ?? rows.endIndex
+        return rows[first]...rows[last - 1]
+    }
+
     /// WCAG's relative luminance of the pixel at a point.
     func luminance(at place: CGPoint) -> Double {
         guard let data = rep.bitmapData else { return 0 }
