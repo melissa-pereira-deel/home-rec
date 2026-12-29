@@ -81,7 +81,7 @@ struct StemsSettingsSectionTests {
     nonisolated static let drawnWords: [(Scene, String, String?)] = [
         (.waitingForRecording, "Downloads after this recording", nil), (.downloading, "Downloading 34%", nil),
         (.settingUp, "Setting up…", nil), (.downloadFailed, "Download failed", nil),
-        (.noConnection, "No connection", nil), 
+        (.noConnection, "No connection", nil),
         (.notEnoughSpace, "Not enough space", "Stems need 224\u{a0}MB free, plus room for your next recording."),
         (.downloadNotAvailable, "Download not available", "Check for an update to Home Rec."),
     ]

@@ -38,8 +38,11 @@ final class StemsStatusLineRig {
     private let news = News()
 
     /// What VoiceOver was given to say with no window open: nothing, but for a
-    /// setup that a test has fail.
-    private final class News { var isExpected = false }
+    /// setup that a test has fail, and that once.
+    private final class News {
+        var said: [String] = []
+        var expected = 0
+    }
     private let defaults: UserDefaults
     private let defaultsDomain = "stems-line-\(UUID().uuidString)"
 
@@ -70,7 +73,7 @@ final class StemsStatusLineRig {
             canSplitStems: { true },
             openURL: { _ in Issue.record("the line opens no page") },
             isAppActive: { true },
-            announce: { [news] in if !news.isExpected { Issue.record("announced: \($0)") } }
+            announce: { [news] in news.said.append($0) }
         )
         status.bind(recordingGate: Just(true).eraseToAnyPublisher(), isQuitting: { false })
         status.follow(lastRecording: recorder.$lastRecordingURL)
@@ -79,6 +82,7 @@ final class StemsStatusLineRig {
     }
 
     func cleanUp() {
+        #expect(news.said.count == news.expected, "announced: \(news.said)")
         downloader.end(.failure(.cancelled))
         harness.cleanUp()
         store.cleanup()
@@ -101,14 +105,14 @@ final class StemsStatusLineRig {
 
     /// Agrees to the download, which then ends with `error`.
     func failSetup(_ error: ModelDownloadError) async throws {
-        news.isExpected = true
+        news.expected += 1
         models.start()
         await waitUntil("the store to be read") { status.settings == .off }
         status.chooseOn(in: .settings)
         status.confirmDownload()
         await waitUntil("the download") { downloader.started == 1 }
         downloader.end(.failure(error))
-        await waitUntil("the failure") { status.settings.isFailure }
+        await waitUntil("the failure") { status.settings.isFailure && !news.said.isEmpty }
     }
 
     func begin() throws -> StemAttempt {
