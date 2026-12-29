@@ -306,6 +306,8 @@ stems_feature=HomeRec/HomeRec/Stems/StemsFeature.swift
 stems_downloader=HomeRec/HomeRec/Stems/ModelDownloader.swift
 stems_fixtures=HomeRec/HomeRecTests/Fixtures/Stems
 stems_credits=HomeRec/HomeRec/Credits.rtf
+stems_catalog=HomeRec/HomeRec/Stems/ModelCatalog.swift
+stems_shipped=HomeRec/HomeRecTests/Stems/ShippedModels.swift
 stems_old_claim="one kind of network request"
 stems_marker="only if you turn on Stems"
 # NOTICE's line for the separation model, which the About panel's Credits must
@@ -332,6 +334,71 @@ else
     ok "StemsFeature.isShipping is $stems_flag"
   else
     bad "Could not read one \`static let isShipping = true|false\` line from $stems_feature; the flag checks below are not run"
+  fi
+fi
+
+# What the catalog offers and what it withdraws, one line each. Read while Stems is
+# dark too, so that a catalog this can't read is found by whoever wrote it, and not
+# on the day of the flip.
+catalog_pinned=
+catalog_withdrawn=
+if catalog_lines=$(perl scripts/stems/read-catalog.pl "$stems_catalog" 2>&1); then
+  catalog_pinned=$(grep -c '^entry' <<< "$catalog_lines")
+  catalog_withdrawn=$(grep -c '^withdrawn' <<< "$catalog_lines")
+  ok "ModelCatalog.shipped can be read: $catalog_pinned pinned, $catalog_withdrawn withdrawn"
+else
+  bad "Could not read ModelCatalog.shipped: $catalog_lines"
+fi
+
+# What releases have offered, against the last one. ShippedModelsTests holds the
+# catalog to that list, but nothing in the working tree can hold the list: the
+# commit that switches Stems on also adds the first line, so reverting it takes both
+# away and every other check passes. The app that came of it would leave the model
+# on people's Macs for good. Only the release's tag still knows.
+#
+# last_release: the newest version tag before this commit. The release being made
+# is tagged before --release runs, so a tag on this very commit doesn't count.
+last_release() {
+  local tags
+  tags=$(git tag --list 'v*' --merged HEAD --no-contains HEAD --sort=-version:refname 2>&1) || { echo "$tags"; return 1; }
+  [ -n "$tags" ] || { echo "there is none before this commit; run git fetch --tags"; return 1; }
+  head -1 <<< "$tags"
+}
+
+# shipped_in TAG: the values in the list as TAG has it. None if it has no list yet.
+shipped_in() {
+  local files path source
+  files=$(git ls-tree -r --name-only "$1" 2>&1) || { echo "$files"; return 1; }
+  path=$(grep -E '(^|/)ShippedModels\.swift$' <<< "$files") || return 0
+  source=$(git show "$1:$path" 2>&1) || { echo "$source"; return 1; }
+  perl scripts/stems/read-catalog.pl --shipped - <<< "$source" 2>&1
+}
+
+if [ "$mode" = docs ]; then
+  note "The list of shipped models is compared with the last release only for a release"
+elif ! last_tag=$(last_release); then
+  bad "Could not read the last release's tag, so what it offered is unknown: $last_tag"
+elif ! shipped_then=$(shipped_in "$last_tag"); then
+  bad "Could not read the list of shipped models in $last_tag: $shipped_then"
+elif ! shipped_now=$(perl scripts/stems/read-catalog.pl --shipped "$stems_shipped" 2>&1); then
+  bad "Could not read the list of shipped models: $shipped_now"
+else
+  shipped_lost=$(awk -F '\t' '
+    NR == FNR { now[$0] = 1; listed[$2] = 1; next }
+    $0 == "" || $0 in now { next }
+    $2 in listed { print $2 " had " $3 " " $4; next }
+    !gone[$2]++ { print $2 " is gone" }
+  ' <(printf '%s\n' "$shipped_now") <(printf '%s\n' "$shipped_then"))
+  if [ -z "$shipped_lost" ]; then
+    models=$(cut -f2 <<< "$shipped_then" | sort -u | grep -c .)
+    [ "$models" = 1 ] && models="1 model" || models="$models models"
+    ok "The list of shipped models still has all that $last_tag had: $models"
+  else
+    bad "The list of shipped models is not what $last_tag had ($stems_shipped):"
+    printf '%s\n' "$shipped_lost" | sed 's/^/      /'
+    echo "    People may have the model, so put its line back as it was. If the commit that switched"
+    echo "    Stems on was reverted, revert that revert: with Stems off the app never deletes the"
+    echo "    model. How to withdraw it: \"Turning Stems back\" in docs/distribution/releasing.md."
   fi
 fi
 
@@ -434,6 +501,20 @@ if [ -n "$stems_flag" ]; then
     [ "$readme_has_marker" -eq 1 ] \
       && ok "README says \"$stems_marker\"" \
       || bad "Stems ships, but README does not say \"$stems_marker\""
+    if [ ! -f SECURITY.md ]; then
+      bad "Stems ships, but SECURITY.md is missing"
+    elif flat SECURITY.md | grep -qF "$stems_old_claim"; then
+      bad "Stems ships, but SECURITY.md still says \"$stems_old_claim\""
+    else
+      ok "SECURITY.md no longer says \"$stems_old_claim\""
+    fi
+    # Withdrawing the only model is how Stems is turned back once people have it:
+    # the flag stays on, or the app would not run the code that deletes the model.
+    if [ -n "$catalog_pinned" ]; then
+      [ "$((catalog_pinned + catalog_withdrawn))" -gt 0 ] \
+        && ok "Stems ships, and the catalog offers a model or withdraws one" \
+        || bad "Stems ships, but the catalog offers no model and withdraws none; pin one in ModelCatalog.shipped, or to turn Stems back list the model's id in its revokedModelIDs"
+    fi
     if [ -z "$stems_model_line" ]; then
       bad "Stems ships, but stems_model_line in this script is empty; set it to NOTICE's model line in the flip commit"
     else
@@ -793,6 +874,23 @@ if awk '
   ok "$preview_script runs $release_check before it installs"
 else
   bad "$preview_script must run \`$release_check \"\$app\"\` on a line of its own before it installs into ~/Applications"
+fi
+
+# The release itself is built on a Mac too, not by CI. Its script must search the
+# very app it ships, so after the last time it says which one that is, and before
+# Apple is sent it, and must stop at what the search finds, which only set -e does.
+dmg_script=scripts/build-dmg.sh
+if awk '
+  /^[[:space:]]*#/ { next }
+  /^[[:space:]]*set / { stops = ($0 == "set -euo pipefail") }
+  /^APP=/ { checked = 0 }
+  /^scripts\/check-release-binary\.sh "\$APP"$/ { checked = stops }
+  /notarytool submit/ { submits = 1; ok = checked; exit }
+  END { exit !(submits && ok) }
+' "$dmg_script" 2>/dev/null; then
+  ok "$dmg_script runs $release_check before it sends the app to Apple"
+else
+  bad "$dmg_script must run \`$release_check \"\$APP\"\` on a line of its own under \`set -euo pipefail\`, after the last APP= line and before the app is sent to Apple"
 fi
 echo
 

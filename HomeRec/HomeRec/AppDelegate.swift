@@ -32,15 +32,29 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     /// Hands the app's surfaces what they show of stems.
     private var showStems: ((StemsStatusModel) -> Void)?
 
+    /// The folder that a launch keeps stems in: the app's own data folder.
+    ///
+    /// None for a test host. It runs as Home Rec Debug, so that folder belongs to
+    /// a developer's own model and jobs, and with Stems on a test run would sweep
+    /// and change them.
+    nonisolated static func stemsDataFolder(in context: LaunchContext) -> URL? {
+        switch context {
+        case .app: StemsComposition.defaultApplicationSupportDirectory()
+        case .testHost: nil
+        }
+    }
+
     /// The launch-time stems composition, separated from
     /// `applicationDidFinishLaunching` so a test can run the same call with an
-    /// injected directory instead of launching a second app.
+    /// injected directory instead of launching a second app. Without a directory
+    /// it makes nothing, so a test that forgets to give one is safe.
     func composeStems(
         isEnabled: Bool = StemsFeature.isEnabledForThisProcess,
-        applicationSupportDirectory: URL = StemsComposition.defaultApplicationSupportDirectory(),
+        applicationSupportDirectory: URL? = AppDelegate.stemsDataFolder(in: .current),
         fileManager: FileManager = .default,
         environment: @autoclosure () -> StemsEnvironment = StemsEnvironment()
     ) {
+        guard let applicationSupportDirectory else { return }
         stemsComponents = StemsComposition.make(
             isEnabled: isEnabled,
             applicationSupportDirectory: applicationSupportDirectory,

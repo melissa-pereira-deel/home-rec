@@ -151,6 +151,9 @@ fi
 echo "==> Verifying signature…"
 codesign --verify --deep --strict --verbose=2 "$APP"
 
+echo "==> Checking that no developer switch is in the app…"
+scripts/check-release-binary.sh "$APP"
+
 echo "==> Notarizing the app…"
 ditto -c -k --keepParent "$APP" "$DIST_DIR/$APP_NAME.zip"
 xcrun notarytool submit "$DIST_DIR/$APP_NAME.zip" --keychain-profile "$AC_PROFILE" --wait
