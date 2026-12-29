@@ -36,7 +36,8 @@ nonisolated enum LiveHardwareFacts {
             hasGPUComputeDevice: MLModel.availableComputeDevices.contains { device in
                 if case .gpu = device { return true }
                 return false
-            }
+            },
+            macOSMajorVersion: ProcessInfo.processInfo.operatingSystemVersion.majorVersion
         )
     }
 
