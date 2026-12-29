@@ -717,8 +717,9 @@ scripts/stems/try-example.sh missing
 ```
 
 9. [ ] **Read the words.** Do the same. The window says at once **Download not
-       available**. There is no Try again. Rest the pointer on those words: a tip
-       tells you what to do. Look at the menu too. Would you know what to do?
+       available**. There is no Try again. The line under it says what to do:
+       **Check for an update to Home Rec.** Look at the menu too. Would you know
+       what to do?
 
 ### For the builder
 

@@ -112,6 +112,7 @@ struct StemsSettingsSection: View {
                 .help(status.tooltip ?? "")
                 // In steps of ten percent, and an error in full.
                 .accessibilityLabel(status.spokenValue ?? text)
+            if let advice = status.advice { line(advice).padding(.top, GlassSpacing.xxs) }
             if status.offersTryAgain { tryAgain }
         } else if status == .on(.ready), let model = stems.installedModel {
             creditRow(model)

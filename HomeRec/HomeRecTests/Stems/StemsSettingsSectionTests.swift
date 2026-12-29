@@ -60,7 +60,7 @@ struct StemsSettingsSectionTests {
         case .noConnection: on("text No internet connection", tryAgain)
         case .notEnoughSpace:
             on("text Not enough disk space (Stems need 224 MB free, plus room for your next recording.)", tryAgain)
-        case .downloadNotAvailable: on("text Download not available (Check for an update to Home Rec.)")
+        case .downloadNotAvailable: on("text Download not available", "text Check for an update to Home Rec.")
         }
     }
 
@@ -78,32 +78,38 @@ struct StemsSettingsSectionTests {
 
     /// What is spoken is not what is drawn, and only the first is in the
     /// elements above.
-    nonisolated static let drawnWords: [(Scene, String)] = [
-        (.waitingForRecording, "Downloads after this recording"), (.downloading, "Downloading 34%"),
-        (.settingUp, "Setting up…"), (.downloadFailed, "Download failed"), (.noConnection, "No connection"),
-        (.notEnoughSpace, "Not enough space"), (.downloadNotAvailable, "Download not available"),
+    nonisolated static let drawnWords: [(Scene, String, String?)] = [
+        (.waitingForRecording, "Downloads after this recording", nil), (.downloading, "Downloading 34%", nil),
+        (.settingUp, "Setting up…", nil), (.downloadFailed, "Download failed", nil),
+        (.noConnection, "No connection", nil), (.notEnoughSpace, "Not enough space", nil),
+        (.downloadNotAvailable, "Download not available", "Check for an update to Home Rec."),
     ]
 
     @Test("The status on show is in the approved words, pixel for pixel", arguments: drawnWords, StemsPlace.allCases)
-    func drawnStatus(_ row: (Scene, String), place: StemsPlace) async throws {
+    func drawnStatus(_ row: (Scene, String, String?), place: StemsPlace) async throws {
         let rig = try await StemsSettingsRig.showing(row.0)
         defer { rig.cleanUp() }
         func draw(_ view: some View) async -> [Data] {
             let shown = await UnseenSurface(view.padding(GlassSpacing.xl).background(Color(glassHex: 0x26282E)).homeRecTheme())
             defer { shown.close() }
-            return shown.render().part(CGRect(x: GlassSpacing.xl, y: GlassSpacing.xl + 28, width: 244, height: 14))
+            // The second line is 2 points under the first, as in the terms.
+            return shown.render().part(CGRect(x: GlassSpacing.xl, y: GlassSpacing.xl + 28, width: 244,
+                                              height: row.2 == nil ? 14 : 30))
         }
-        func line(_ words: String) -> some View {
+        func line(_ words: String, _ second: String?) -> some View {
             VStack(alignment: .leading, spacing: 0) {
                 Color.clear.frame(width: 244, height: 28)
                 Text(words).monospacedDigit()
                     .glassText(.captionSmall, color: rig.status.settings.isFailure ? .textPrimary : .textSecondary)
+                if let second { Text(second).monospacedDigit().glassText(.captionSmall, color: .textSecondary).padding(.top, 2) }
             }
         }
         let drawn = await draw(StemsSettingsSection(stems: rig.status, place: place))
-        let approved = await draw(line(row.1)), other = await draw(line(row.1 + "."))
-        #expect(drawn == approved)
-        #expect(drawn != other, "the comparison can't tell words apart")
+        #expect(await draw(line(row.1, row.2)) == drawn)
+        let others = [(row.1 + ".", row.2)] + (row.2.map { [(row.1, $0 + ".")] } ?? [])
+        for other in others {
+            #expect(await draw(line(other.0, other.1)) != drawn, "the comparison can't tell words apart")
+        }
     }
 
     @Test("The terms step has the entry's own facts, in order, in the place that asks; the other shows the state",
@@ -133,15 +139,18 @@ struct StemsSettingsSectionTests {
         ])
     }
 
-    @Test("A file that is gone has no Try again, and its tooltip says what helps", arguments: StemsPlace.allCases)
+    /// Not a tooltip: that is found only by who rests the pointer there.
+    @Test("A file that is gone has no Try again, and a line of its own says what helps, once",
+          arguments: StemsPlace.allCases)
     func missingFileOffersNoRetry(place: StemsPlace) async throws {
         let rig = try await StemsSettingsRig.showing(.downloadNotAvailable)
         defer { rig.cleanUp() }
         let shown = panel(rig.status, rig, in: place).panel()
         #expect(!shown.contains { $0.isButton })
         #expect(shown.first { $0.isSwitch }?.isOn == true)
-        #expect(shown.first { $0.label == "Download not available" || $0.value == "Download not available" }?.hint
-                == "Check for an update to Home Rec.")
+        #expect(shown.dropFirst().map(\.summary)
+                == ["text Download not available", "text Check for an update to Home Rec."])
+        #expect(!shown.contains { $0.hint.contains("update") })
         #expect(rig.status.tryDownloadAgain(in: place) == nil)
     }
 
@@ -465,6 +474,33 @@ struct StemsSettingsSectionTests {
         rig.status.chooseOff(in: .settings)
         #expect(try place() == start)
         #expect(shown.size == off)
+    }
+
+    @Test("The line that says what helps is under the failure: 16 points more, and nothing above it moves",
+          arguments: StemsPlace.allCases)
+    func adviceGrowsDownwards(place: StemsPlace) async throws {
+        let rig = try await StemsSettingsRig.showing(.downloading)
+        defer { rig.cleanUp() }
+        let shown = place == .settings ? HostedSettings(rig) : panel(rig.status, rig, in: place)
+        let before = shown.size
+        func tops(_ height: CGFloat? = nil) throws -> [CGFloat] {
+            let found = try top(shown, height: height)
+            return [found.label, found.line].map { ($0 * 2).rounded() / 2 }
+        }
+        let start = try tops()
+
+        rig.downloader.end(.failure(.withdrawn))
+        await waitUntil("the failure") { rig.status.settings.isFailure }
+        // Also while the popover is still on its way. The window is never on its
+        // way: it gets its height with its content.
+        for height in place == .settings ? [before.height, nil] : [nil] {
+            let now = try tops(height)
+            #expect(now == start, "\(String(describing: height))")
+        }
+        #expect(shown.size == CGSize(width: before.width, height: before.height + 16))
+        let lines = shown.panel().dropFirst().map(shown.position)
+        let failure = try #require(lines.first), advice = try #require(lines.dropFirst().first)
+        #expect(advice.minX == failure.minX && abs(advice.minY - failure.maxY - 2) <= 0.5, "\(lines)")
     }
 
     /// Nothing is cut off, and nothing is too small to click.

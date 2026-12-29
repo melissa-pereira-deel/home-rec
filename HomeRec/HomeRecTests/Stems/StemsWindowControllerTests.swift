@@ -270,6 +270,29 @@ struct StemsWindowControllerTests {
         #expect(window.frame == small)
     }
 
+    @Test("When the file turns out to be gone it grows by one line, and its top edge and width stay")
+    func growsForTheAdvice() async throws {
+        let rig = try await StemsWindowRig(startingWith: .downloading)
+        defer { rig.close() }
+        rig.controller.show()
+        let window = try #require(rig.controller.window)
+        func onOff() throws -> CGRect? { try rig.controls().first(where: \.isSwitch)?.frame }
+        let start = try #require(try onOff())
+        let before = window.frame
+
+        rig.settings.downloader.end(.failure(.withdrawn))
+        await waitUntil("the failure") { rig.status.settings.isFailure }
+        await waitUntil("the window to grow") {
+            window.layoutIfNeeded()
+            return window.frame.height > before.height
+        }
+        let after = try rig.controls()
+        #expect(window.frame == CGRect(x: before.minX, y: before.minY - 16, width: before.width, height: before.height + 16))
+        #expect(try onOff() == start)
+        #expect(after.map(\.summary).last == "text Check for an update to Home Rec.")
+        #expect(window.frame.contains(try #require(after.last).frame))
+    }
+
     /// There should be 8 points between the title bar and the label's
     /// row, which is 28 points high.
     @Test("The label is 22 points under the title bar, and the window as high as that needs",
