@@ -44,6 +44,10 @@ nonisolated enum StemsCopy {
         "If you turn this off, \(count == 1 ? "it" : "they") can't be split later."
     }
 
+    static func spokenTurnOffHint(_ count: Int) -> String {
+        "\(count == 1 ? "1 recording" : "\(count) recordings") won't be split, now or later."
+    }
+
     static func download(bytes: Int64) -> String { "Download \(size(bytes))" }
     static func downloading(_ percent: StemsPercent) -> String { "downloading \(percent.value)%" }
 

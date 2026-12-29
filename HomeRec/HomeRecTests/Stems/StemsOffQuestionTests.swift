@@ -298,7 +298,7 @@ struct StemsOffQuestionTests {
         func detail(_ shown: HostedSettings) -> [String] { shown.stems()?.children.dropFirst(3).map(\.summary) ?? [] }
         #expect(detail(asking) == [
             "text 2 recordings aren't split yet.", "text If you turn this off, they can't be split later.",
-            "button Keep on", "button Turn off",
+            "button Keep on", "button Turn off (2 recordings won't be split, now or later.)",
         ])
         #expect(asking.stems()?.children.first { $0.label == "On" }?.isSelected == true)
         #expect(other.stems()?.children.map(\.summary) == before)
@@ -309,8 +309,9 @@ struct StemsOffQuestionTests {
         // The number follows while it is on show.
         rig.queue.cancel(mix: try #require(rig.queue.jobs.first).takeURL)
         await settle()
-        #expect(detail(asking).prefix(2) == [
+        #expect(detail(asking) == [
             "text 1 recording isn't split yet.", "text If you turn this off, it can't be split later.",
+            "button Keep on", "button Turn off (1 recording won't be split, now or later.)",
         ])
 
         try asking.press("Keep on")

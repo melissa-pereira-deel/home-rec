@@ -44,6 +44,13 @@ struct StemsSettingsSection: View {
             .accessibilityLabel(StemsCopy.spokenLabel)
             .accessibilityValue(status.spokenValue ?? "")
             .onChange(of: focus) { moveFocusOn() }
+            // The last recording is done: the Off question goes by itself, and
+            // the keyboard may be on one of its buttons.
+            .onChange(of: stems.unfinishedCount) { _, count in
+                guard count == 0, stems.settings.isOn == true, nextFocus == nil,
+                      focus == .keepOn || focus == .turnOff else { return }
+                nextFocus = .on
+            }
         }
     }
 
@@ -109,6 +116,7 @@ struct StemsSettingsSection: View {
                     press(.turnOff) { stems.confirmOff() }
                 }
                 .focused($focus, equals: .turnOff)
+                .accessibilityHint(StemsCopy.spokenTurnOffHint(count))
             }
         }
         .padding(.top, GlassSpacing.s)
