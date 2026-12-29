@@ -256,6 +256,23 @@ The release notes page is at:
 https://github.com/melissa-pereira-deel/home-rec/releases/latest
 ```
 
+## Offering a model for download
+
+`ModelCatalog.shipped` pins the model file that the app downloads. Once a release
+has offered it, people have that file and have agreed to its terms, and no update
+asks them again. `ShippedModelsTests` fails when a shipped entry is changed, or is
+removed without being withdrawn, and says what to do.
+
+No test can see the file itself, so these two are up to you:
+
+- **Never replace the file at its address.** Every released version checks the
+  download against the size and hash it was built with, so with another file there
+  nobody can set up Stems. A new file gets a new address, in an entry with a new id.
+- **Never take the file down before an update has withdrawn the model.** Until then
+  every released version still offers it, and the download would fail. First ship an
+  update with the model's id in `revokedModelIDs`. People who have not updated still
+  ask for the file after that, so leave it up as long as you can.
+
 ## Rollback
 
 If a release ships broken:

@@ -116,6 +116,11 @@ nonisolated struct ModelCatalog: Equatable, Sendable {
     ///
     /// Empty until a model's licence has been decided: with nothing pinned,
     /// the install state is `.unavailable` and no download can be offered.
+    ///
+    /// Write an entry here in place, in plain values, because the release checks
+    /// read this line. Once a release has offered it, never change it: people have
+    /// that file. `ShippedModelsTests` keeps the list, and fails until an entry is
+    /// in it.
     static let shipped = ModelCatalog(entries: [], revokedModelIDs: [], recommendedModelID: nil)
 
     /// `shipped.revokedModelIDs`.
