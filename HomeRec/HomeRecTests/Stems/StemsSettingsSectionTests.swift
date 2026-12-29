@@ -244,9 +244,10 @@ struct StemsSettingsSectionTests {
         await waitUntil("the second download") { rig.downloader.started == 2 }
     }
 
-    /// Clicks, not presses: the system's switch takes them only where it draws.
+    /// The system's switch takes clicks only on the 16 points it draws, from 6
+    /// to 22; what is behind it has the rest of the row.
     @Test("The switch takes clicks on all of its 28 points, and is on again when Off asks first",
-          arguments: StemsPlace.allCases, [1.0, 14, 27])
+          arguments: StemsPlace.allCases, [1.0, 5, 7, 14, 21, 23, 27])
     func switchTakesAllItsHeight(place: StemsPlace, down: CGFloat) async throws {
         let rig = try await StemsSettingsRig.showing(.offModelHere)
         defer { rig.cleanUp() }
@@ -257,8 +258,11 @@ struct StemsSettingsSectionTests {
         let row = CGRect(x: frame.minX, y: GlassSpacing.xl, width: frame.width, height: 28)
         #expect(row.insetBy(dx: 0, dy: -0.6).contains(frame))
         let place = CGPoint(x: row.midX, y: row.minY + down)
-        // What AppKit's switch gets itself, it follows in a loop of its own.
-        func click() async { if down == 14 { await shown.clickSwitch(at: place) } else { await shown.click(at: place) } }
+        let isOnSwitch = (6...22).contains(down)
+        func click() async {
+            #expect(shown.isSwitchClicked(at: place) == isOnSwitch)
+            if isOnSwitch { await shown.pressSwitch() } else { await shown.click(at: place) }
+        }
         await click()
         #expect(rig.isOn && shown.toggle?.isOn == true)
 
