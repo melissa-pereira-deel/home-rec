@@ -54,13 +54,14 @@ nonisolated enum StemsCopy {
     static let downloadFailed = "Download failed"
     static let noConnection = "No connection"
     static let notEnoughSpace = "Not enough space"
-    static func notEnoughSpaceTooltip(requiredBytes: Int64) -> String {
+    /// On a line of its own, like the advice below: the user has to know how much
+    /// before "Try again" can help.
+    static func notEnoughSpaceAdvice(requiredBytes: Int64) -> String {
         "Stems need \(size(requiredBytes)) free, plus room for your next recording."
     }
     /// Shown and spoken.
     static let downloadNotAvailable = "Download not available"
-    /// On a line of its own, always. "Try again" says what to do after the other
-    /// failures; here there is no button.
+    /// On a line of its own, always, and in the menu: there is no button here.
     static let downloadNotAvailableAdvice = "Check for an update to Home Rec."
     /// Also on the line under a recording.
     static let tryAgain = "Try again"

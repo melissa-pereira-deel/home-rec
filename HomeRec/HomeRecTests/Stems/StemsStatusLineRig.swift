@@ -30,8 +30,16 @@ final class StemsStatusLineRig {
     /// The recording on show, once `showTake` has been called.
     private(set) var take: URL?
 
+    let models: ModelManager
+    let downloader = ScriptedModelDownloader()
+
     private let runner = SpyStemJobRunner()
     private let store = TemporaryModelStore()
+    private let news = News()
+
+    /// What VoiceOver was given to say with no window open: nothing, but for a
+    /// setup that a test has fail.
+    private final class News { var isExpected = false }
     private let defaults: UserDefaults
     private let defaultsDomain = "stems-line-\(UUID().uuidString)"
 
@@ -50,16 +58,19 @@ final class StemsStatusLineRig {
             installLocation: MockInstallLocationProviding(install), defaults: defaults,
             installNoticePresenter: {}, notificationCenter: NotificationCenter()
         )
+        models = ModelManager(store: store.store, catalog: ModelCatalog(entries: [StemsSettingsRig.entry]),
+                              downloader: downloader, notificationCenter: NotificationCenter(), wantsModel: false,
+                              policy: StemsRunPolicy(delayAtLaunch: 0, delayAfterTake: 0), clock: ManualPollClock())
+        models.bind(recordingGate: Just(true).eraseToAnyPublisher())
+        models.bind(downloadGate: Just(true).eraseToAnyPublisher(), isQuitting: { false })
         status = StemsStatusModel(
-            models: ModelManager(store: store.store, catalog: .shipped,
-                                 downloader: ModelDownloader(store: store.store, environment: .live),
-                                 notificationCenter: NotificationCenter()),
+            models: models,
             queue: queue,
             preference: StemsStatusModel.Preference(isOn: { true }, set: { _ in }),
             canSplitStems: { true },
             openURL: { _ in Issue.record("the line opens no page") },
             isAppActive: { true },
-            announce: { Issue.record("announced: \($0)") }
+            announce: { [news] in if !news.isExpected { Issue.record("announced: \($0)") } }
         )
         status.bind(recordingGate: Just(true).eraseToAnyPublisher(), isQuitting: { false })
         status.follow(lastRecording: recorder.$lastRecordingURL)
@@ -68,6 +79,7 @@ final class StemsStatusLineRig {
     }
 
     func cleanUp() {
+        downloader.end(.failure(.cancelled))
         harness.cleanUp()
         store.cleanup()
         defaults.removePersistentDomain(forName: defaultsDomain)
@@ -85,6 +97,18 @@ final class StemsStatusLineRig {
         take = url
         await settle()
         return url
+    }
+
+    /// Agrees to the download, which then ends with `error`.
+    func failSetup(_ error: ModelDownloadError) async throws {
+        news.isExpected = true
+        models.start()
+        await waitUntil("the store to be read") { status.settings == .off }
+        status.chooseOn(in: .settings)
+        status.confirmDownload()
+        await waitUntil("the download") { downloader.started == 1 }
+        downloader.end(.failure(error))
+        await waitUntil("the failure") { status.settings.isFailure }
     }
 
     func begin() throws -> StemAttempt {
@@ -112,6 +136,19 @@ final class StemsStatusLineRig {
 /// What the job of the recording on show has come to.
 enum StemsLineCase: String, CaseIterable, Sendable {
     case waiting, making, paused, battery, lowPower, failed, noSpace
+    /// The setup failed, and the recording waits for another try.
+    case downloadFailed, noConnection, notEnoughSpace, downloadNotAvailable
+
+    /// Why the setup failed, if that is what the line is about.
+    var setupError: ModelDownloadError? {
+        switch self {
+        case .downloadFailed: .other(.timeout)
+        case .noConnection: .offline
+        case .notEnoughSpace: .noSpace(requiredBytes: 224_000_000)
+        case .downloadNotAvailable: .withdrawn
+        case .waiting, .making, .paused, .battery, .lowPower, .failed, .noSpace: nil
+        }
+    }
 
     var line: StemsLine {
         switch self {
@@ -122,6 +159,10 @@ enum StemsLineCase: String, CaseIterable, Sendable {
         case .lowPower: .paused(.lowPowerMode)
         case .failed: .failed
         case .noSpace: .noSpace(requiredBytes: 1_200_000_000)
+        case .downloadFailed: .waiting(for: .failedSetup(.download))
+        case .noConnection: .waiting(for: .failedSetup(.noConnection))
+        case .notEnoughSpace: .waiting(for: .failedSetup(.notEnoughSpace(requiredBytes: 224_000_000)))
+        case .downloadNotAvailable: .waiting(for: .failedSetup(.downloadNotAvailable))
         }
     }
 }
@@ -130,9 +171,10 @@ extension StemsStatusLineRig {
     /// Shows a recording and takes its job to `target`, the way the queue does.
     func showTake(_ name: String = fileName, at target: StemsLineCase) async throws {
         if target == .waiting { try await harness.finalizeNewTake(into: queue) }
+        if let error = target.setupError { try await failSetup(error) }
         try await showTake(name)
         switch target {
-        case .waiting: break
+        case .waiting, .downloadFailed, .noConnection, .notEnoughSpace, .downloadNotAvailable: break
         case .making: queue.reportProgress(0.345, for: try begin())
         case .paused, .battery, .lowPower:
             _ = try begin()

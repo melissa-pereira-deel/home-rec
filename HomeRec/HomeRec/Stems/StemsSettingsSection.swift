@@ -107,9 +107,6 @@ struct StemsSettingsSection: View {
             termsStep(StemsConsent(entry))
         } else if let text = status.text {
             line(text, color: status.isFailure ? .textPrimary : .textSecondary)
-                // On the text and not on the panel: a tooltip is also what
-                // VoiceOver reads as a hint.
-                .help(status.tooltip ?? "")
                 // In steps of ten percent, and an error in full.
                 .accessibilityLabel(status.spokenValue ?? text)
             if let advice = status.advice { line(advice).padding(.top, GlassSpacing.xxs) }

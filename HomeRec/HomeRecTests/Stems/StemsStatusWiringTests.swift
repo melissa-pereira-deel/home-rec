@@ -296,12 +296,12 @@ struct StemsStatusWiringTests {
         offer.server.release()
         await waitUntil("the failure") { rig.status.settings == .on(.failed(.download)) }
         #expect(rig.storedPreference == true)
-        #expect(rig.status.line == .waiting(for: .setup))
+        #expect(rig.status.line == .waiting(for: .failedSetup(.download)))
 
         let after = try await rig.recordTake()
         await settle()
         #expect(rig.queue.jobs.map(\.takePath) == [before.path, after.path])
-        #expect(rig.status.line == .waiting(for: .setup))
+        #expect(rig.status.line == .waiting(for: .failedSetup(.download)))
         #expect(offer.server.requests.count == 1, "it started again by itself")
         #expect(rig.files.mainThreadCallCount == 0)
 
@@ -330,7 +330,10 @@ struct StemsStatusWiringTests {
         #expect(offer.server.requests.count == requests && rig.stemsFolders.isEmpty)
 
         offer.server.setHandler { [payload = offer.payload] _, _ in .ok(payload) }
-        rig.status.tryDownloadAgain(in: .settings)
+        rig.status.showWindow = { Issue.record("there was nothing to ask") }
+        #expect(rig.status.line == .waiting(for: .failedSetup(.noConnection)))
+        rig.status.tryStemsAgain()
+        #expect(rig.status.line == .waiting(for: .setup))
         await waitUntil("the stems", timeout: StemsAppRig.splitTimeout) { rig.status.savedFolder != nil }
         #expect(rig.names(in: rig.stemsFolder(of: take))?.count == 4)
         #expect(offer.server.requests.count == requests + 1)
@@ -364,6 +367,38 @@ struct StemsStatusWiringTests {
         rig.status.chooseOn(in: .settings)
         #expect(rig.status.step != nil, "the terms are asked again")
         #expect(rig.offer?.server.requests.count == requests)
+    }
+
+    /// The line has no room for the terms, so they are asked where the menu
+    /// asks them.
+    @Test("Try again under a recording, on a failure from before, asks for the terms in the window before any request")
+    func tryAgainUnderARecordingAsks() async throws {
+        let rig = try StemsAppRig.offeringADownload(isOn: true)
+        defer { Task { await rig.tearDown() } }
+        let offer = try #require(rig.offer)
+        rig.holdDownloadsHalfway()
+        try FileManager.default.createDirectory(at: rig.modelsFolder, withIntermediateDirectories: true)
+        let folder = rig.modelsFolder.path
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: folder)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder) }
+        await rig.launch()
+        var shown = 0
+        rig.status.showWindow = { shown += 1 }
+        let take = try await rig.recordTake()
+        await waitUntil("the line") { rig.status.line == .waiting(for: .failedSetup(.download)) }
+
+        rig.status.tryStemsAgain()
+        #expect(rig.status.step == nil && shown == 0, "asked before the disk was read")
+        await waitUntil("the question") { shown > 0 }
+        #expect(rig.status.step == StemsStep(place: .window, kind: .terms(offer.entry)))
+        #expect(shown == 1 && offer.server.requests.isEmpty)
+        #expect(rig.queue.jobs.map(\.takePath) == [take.path])
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder)
+        rig.status.confirmDownload()
+        await waitUntil("the transfer") { offer.server.pauses == 1 }
+        #expect(offer.server.requests.count == 1)
+        #expect(rig.status.line == .waiting(for: .setup))
     }
 
     // MARK: - Turning it off

@@ -52,7 +52,7 @@ struct StemsCopyTests {
         (StemsCopy.switchTooltip, "Microphone recordings and recordings under 10 seconds aren't split."),
         (StemsCopy.stopsDownloadTooltip, "Turning this off stops the download."),
         (StemsCopy.downloadNotAvailableAdvice, "Check for an update to Home Rec."),
-        (StemsCopy.notEnoughSpaceTooltip(requiredBytes: 224_000_000),
+        (StemsCopy.notEnoughSpaceAdvice(requiredBytes: 224_000_000),
          "Stems need 224 MB free, plus room for your next recording."),
         (StemsCopy.spokenLabel, "Stems"),
         (StemsCopy.spokenDownloading(percent), "Downloading, 30 percent"),
@@ -133,7 +133,7 @@ struct StemsCopyTests {
         var text: String?
         /// As the text, where nothing else is said.
         var spoken: String?
-        var tooltip: String?
+        /// A second line, on show like the first.
         var advice: String?
         var retries = false
         var stopsDownload = false
@@ -153,18 +153,17 @@ struct StemsCopyTests {
                     retries: true),
         SettingsRow(status: .on(.failed(.notEnoughSpace(requiredBytes: 224_000_000))), text: "Not enough space",
                     spoken: "Not enough disk space",
-                    tooltip: "Stems need 224 MB free, plus room for your next recording.", retries: true),
+                    advice: "Stems need 224 MB free, plus room for your next recording.", retries: true),
         // Only an update can bring the file back.
         SettingsRow(status: .on(.failed(.downloadNotAvailable)), text: "Download not available",
                     advice: "Check for an update to Home Rec."),
     ]
 
-    @Test("Each state has its words, its tooltips and its Try again", arguments: settingsRows)
+    @Test("Each state has its words, its second line and its Try again", arguments: settingsRows)
     func settingsRow(_ row: SettingsRow) {
         #expect(row.status.text == row.text)
         #expect(row.status.spokenValue == row.spoken ?? row.text)
-        #expect(row.status.tooltip?.replacing("\u{a0}", with: " ") == row.tooltip)
-        #expect(row.status.advice == row.advice)
+        #expect(row.status.advice?.replacing("\u{a0}", with: " ") == row.advice)
         #expect(row.status.offersTryAgain == row.retries)
         #expect(row.status.switchTooltip == (row.stopsDownload ? "Turning this off stops the download."
             : "Microphone recordings and recordings under 10 seconds aren't split."))
@@ -227,6 +226,16 @@ struct StemsCopyTests {
         LineRow(line: .waiting(for: .itsTurn), text: "Stems waiting", spoken: "Waiting"),
         LineRow(line: .waiting(for: .setup), text: "Stems waiting",
                 tooltip: "Stems start when setup is finished.", spoken: "Waiting"),
+        // In the panel's words: it is the same failure.
+        LineRow(line: .waiting(for: .failedSetup(.download)), text: "Download failed", spoken: "Download failed",
+                retries: true),
+        LineRow(line: .waiting(for: .failedSetup(.noConnection)), text: "No connection",
+                spoken: "No internet connection", retries: true),
+        LineRow(line: .waiting(for: .failedSetup(.notEnoughSpace(requiredBytes: 224_000_000))), text: "Not enough space",
+                tooltip: "Stems need 224 MB free, plus room for your next recording.",
+                spoken: "Not enough disk space", retries: true),
+        LineRow(line: .waiting(for: .failedSetup(.downloadNotAvailable)), text: "Download not available",
+                tooltip: "Check for an update to Home Rec.", spoken: "Download not available"),
         LineRow(line: .making(StemsPercent(fraction: 0.34)), text: "Stems 34%", spoken: "30 percent"),
         LineRow(line: .paused(.battery), text: "Stems paused on battery",
                 tooltip: "Stems start again when your Mac is plugged in.", spoken: "Paused on battery"),
@@ -243,7 +252,7 @@ struct StemsCopyTests {
     @Test("Each line has the design's words, tooltip and controls", arguments: lineRows)
     func lineRow(_ row: LineRow) {
         #expect(row.line.text == row.text)
-        #expect(row.line.tooltip == row.tooltip)
+        #expect(row.line.tooltip?.replacing("\u{a0}", with: " ") == row.tooltip?.replacing("\u{a0}", with: " "))
         #expect(row.line.spokenValue == row.spoken)
         #expect(row.line.offersTryAgain == row.retries)
     }

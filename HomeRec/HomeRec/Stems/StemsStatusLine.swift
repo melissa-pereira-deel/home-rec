@@ -99,7 +99,7 @@ private struct StemsStatusRow: View {
         .buttonStyle(.plain)
         .glassHover($isTryAgainPointedAt)
         .focused($focus, equals: .tryAgain)
-        .accessibilityHint(StemsCopy.spokenTryStemsAgainHint)
+        .accessibilityHint(line.spokenTryAgainHint)
     }
 
     /// Always there and seen only when wanted. Were it added on demand, the

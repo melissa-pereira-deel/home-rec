@@ -64,10 +64,7 @@ nonisolated enum StemsSettingsStatus: Equatable, Sendable {
         case .downloading(let percent): return StemsCopy.downloading(percent)
         case .waitingForRecording: return StemsCopy.downloadsAfterRecording
         case .settingUp: return StemsCopy.settingUp
-        case .failed(.download): return StemsCopy.downloadFailed
-        case .failed(.noConnection): return StemsCopy.noConnection
-        case .failed(.notEnoughSpace): return StemsCopy.notEnoughSpace
-        case .failed(.downloadNotAvailable): return StemsCopy.downloadNotAvailable
+        case .failed(let problem): return problem.text
         }
     }
 
@@ -79,25 +76,16 @@ nonisolated enum StemsSettingsStatus: Equatable, Sendable {
         case .downloading(let percent): StemsCopy.spokenDownloading(percent)
         case .waitingForRecording: StemsCopy.downloadsAfterRecording
         case .settingUp: StemsCopy.spokenSettingUp
-        case .failed(.download): StemsCopy.downloadFailed
-        case .failed(.noConnection): StemsCopy.spokenNoConnection
-        case .failed(.notEnoughSpace): StemsCopy.spokenNotEnoughSpace
-        case .failed(.downloadNotAvailable): StemsCopy.downloadNotAvailable
+        case .failed(let problem): problem.spokenValue
         }
     }
 
-    /// The tooltip of `text`, and VoiceOver's hint for it.
-    var tooltip: String? {
-        switch self {
-        case .on(.failed(.notEnoughSpace(let bytes))): StemsCopy.notEnoughSpaceTooltip(requiredBytes: bytes)
-        case .on, .off, .notKnownYet, .hidden: nil
-        }
-    }
-
-    /// The line under `text`, where there is no button that helps. Not a
-    /// tooltip: that is there only for a pointer that rests on the words.
+    /// The line under `text`, where the user has something to do before a button
+    /// can help, or there is none that would. Not a tooltip: that is there only
+    /// for a pointer that rests on the words.
     var advice: String? {
-        self == .on(.failed(.downloadNotAvailable)) ? StemsCopy.downloadNotAvailableAdvice : nil
+        if case .on(.failed(let problem)) = self { return problem.advice }
+        return nil
     }
 
     /// The switch's.
@@ -117,8 +105,10 @@ nonisolated enum StemsSettingsStatus: Equatable, Sendable {
         return false
     }
 
-    /// Not for a file that is gone: only an update can help then.
-    var offersTryAgain: Bool { isFailure && self != .on(.failed(.downloadNotAvailable)) }
+    var offersTryAgain: Bool {
+        if case .on(.failed(let problem)) = self { return problem.canBeTriedAgain }
+        return false
+    }
 }
 
 /// How far the model is, with Stems on.
@@ -139,6 +129,39 @@ nonisolated enum StemsModelProblem: Equatable, Sendable {
     case notEnoughSpace(requiredBytes: Int64)
     /// The host no longer has the file.
     case downloadNotAvailable
+
+    /// The same in the panel and on the line under a recording that waits for
+    /// the model.
+    var text: String {
+        switch self {
+        case .download: StemsCopy.downloadFailed
+        case .noConnection: StemsCopy.noConnection
+        case .notEnoughSpace: StemsCopy.notEnoughSpace
+        case .downloadNotAvailable: StemsCopy.downloadNotAvailable
+        }
+    }
+
+    /// What VoiceOver reads for `text`.
+    var spokenValue: String {
+        switch self {
+        case .download: StemsCopy.downloadFailed
+        case .noConnection: StemsCopy.spokenNoConnection
+        case .notEnoughSpace: StemsCopy.spokenNotEnoughSpace
+        case .downloadNotAvailable: StemsCopy.downloadNotAvailable
+        }
+    }
+
+    /// What the user has to do about it, or know to do it, beyond Try again.
+    var advice: String? {
+        switch self {
+        case .download, .noConnection: nil
+        case .notEnoughSpace(let bytes): StemsCopy.notEnoughSpaceAdvice(requiredBytes: bytes)
+        case .downloadNotAvailable: StemsCopy.downloadNotAvailableAdvice
+        }
+    }
+
+    /// Not a file that is gone: only an update can help then.
+    var canBeTriedAgain: Bool { self != .downloadNotAvailable }
 }
 
 /// What the user is told about a model before agreeing to download it. All of
@@ -248,6 +271,7 @@ nonisolated enum StemsLine: Equatable, Sendable {
 
     var text: String {
         switch self {
+        case .waiting(for: .failedSetup(let problem)): problem.text
         case .waiting: StemsCopy.waiting
         case .making(let percent): StemsCopy.making(percent)
         case .paused(.battery): StemsCopy.pausedOnBattery
@@ -261,6 +285,7 @@ nonisolated enum StemsLine: Equatable, Sendable {
     var tooltip: String? {
         switch self {
         case .waiting(for: .setup): StemsCopy.waitingForSetupTooltip
+        case .waiting(for: .failedSetup(let problem)): problem.advice
         case .waiting(for: .anotherRecording): StemsCopy.waitingTooltip
         case .waiting(for: .itsTurn), .making, .failed: nil
         case .paused(.battery): StemsCopy.pausedOnBatteryTooltip
@@ -273,6 +298,7 @@ nonisolated enum StemsLine: Equatable, Sendable {
     /// VoiceOver's value for the line, whose label is `StemsCopy.spokenLabel`.
     var spokenValue: String {
         switch self {
+        case .waiting(for: .failedSetup(let problem)): problem.spokenValue
         case .waiting: StemsCopy.spokenWaiting
         case .making(let percent): StemsCopy.spokenPercent(percent)
         case .paused(.battery): StemsCopy.spokenPausedOnBattery
@@ -286,15 +312,26 @@ nonisolated enum StemsLine: Equatable, Sendable {
     var offersTryAgain: Bool {
         switch self {
         case .failed, .noSpace: true
+        case .waiting(for: .failedSetup(let problem)): problem.canBeTriedAgain
         case .waiting, .making, .paused: false
         }
     }
+
+    /// What VoiceOver says that Try again does: it is the model that is tried
+    /// again, or this recording.
+    var spokenTryAgainHint: String {
+        if case .waiting(for: .failedSetup) = self { return StemsCopy.spokenTryDownloadAgainHint }
+        return StemsCopy.spokenTryStemsAgainHint
+    }
 }
 
-/// What a recording that says "waiting" is waiting for.
+/// What a recording whose stems have not begun is waiting for.
 nonisolated enum StemsWait: Equatable, Sendable {
-    /// The model isn't ready, or its setup failed.
+    /// The model isn't ready yet.
     case setup
+    /// Nothing goes on by itself: the line says what went wrong instead of
+    /// "waiting".
+    case failedSetup(StemsModelProblem)
     case anotherRecording
     /// Nothing: it is next, and about to start.
     case itsTurn
@@ -302,7 +339,20 @@ nonisolated enum StemsWait: Equatable, Sendable {
     /// The model first: until it is ready, no recording is being split that
     /// this one could be behind.
     init(model: ModelInstallState, isBehindAnother: Bool) {
-        self = model.isSetupUnfinished ? .setup : isBehindAnother ? .anotherRecording : .itsTurn
+        if case .failed(let failure) = model {
+            self = .failedSetup(StemsModelProblem(failure))
+        } else {
+            self = model.isSetupUnfinished ? .setup : isBehindAnother ? .anotherRecording : .itsTurn
+        }
+    }
+
+    /// Whether the model has to be there first, whatever else holds the
+    /// recording up.
+    var isForTheModel: Bool {
+        switch self {
+        case .setup, .failedSetup: true
+        case .anotherRecording, .itsTurn: false
+        }
     }
 }
 
@@ -324,7 +374,7 @@ nonisolated extension StemsRecordingStatus {
         case .running(let fraction): self = .line(.making(StemsPercent(fraction: fraction)))
         // Record is on screen then, and nothing else should be.
         case .paused(.recording): self = .nothing
-        case .paused where wait == .setup: self = .line(.waiting(for: .setup))
+        case .paused where wait.isForTheModel: self = .line(.waiting(for: wait))
         case .paused(.battery): self = .line(.paused(.battery))
         case .paused(.lowPowerMode): self = .line(.paused(.lowPowerMode))
         case .paused(.sleep), .paused(.thermal), .paused(.memoryPressure): self = .line(.paused(.busyOrHot))
@@ -429,6 +479,10 @@ final class StemsStatusModel {
         if case .saved(let folder) = recording { return folder }
         return nil
     }
+
+    /// Opens the small window or brings it forward, for the terms that Try again
+    /// on the line may have to ask. Set by whoever has the window.
+    @ObservationIgnored var showWindow: @MainActor () -> Void = {}
 
     @ObservationIgnored private let models: ModelManager
     @ObservationIgnored private let queue: StemJobQueue
@@ -846,8 +900,15 @@ final class StemsStatusModel {
         act { queue.cancel(mix: take) }
     }
 
-    /// Try again on the line. Only a job that failed is queued again.
+    /// Try again on the line. After a failed setup it is the model that is
+    /// downloaded again, for every recording that waits. The line has no room
+    /// for the terms: where they have to be asked, the window opens with them,
+    /// as from the menu. Otherwise only a job that failed is queued again.
     func tryStemsAgain() {
+        if case .waiting(for: .failedSetup) = line {
+            tryDownloadAgain(in: .window, whenAsked: showWindow)
+            return
+        }
         guard let take else { return }
         act { queue.retry(mix: take) }
     }

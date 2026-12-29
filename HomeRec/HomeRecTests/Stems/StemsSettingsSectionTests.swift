@@ -59,7 +59,7 @@ struct StemsSettingsSectionTests {
         case .downloadFailed: on("text Download failed", tryAgain)
         case .noConnection: on("text No internet connection", tryAgain)
         case .notEnoughSpace:
-            on("text Not enough disk space (Stems need 224 MB free, plus room for your next recording.)", tryAgain)
+            on("text Not enough disk space", "text Stems need 224 MB free, plus room for your next recording.", tryAgain)
         case .downloadNotAvailable: on("text Download not available", "text Check for an update to Home Rec.")
         }
     }
@@ -81,7 +81,8 @@ struct StemsSettingsSectionTests {
     nonisolated static let drawnWords: [(Scene, String, String?)] = [
         (.waitingForRecording, "Downloads after this recording", nil), (.downloading, "Downloading 34%", nil),
         (.settingUp, "Setting up…", nil), (.downloadFailed, "Download failed", nil),
-        (.noConnection, "No connection", nil), (.notEnoughSpace, "Not enough space", nil),
+        (.noConnection, "No connection", nil), 
+        (.notEnoughSpace, "Not enough space", "Stems need 224\u{a0}MB free, plus room for your next recording."),
         (.downloadNotAvailable, "Download not available", "Check for an update to Home Rec."),
     ]
 
@@ -92,17 +93,22 @@ struct StemsSettingsSectionTests {
         func draw(_ view: some View) async -> [Data] {
             let shown = await UnseenSurface(view.padding(GlassSpacing.xl).background(Color(glassHex: 0x26282E)).homeRecTheme())
             defer { shown.close() }
-            // The second line is 2 points under the first, as in the terms.
+            // The second is 2 points under the first, as in the terms, and may
+            // be two lines long.
             return shown.render().part(CGRect(x: GlassSpacing.xl, y: GlassSpacing.xl + 28, width: 244,
-                                              height: row.2 == nil ? 14 : 30))
+                                              height: row.2 == nil ? 14 : row.0 == .notEnoughSpace ? 44 : 30))
         }
         func line(_ words: String, _ second: String?) -> some View {
             VStack(alignment: .leading, spacing: 0) {
                 Color.clear.frame(width: 244, height: 28)
                 Text(words).monospacedDigit()
                     .glassText(.captionSmall, color: rig.status.settings.isFailure ? .textPrimary : .textSecondary)
-                if let second { Text(second).monospacedDigit().glassText(.captionSmall, color: .textSecondary).padding(.top, 2) }
+                if let second {
+                    Text(second).monospacedDigit().glassText(.captionSmall, color: .textSecondary)
+                        .fixedSize(horizontal: false, vertical: true).padding(.top, 2)
+                }
             }
+            .frame(width: 244, alignment: .leading)
         }
         let drawn = await draw(StemsSettingsSection(stems: rig.status, place: place))
         #expect(await draw(line(row.1, row.2)) == drawn)
@@ -474,6 +480,24 @@ struct StemsSettingsSectionTests {
         rig.status.chooseOff(in: .settings)
         #expect(try place() == start)
         #expect(shown.size == off)
+    }
+
+    /// Not a tooltip, as for the missing file: how much space to make is what
+    /// the user has to know before pressing Try again.
+    @Test("The space that is needed is on show under the failure, before Try again, and spoken once",
+          arguments: StemsPlace.allCases)
+    func neededSpaceIsOnShow(place: StemsPlace) async throws {
+        let rig = try await StemsSettingsRig.showing(.notEnoughSpace)
+        defer { rig.cleanUp() }
+        let shown = panel(rig.status, rig, in: place)
+        let elements = shown.panel()
+        #expect(elements.dropFirst().map { $0.summary.replacing("\u{a0}", with: " ") } == [
+            "text Not enough disk space", "text Stems need 224 MB free, plus room for your next recording.",
+            "button Try again (Downloads the model again)",
+        ])
+        #expect(!elements.contains { $0.hint.contains("free") })
+        let frames = elements.dropFirst().map(shown.position)
+        #expect(zip(frames, frames.dropFirst()).allSatisfy { $0.maxY <= $1.minY }, "\(frames)")
     }
 
     @Test("The line that says what helps is under the failure: 16 points more, and nothing above it moves",

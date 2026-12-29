@@ -194,8 +194,8 @@ struct StemsStatusModelTests {
         (.waitingForRecording, .setup, .setup),
         (.downloading(received: 0, total: 1), .setup, .setup),
         (.preparing, .setup, .setup),
-        (.failed(.offline), .setup, .setup),
-        (.failed(.downloadNotAvailable), .setup, .setup),
+        (.failed(.offline), .failedSetup(.noConnection), .failedSetup(.noConnection)),
+        (.failed(.downloadNotAvailable), .failedSetup(.downloadNotAvailable), .failedSetup(.downloadNotAvailable)),
         (.installed(version: "1"), .anotherRecording, .itsTurn),
     ] as [(ModelInstallState, StemsWait, StemsWait)])
     func whyItWaits(model: ModelInstallState, behindAnother: StemsWait, next: StemsWait) {
@@ -210,7 +210,9 @@ struct StemsStatusModelTests {
         func shown(_ wait: StemsWait) -> StemsRecordingStatus {
             StemsRecordingStatus(job: .paused(reason), waitingFor: wait, canSplitStems: true)
         }
-        #expect(shown(.setup) == (reason == .recording ? .nothing : .line(.waiting(for: .setup))))
+        for wait in [StemsWait.setup, .failedSetup(.download)] {
+            #expect(shown(wait) == (reason == .recording ? .nothing : .line(.waiting(for: wait))))
+        }
         for wait in [StemsWait.itsTurn, .anotherRecording] {
             if case .line(.paused) = shown(wait) {} else { #expect(reason == .recording) }
         }

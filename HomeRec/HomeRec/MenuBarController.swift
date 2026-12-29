@@ -33,6 +33,7 @@ class MenuBarController: NSObject {
     var stems: StemsStatusModel? {
         didSet {
             if stems !== oldValue { fillPopover() }
+            stems?.showWindow = { [weak self] in self?.showStemsWindow() }
         }
     }
     /// The small Stems window. Nil until it is first asked for.
