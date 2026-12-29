@@ -698,6 +698,21 @@ APP=\"\$DIST_DIR/another.app\""
 run_check "$checkdocs"
 expect "or look at another app than the one that is sent" 1 "$dmg_wrong"
 
+fresh_copy dmg-goes-on
+replace scripts/build-dmg.sh "
+set -euo pipefail
+" "
+set -uo pipefail
+"
+run_check "$checkdocs"
+expect "or run in a script that goes on after a failure" 1 "$dmg_wrong"
+
+fresh_copy dmg-goes-on-later
+replace scripts/build-dmg.sh "$binary_check" "set +e
+$binary_check"
+run_check "$checkdocs"
+expect "also when it was told to only just before" 1 "$dmg_wrong"
+
 fresh_copy gate-body
 perl -0pi -e 's/state\.allowsUpdateInstall && !isFinishingFailedTake/state.allowsUpdateInstall \&\& !isFinishingFailedTake \&\& !stemRunnerBusy/' "$case_dir/HomeRec/HomeRec/RecorderViewModel.swift"
 run_check "$checkdocs"

@@ -878,18 +878,19 @@ fi
 
 # The release itself is built on a Mac too, not by CI. Its script must search the
 # very app it ships, so after the last time it says which one that is, and before
-# Apple is sent it.
+# Apple is sent it, and must stop at what the search finds, which only set -e does.
 dmg_script=scripts/build-dmg.sh
 if awk '
   /^[[:space:]]*#/ { next }
+  /^[[:space:]]*set / { stops = ($0 == "set -euo pipefail") }
   /^APP=/ { checked = 0 }
-  /^scripts\/check-release-binary\.sh "\$APP"$/ { checked = 1 }
+  /^scripts\/check-release-binary\.sh "\$APP"$/ { checked = stops }
   /notarytool submit/ { submits = 1; ok = checked; exit }
   END { exit !(submits && ok) }
 ' "$dmg_script" 2>/dev/null; then
   ok "$dmg_script runs $release_check before it sends the app to Apple"
 else
-  bad "$dmg_script must run \`$release_check \"\$APP\"\` on a line of its own, after the last APP= line and before the app is sent to Apple"
+  bad "$dmg_script must run \`$release_check \"\$APP\"\` on a line of its own under \`set -euo pipefail\`, after the last APP= line and before the app is sent to Apple"
 fi
 echo
 
