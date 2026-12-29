@@ -368,25 +368,25 @@ final class UnseenSurface {
         window.orderOut(nil)
     }
 
-    /// A click on what AppKit's switch draws. It follows the mouse in a loop of
-    /// its own, so the end of the click has to be waiting before it begins.
-    func clickSwitch(at place: CGPoint) async {
-        await whileOrderedIn {
-            await point(at: place)
-            @MainActor func event(_ type: NSEvent.EventType) -> NSEvent? {
-                NSEvent.mouseEvent(
-                    with: type, location: window.pointer, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
-            }
-            guard let down = event(.leftMouseDown), let up = event(.leftMouseUp) else { return }
-            NSApp.postEvent(up, atStart: false)
-            window.sendEvent(down)
-            // Where the switch wasn't there to take it.
-            if let left = NSApp.nextEvent(matching: .leftMouseUp, until: nil, inMode: .default, dequeue: true) {
-                window.sendEvent(left)
-            }
-            await update()
-        }
+    /// Whether a click at a point given from the top left is AppKit's switch's
+    /// own, with nothing over it that takes the click first.
+    func isSwitchClicked(at place: CGPoint) -> Bool {
+        guard let view = switchView, let above = hosting.superview else { return false }
+        let point = NSPoint(x: place.x, y: hosting.bounds.height - place.y)
+        return hosting.hitTest(above.convert(point, from: nil))?.isDescendant(of: view) == true
+    }
+
+    /// What the switch does with a click of its own, by AppKit's own action.
+    ///
+    /// Not by mouse events: the switch waits for the end of the click in a loop
+    /// of its own, which takes it from the app's queue. The queue works out
+    /// anew where in the window an event is, from what the window server knows
+    /// of the window. With the display asleep that was thousands of points off,
+    /// so the click ended outside the switch and did nothing. `click(at:)`
+    /// hands over the events it made, not the queue's.
+    func pressSwitch() async {
+        switchView?.performClick(nil)
+        await update()
     }
 
     /// Gives the keyboard to the switch, which is a view of AppKit's own.
