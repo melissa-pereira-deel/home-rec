@@ -356,15 +356,13 @@ final class HostedSettings {
     private var hosting: NSView { controller.view }
     private let window: NSWindow
 
-    /// - Parameter contrast: the palette. SwiftUI's own contrast value is
-    ///   read-only, so this is the palette the setting leads to, not the setting.
-    convenience init(_ rig: StemsSettingsRig, stems: Bool = true, contrast: ColorSchemeContrast = .standard) {
+    convenience init(_ rig: StemsSettingsRig, stems: Bool = true) {
         self.init(AnyView(
             SettingsPopoverContent(stems: stems ? rig.status : nil)
                 // What the glass measures over a mid-grey desktop. An offscreen
                 // window has no desktop to blur.
                 .heldToTop(over: Color(glassHex: 0x26282E))
-                .environment(\.glassTheme, .homeRec(contrast: contrast))
+                .homeRecTheme()
                 .environmentObject(rig.recorder)
         ))
     }
@@ -382,33 +380,9 @@ final class HostedSettings {
         layOut()
     }
 
-    /// Text drawn as on a Retina display, whatever this Mac has, and the switch
-    /// as in the window that has the keyboard: in any other, macOS leaves its
-    /// tint out.
+    /// Text drawn as on a Retina display, whatever this Mac has.
     private final class DoubleResolutionWindow: NSWindow {
         override var backingScaleFactor: CGFloat { 2 }
-        override var isKeyWindow: Bool { true }
-    }
-
-    /// The view as it would be drawn, at 2x.
-    func image() throws -> NSBitmapImageRep {
-        layOut()
-        let size = hosting.bounds.size
-        let bitmap = try #require(NSBitmapImageRep(
-            bitmapDataPlanes: nil, pixelsWide: Int(size.width * 2), pixelsHigh: Int(size.height * 2),
-            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
-        bitmap.size = size
-        if let layer = hosting.layer { Self.useCircularCorners(in: layer) }
-        hosting.cacheDisplay(in: hosting.bounds, to: bitmap)
-        return bitmap
-    }
-
-    /// Drawn offscreen, a capsule outline with a continuous corner gets stray
-    /// ticks at both ends. On screen it doesn't.
-    private static func useCircularCorners(in layer: CALayer) {
-        layer.cornerCurve = .circular
-        layer.sublayers?.forEach(useCircularCorners(in:))
     }
 
     /// Gives the view the size it asks for, as a popover does.

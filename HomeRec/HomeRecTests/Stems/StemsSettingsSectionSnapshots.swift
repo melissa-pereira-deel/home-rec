@@ -3,9 +3,9 @@
 //  HomeRecTests
 //
 //  Renders Settings in every state stems can put it in, in both palettes, and
-//  the Stems window's panel, so that someone can look at all of them. Nothing here compares images; see
-//  `ReskinSnapshots` for why. There is no light set because the app has no light
-//  palette.
+//  the Stems window's panel, so that someone can look at all of them. Nothing
+//  here compares images; see `ReskinSnapshots` for why. There is no light set
+//  because the app has no light palette.
 //
 //  Each state is reached by the clicks that lead to it, over the real status
 //  model. Opt-in, because it writes files:
@@ -32,23 +32,32 @@ struct StemsSettingsSectionSnapshots {
         ProcessInfo.processInfo.environment["HR_STEMS_SETTINGS_SNAPSHOT"].flatMap { $0.isEmpty ? nil : $0 }
     }
 
-    private func write(_ name: String, _ shown: HostedSettings) throws {
+    /// What the glass measures over a mid-grey desktop. An offscreen window has
+    /// no desktop to blur.
+    private static let ground = Color(glassHex: 0x26282E)
+
+    private func write(_ name: String, _ view: some View) async throws {
         let folder = URL(fileURLWithPath: try #require(Self.outputPath), isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let png = try #require(try shown.image().representation(using: .png, properties: [:]))
+        let shown = await UnseenSurface(view.background(Self.ground).homeRecTheme())
+        defer { shown.close() }
+        // In a window without the keyboard, macOS leaves the switch's tint out.
+        shown.window.becomeKey()
+        await shown.update()
+        let png = try #require(shown.render().png)
         try png.write(to: folder.appendingPathComponent("\(name).png", isDirectory: false))
     }
 
-    private func write(_ name: String, _ rig: StemsSettingsRig, stems: Bool = true) throws {
+    private func write(_ name: String, _ rig: StemsSettingsRig, stems: Bool = true) async throws {
         for contrast in [ColorSchemeContrast.standard, .increased] {
-            try write("\(name)\(contrast == .increased ? "-increased-contrast" : "")",
-                      HostedSettings(rig, stems: stems, contrast: contrast))
+            try await write("\(name)\(contrast == .increased ? "-increased-contrast" : "")",
+                            SettingsPopoverContent(stems: stems ? rig.status : nil)
+                                .environment(\.glassTheme, .homeRec(contrast: contrast))
+                                .environmentObject(rig.recorder))
         }
         // Below the title bar, which is the window's own.
         if stems, rig.status.settings != .hidden {
-            try write("window-\(name)", HostedSettings(AnyView(
-                StemsWindowController.section(rig.status, notNow: {})
-                    .padding(.top, 28).background(Color(glassHex: 0x26282E)).homeRecTheme())))
+            try await write("window-\(name)", StemsWindowController.section(rig.status, notNow: {}).padding(.top, 28))
         }
     }
 
@@ -59,10 +68,10 @@ struct StemsSettingsSectionSnapshots {
     func everyState(scene: StemsSettingsRig.Scene) async throws {
         let rig = try await StemsSettingsRig.showing(scene)
         defer { rig.cleanUp() }
-        try write(scene.rawValue, rig)
+        try await write(scene.rawValue, rig)
         if scene == .consent {
             rig.status.chooseOn(in: .window)
-            try write("\(scene.rawValue)-asked-in-the-window", rig)
+            try await write("\(scene.rawValue)-asked-in-the-window", rig)
         }
     }
 
@@ -72,7 +81,7 @@ struct StemsSettingsSectionSnapshots {
         let rig = try await StemsSettingsRig(offering: StemsSettingsRig.entry(bytes: bytes))
         defer { rig.cleanUp() }
         rig.status.chooseOn(in: .settings)
-        try write("02-consent-\(bytes / 1_000_000)-MB", rig)
+        try await write("02-consent-\(bytes / 1_000_000)-MB", rig)
     }
 
     @Test("Settings and the window, the Off question", .enabled(if: outputPath != nil), arguments: [1, 12], StemsPlace.allCases)
@@ -81,13 +90,13 @@ struct StemsSettingsSectionSnapshots {
         defer { rig.cleanUp() }
         try await rig.finishTakes(waiting)
         rig.status.chooseOff(in: place)
-        try write("16-off-question-\(waiting)\(place == .window ? "-asked-in-the-window" : "")", rig)
+        try await write("16-off-question-\(waiting)\(place == .window ? "-asked-in-the-window" : "")", rig)
     }
 
     @Test("Settings with no stems", .enabled(if: outputPath != nil))
     func withoutStems() async throws {
         let rig = try await StemsSettingsRig()
         defer { rig.cleanUp() }
-        try write("00-stems-dark", rig, stems: false)
+        try await write("00-stems-dark", rig, stems: false)
     }
 }
