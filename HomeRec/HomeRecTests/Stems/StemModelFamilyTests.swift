@@ -77,13 +77,11 @@ struct SegmentOutputCopyTests {
 
     private static let shape = [1, 2, 3, 5, 7]
 
-    /// An array whose rows and planes lie further apart than they are long,
-    /// with a value of its own in every element, padding included.
-    private static func array(strides: [Int]) throws -> MLMultiArray {
+    /// An array laid out by `strides`, padding included in what `value` fills.
+    private static func array(_ shape: [Int] = shape, strides: [Int], value: (Int) -> Float) throws -> MLMultiArray {
         let reach = zip(shape, strides).reduce(1) { $0 + ($1.0 - 1) * $1.1 }
         let memory = UnsafeMutablePointer<Float>.allocate(capacity: reach)
-        for i in 0..<reach { memory[i] = Float(i) + 0.5 }
-        memory[strides[4] * 3] = Float(bitPattern: 0x7FC0_1234)   // a NaN keeps its bits
+        for i in 0..<reach { memory[i] = value(i) }
         return try MLMultiArray(dataPointer: memory, shape: shape.map { NSNumber(value: $0) }, dataType: .float32,
                                 strides: strides.map { NSNumber(value: $0) }, deallocator: { $0.deallocate() })
     }
@@ -95,14 +93,30 @@ struct SegmentOutputCopyTests {
         [8, 4, 1024, 128, 16],       // rows of one plane between another's
     ])
     func copyingByRowsEqualsCopyingByItem(strides: [Int]) throws {
-        let source = try Self.array(strides: strides)
-        let copy = try Self.array(strides: CaCLayout.contiguousStrides(Self.shape))
+        // A value of its own in every element, and a NaN, which keeps its bits.
+        let source = try Self.array(strides: strides) {
+            $0 == strides[4] * 3 ? Float(bitPattern: 0x7FC0_1234) : Float($0) + 0.5
+        }
+        // Nothing the source has, so an element that wasn't copied shows.
+        let copy = try Self.array(strides: CaCLayout.contiguousStrides(Self.shape)) { _ in -1 }
 
         try CoreMLSegmentRunner.copy(source, into: copy)
 
         let expected = StemFixtures.logicalFloats(source).map(\.bitPattern)
         #expect(StemFixtures.logicalFloats(copy).map(\.bitPattern) == expected)
         #expect(Set(expected).count == 210, "every element differs, so a wrong one shows")
+    }
+
+    /// The same number of elements in other rows, and a row more or less.
+    @Test(arguments: [[1, 2, 3, 7, 5], [1, 2, 3, 6, 7], [1, 2, 3, 4, 7], [2, 3, 5, 7]])
+    func anArrayOfAnotherShapeIsRefusedUntouched(shape: [Int]) throws {
+        let source = try Self.array(shape, strides: CaCLayout.contiguousStrides(shape)) { Float($0) }
+        let copy = try Self.array(strides: CaCLayout.contiguousStrides(Self.shape)) { _ in -1 }
+
+        #expect(throws: SeparationError.modelContractMismatch) {
+            try CoreMLSegmentRunner.copy(source, into: copy)
+        }
+        #expect(StemFixtures.logicalFloats(copy).allSatisfy { $0 == -1 })
     }
 }
 

@@ -328,9 +328,9 @@ nonisolated final class CoreMLSegmentRunner {
     /// returns a different array instead, the values are copied in.
     private func adoptOutput(_ name: String, into backing: MLMultiArray,
                              from result: any MLFeatureProvider) throws {
-        guard let produced = result.featureValue(for: name)?.multiArrayValue,
-              produced.shape == backing.shape, produced.dataType == .float32
-        else { throw SeparationError.modelContractMismatch }
+        guard let produced = result.featureValue(for: name)?.multiArrayValue else {
+            throw SeparationError.modelContractMismatch
+        }
         guard produced !== backing else { return }
         try Self.copy(produced, into: backing)
         outputCopyCount += 1
@@ -340,9 +340,12 @@ nonisolated final class CoreMLSegmentRunner {
     /// a row at a time: Core ML pads rows and planes as it likes, and a segment
     /// is millions of elements.
     ///
-    /// - Throws: `SeparationError.modelContractMismatch` if the strides reach
-    ///   outside the array.
+    /// - Throws: `SeparationError.modelContractMismatch` if the shapes or the
+    ///   element types differ, or the strides reach outside the array.
     static func copy(_ produced: MLMultiArray, into backing: MLMultiArray) throws {
+        guard produced.shape == backing.shape, produced.dataType == .float32, backing.dataType == .float32 else {
+            throw SeparationError.modelContractMismatch
+        }
         let shape = produced.shape.map(\.intValue)
         let strides = produced.strides.map(\.intValue)
         // The furthest element the strides reach must lie inside the array.
