@@ -31,7 +31,9 @@ struct StemsStatusLineTests {
         #expect(shown.elements.filter { $0.label == "Stems" }.count == 1)
         let line = try #require(shown.line)
         #expect(line.value == target.line.spokenValue)
-        #expect((line.help ?? "") == (target.line.tooltip ?? ""))
+        // The tooltip, unless VoiceOver has just read the same.
+        let tooltip = target.line.tooltip ?? ""
+        #expect((line.help ?? "") == (tooltip == target.line.spokenValue ? "" : tooltip))
         #expect(line.actions.map(\.name) == ["Cancel stems for this recording"])
 
         let above = try #require(shown.showInFinder).frame

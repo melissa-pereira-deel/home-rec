@@ -103,7 +103,8 @@ here.
 - **A failure** is the line in `textPrimary`, with "Try again" under it. The
   exception is "Download not available": only an update to the app can help, so it
   has no button, and a second line says so, 2 pt under it, in `textSecondary`.
-  "Not enough space" has the size that is needed in its tooltip. No bar, badge,
+  "Not enough space" has a second line like it, with the size that is needed,
+  and "Try again" under that. No bar, badge,
   colour, animation or ✕; the switch stops a download, and its tooltip says so.
 - **It grows downwards.** The label, the switch's place and the line never move.
   AppKit animates the popover's new height, and `heldToTop(over:)` keeps the

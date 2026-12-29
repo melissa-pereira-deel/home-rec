@@ -226,15 +226,16 @@ struct StemsCopyTests {
         LineRow(line: .waiting(for: .itsTurn), text: "Stems waiting", spoken: "Waiting"),
         LineRow(line: .waiting(for: .setup), text: "Stems waiting",
                 tooltip: "Stems start when setup is finished.", spoken: "Waiting"),
-        // In the panel's words: it is the same failure.
-        LineRow(line: .waiting(for: .failedSetup(.download)), text: "Download failed", spoken: "Download failed",
+        // Under a recording's name, so each says that it is about stems. The
+        // panel stands under "Split new recordings into stems" and needn't.
+        LineRow(line: .waiting(for: .failedSetup(.download)), text: "Stems download failed", spoken: "Download failed",
                 retries: true),
-        LineRow(line: .waiting(for: .failedSetup(.noConnection)), text: "No connection",
-                spoken: "No internet connection", retries: true),
-        LineRow(line: .waiting(for: .failedSetup(.notEnoughSpace(requiredBytes: 224_000_000))), text: "Not enough space",
+        LineRow(line: .waiting(for: .failedSetup(.noConnection)), text: "Stems download failed",
+                tooltip: "No internet connection", spoken: "No internet connection", retries: true),
+        LineRow(line: .waiting(for: .failedSetup(.notEnoughSpace(requiredBytes: 224_000_000))), text: "No space for stems",
                 tooltip: "Stems need 224 MB free, plus room for your next recording.",
                 spoken: "Not enough disk space", retries: true),
-        LineRow(line: .waiting(for: .failedSetup(.downloadNotAvailable)), text: "Download not available",
+        LineRow(line: .waiting(for: .failedSetup(.downloadNotAvailable)), text: "Stems download not available",
                 tooltip: "Check for an update to Home Rec.", spoken: "Download not available"),
         LineRow(line: .making(StemsPercent(fraction: 0.34)), text: "Stems 34%", spoken: "30 percent"),
         LineRow(line: .paused(.battery), text: "Stems paused on battery",

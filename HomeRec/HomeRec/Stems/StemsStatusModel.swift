@@ -130,8 +130,7 @@ nonisolated enum StemsModelProblem: Equatable, Sendable {
     /// The host no longer has the file.
     case downloadNotAvailable
 
-    /// The same in the panel and on the line under a recording that waits for
-    /// the model.
+    /// In the panel, under "Split new recordings into stems".
     var text: String {
         switch self {
         case .download: StemsCopy.downloadFailed
@@ -141,7 +140,20 @@ nonisolated enum StemsModelProblem: Equatable, Sendable {
         }
     }
 
-    /// What VoiceOver reads for `text`.
+    /// On the line under a recording that waits for the model. It stands under
+    /// the recording's name, so it says that it is about stems.
+    var lineText: String {
+        switch self {
+        case .download, .noConnection: StemsCopy.stemsDownloadFailed
+        case .notEnoughSpace: StemsCopy.noSpace
+        case .downloadNotAvailable: StemsCopy.stemsDownloadNotAvailable
+        }
+    }
+
+    /// The tooltip of `lineText`: what it leaves out.
+    var lineTooltip: String? { self == .noConnection ? StemsCopy.spokenNoConnection : advice }
+
+    /// What VoiceOver reads in both places, after "Stems".
     var spokenValue: String {
         switch self {
         case .download: StemsCopy.downloadFailed
@@ -271,7 +283,7 @@ nonisolated enum StemsLine: Equatable, Sendable {
 
     var text: String {
         switch self {
-        case .waiting(for: .failedSetup(let problem)): problem.text
+        case .waiting(for: .failedSetup(let problem)): problem.lineText
         case .waiting: StemsCopy.waiting
         case .making(let percent): StemsCopy.making(percent)
         case .paused(.battery): StemsCopy.pausedOnBattery
@@ -285,7 +297,7 @@ nonisolated enum StemsLine: Equatable, Sendable {
     var tooltip: String? {
         switch self {
         case .waiting(for: .setup): StemsCopy.waitingForSetupTooltip
-        case .waiting(for: .failedSetup(let problem)): problem.advice
+        case .waiting(for: .failedSetup(let problem)): problem.lineTooltip
         case .waiting(for: .anotherRecording): StemsCopy.waitingTooltip
         case .waiting(for: .itsTurn), .making, .failed: nil
         case .paused(.battery): StemsCopy.pausedOnBatteryTooltip
@@ -308,6 +320,10 @@ nonisolated enum StemsLine: Equatable, Sendable {
         case .noSpace: StemsCopy.spokenNotEnoughSpace
         }
     }
+
+    /// What VoiceOver reads after the value: the tooltip, unless that is what
+    /// the value has just said.
+    var spokenHint: String { tooltip == spokenValue ? "" : tooltip ?? "" }
 
     var offersTryAgain: Bool {
         switch self {

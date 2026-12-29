@@ -78,6 +78,7 @@ private struct StemsStatusRow: View {
             .help(line.tooltip ?? "")
             .accessibilityLabel(StemsCopy.spokenLabel)
             .accessibilityValue(line.spokenValue)
+            .accessibilityHint(line.spokenHint)
             // VoiceOver has neither a pointer nor the keyboard's focus to bring
             // the ✕ out with.
             .accessibilityAction(named: StemsCopy.spokenCancelStems, cancel)

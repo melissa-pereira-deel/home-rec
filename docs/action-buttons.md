@@ -117,6 +117,8 @@ no color, bar, badge or animation.
 |---|---|---|
 | Waiting, being made, paused | “Stems waiting”, “Stems 34%”, “Stems paused on battery” | ✕ |
 | Failed, or no space | “Stems failed”, “No space for stems” | Try again, ✕ |
+| The model’s download failed | “Stems download failed”, “No space for stems” | Try again, ✕ |
+| The model’s file is gone | “Stems download not available” | ✕ |
 | Finished, cancelled, or never queued | None | None |
 
 The ✕ drops the stems of this recording only. It appears while the pointer is

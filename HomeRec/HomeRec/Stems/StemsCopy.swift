@@ -94,6 +94,10 @@ nonisolated enum StemsCopy {
     static let pausedTooltip = "Your Mac is busy or hot. Stems start again by themselves."
     static let failed = "Stems failed"
     static let noSpace = "No space for stems"
+    // The setup's failures name the stems too: they stand under a recording's
+    // name, and would be read as about the recording.
+    static let stemsDownloadFailed = "Stems download failed"
+    static let stemsDownloadNotAvailable = "Stems download not available"
 
     static func making(_ percent: StemsPercent) -> String { "Stems \(percent.value)%" }
 
@@ -121,10 +125,10 @@ nonisolated enum StemsCopy {
     static let spokenFailed = "Failed"
 
     // Said by itself, in whole sentences: nothing on screen gives the context.
-    static let announcedDownloadFailed = "Stems download failed."
+    static let announcedDownloadFailed = "\(stemsDownloadFailed)."
     static let announcedNoConnection = "\(announcedDownloadFailed) \(spokenNoConnection)."
     static let announcedNotEnoughSpace = "\(announcedDownloadFailed) \(spokenNotEnoughSpace)."
-    static let announcedDownloadNotAvailable = "Stems download not available. \(downloadNotAvailableAdvice)"
+    static let announcedDownloadNotAvailable = "\(stemsDownloadNotAvailable). \(downloadNotAvailableAdvice)"
     static let announcedSetupFinished = "Stems setup is finished."
     static let announcedTermsWaiting = "The stems terms are waiting in Settings, in the Home Rec window."
     /// The Off question as it is shown.
