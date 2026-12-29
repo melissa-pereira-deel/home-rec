@@ -44,8 +44,8 @@ would apply to every later launch, test runs included.
 
 ## Try the download without a hosted model
 
-`-HomeRecStemsDevExampleMode` offers "Example model, 48 MB" in Settings, so the
-terms, the Download button and each way a download can end can be seen. Nothing
+`-HomeRecStemsDevExampleMode` offers a 48 MB example model in Settings (press
+On), so the terms, the Download button and each way a download can end can be seen. Nothing
 is downloaded and no request is made.
 
 | Value | What the download does |
@@ -56,7 +56,7 @@ is downloaded and no request is made.
 
 Pass it with `-HomeRecStemsDevEnabled YES`. `slow` needs the archive and its
 SHA-256. With this argument the app does not install the archive by itself and
-does not turn Stems on: press Download. "Terms" opens `example.com` in your
+does not turn Stems on: press Download. The terms link opens `example.com` in your
 browser.
 
 ```bash
