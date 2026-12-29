@@ -971,6 +971,7 @@ expect "after a release, reverting the switch-on commit leaves a tree that looks
 run_check "${candidate[@]}"
 expect "reverting the switch-on commit after a release fails" 1 "$lost"
 expect "and names the model" 1 "      test-model@1.0.0 is gone"
+expect "and asks first whether that release was ever published" 1 "    If v9.8.0 was tagged but never published, not even for an hour, delete its tag."
 expect "and what to do" 1 "revert that revert"
 run_check "${release[@]}"
 expect "with --release as well" 1 "$lost"

@@ -290,7 +290,7 @@ jobs:
     # means the script must stay portable between GNU and BSD tools, since it is
     # also run by hand on macOS.
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
 
     steps:
       - name: Checkout

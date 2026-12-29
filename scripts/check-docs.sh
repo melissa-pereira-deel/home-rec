@@ -396,7 +396,8 @@ else
   else
     bad "The list of shipped models is not what $last_tag had ($stems_shipped):"
     printf '%s\n' "$shipped_lost" | sed 's/^/      /'
-    echo "    People may have the model, so put its line back as it was. If the commit that switched"
+    echo "    If $last_tag was tagged but never published, not even for an hour, delete its tag."
+    echo "    Otherwise people may have the model, so put its line back as it was. If the commit that switched"
     echo "    Stems on was reverted, revert that revert: with Stems off the app never deletes the"
     echo "    model. How to withdraw it: \"Turning Stems back\" in docs/distribution/releasing.md."
   fi
