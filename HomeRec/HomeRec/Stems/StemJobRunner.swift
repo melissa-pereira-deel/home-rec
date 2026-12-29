@@ -60,7 +60,8 @@
 //
 //  Pause cancels and resume restarts from zero: the same path as quit, Stems
 //  off and the ✕, so one mechanism is tested many ways, and nothing stays
-//  resident while a take records.
+//  resident while a take records. A pause costs the job nothing, unless memory
+//  pressure alone caused it (see `StemsPolicy.maximumAttempts`).
 //
 //  Threading: main actor, like the queue it drives. The only work done here is
 //  bookkeeping; file reads and deletes run on GCD utility threads through
@@ -286,11 +287,7 @@ final class StemJobRunner: StemJobRunning {
         let added = reasons.subtracting(machinePauseReasons)
         machinePauseReasons = reasons
         publishPauseReasons()
-        if let reason = StemsPauseReason.primary(of: added) {
-            pause(because: reason)
-        } else {
-            wake()
-        }
+        if added.isEmpty { wake() } else { pause(because: added) }
     }
 
     // MARK: - StemJobRunning
@@ -377,19 +374,24 @@ final class StemJobRunner: StemJobRunning {
             if hasSeenGate { oweDelay(resumeDelay(at: .takeEnded)) }
             wake()
         } else {
-            pause(because: .recording)
+            pause(because: [.recording])
         }
     }
 
     /// Runs inside the transition that closes the gate (or trips a machine
     /// reason): cancels synchronously, awaits nothing.
-    private func pause(because reason: StemsPauseReason) {
+    private func pause(because reasons: Set<StemsPauseReason>) {
+        guard let reason = StemsPauseReason.primary(of: reasons) else { return }
         resumeDelayTask?.cancel()
-        if let running { cancel(running, because: .pause(reason)) }
+        guard let running else { return }
+        if reasons != [.memoryPressure] { running.hasCauseBesidesMemory = true }
+        cancel(running, because: .pause(reason))
     }
 
-    /// The first reason stands.
+    /// The first reason stands. One that comes while the attempt is on its way
+    /// out still counts for whether memory pressure was the only one.
     private func cancel(_ running: RunningAttempt, because reason: CancelReason) {
+        if reason != .pause(.memoryPressure) { running.hasCauseBesidesMemory = true }
         guard running.cancelReason == nil else { return }
         running.cancelReason = reason
         running.pauseStartedAt = dependencies.uptime()
@@ -546,6 +548,8 @@ final class StemJobRunner: StemJobRunning {
         let signpostID: OSSignpostID
         var task: Task<AttemptEnd, Never>?
         var cancelReason: CancelReason?
+        /// A take, a drive or another machine state asked it to stop too.
+        var hasCauseBesidesMemory = false
         var pauseStartedAt: TimeInterval?
         var pauseSignpost: OSSignpostIntervalState?
         var throttle: StemProgressThrottle
@@ -638,6 +642,9 @@ final class StemJobRunner: StemJobRunning {
         }
 
         switch end {
+        case .ended(.interrupted, _) where context.cancelReason == .pause(.memoryPressure) && !context.hasCauseBesidesMemory:
+            let result = StemAttemptResult.stoppedByMemoryPressure
+            finish(attempt, with: result, reason: StemAttemptEnding.reason(for: result))
         case .ended(let result, let reason):
             // Found from before the app ended, so perhaps never flushed.
             if case .done(let folder) = result { flushCommit(of: folder) }
@@ -846,7 +853,7 @@ final class StemJobRunner: StemJobRunning {
     private func finish(_ attempt: StemAttempt, with result: StemAttemptResult, reason: String) {
         let job = StemsLogEvent.id(attempt.jobID)
         switch result {
-        case .interrupted, .done:
+        case .interrupted, .done, .stoppedByMemoryPressure:
             break
         case .skipped(let skip):
             StemsLogEvent.skip.log(["job": job, "reason": skip.rawValue])
@@ -855,11 +862,14 @@ final class StemJobRunner: StemJobRunning {
         }
         let wasCurrent = queue.currentAttempt == attempt
         queue.finishAttempt(attempt, with: result)
+        guard wasCurrent else { return }
+        let willBeRetried = queue.jobs.contains { $0.id == attempt.jobID && $0.phase == .queued }
         // Only a job that will be retried waits; one that just ran out of
         // attempts holds up nothing behind it.
-        if wasCurrent, result == .retryableFailure,
-           queue.jobs.contains(where: { $0.id == attempt.jobID && $0.phase == .queued }) {
-            oweDelay(retryBackoff)
+        if result == .retryableFailure, willBeRetried { oweDelay(retryBackoff) }
+        // The pause is logged each time. This is the one that ended the job.
+        if result == .stoppedByMemoryPressure, !willBeRetried {
+            StemsLogEvent.fail.log(["job": job, "reason": reason])
         }
     }
 

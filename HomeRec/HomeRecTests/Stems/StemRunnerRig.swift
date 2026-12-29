@@ -99,7 +99,7 @@ final class StemRunnerRig {
     static let blockFrames = 72_000
 
     let files: StemJobQueueHarness
-    let queue: StemJobQueue
+    private(set) var queue: StemJobQueue
     let engine: FakeSeparationEngine
     let performer: FakeStemAttemptPerformer
     let clock = ManualPollClock()
@@ -112,6 +112,7 @@ final class StemRunnerRig {
     let runnerProbe: FileSystemProbe
     let mixReads: MixReadGate
     private(set) var runner: StemJobRunner!
+    private let runnerDependencies: StemJobRunner.Dependencies
 
     private(set) var activityBegins = 0
     private(set) var activityEnds = 0
@@ -157,6 +158,8 @@ final class StemRunnerRig {
 
         let engine = engine
         let mix = mix
+        final class Activity { weak var rig: StemRunnerRig? }
+        let activity = Activity()
         var dependencies = StemJobRunner.Dependencies(
             engine: { engine },
             performer: realPerformer ?? performer,
@@ -169,18 +172,40 @@ final class StemRunnerRig {
             clock: clock,
             uptime: { [clock] in clock.now },
             notificationCenter: center,
-            beginActivity: { [weak self] in
-                self?.activityBegins += 1
-                return { [weak self] in self?.activityEnds += 1 }
+            beginActivity: {
+                activity.rig?.activityBegins += 1
+                return { activity.rig?.activityEnds += 1 }
             },
             policy: policy
         )
         if let commit { dependencies.commit = commit }
         if let flushSaveFolder { dependencies.flushSaveFolder = flushSaveFolder }
         dependencies.resumeDelay = resumeDelay
-        runner = StemJobRunner(queue: queue, dependencies: dependencies)
+        runnerDependencies = dependencies
+        activity.rig = self
+        startRunner()
+    }
+
+    private func startRunner() {
+        runner = StemJobRunner(queue: queue, dependencies: runnerDependencies)
         runner.bind(recordingGate: viewModel.allowsProcessTerminationPublisher)
         runner.start()
+    }
+
+    /// Quits and opens the app again, as far as stems go: a new queue reads
+    /// what the last one wrote, and a new runner works it.
+    ///
+    /// - Parameter whileClosed: runs once the old runner has let go, before the
+    ///   new one starts.
+    func relaunch(whileClosed: () -> Void = {}) async {
+        center.post(name: NSApplication.willTerminateNotification, object: nil)
+        await waitForRunnerIdle("the last launch's attempt to return")
+        await queue.waitUntilSettled()
+        whileClosed()
+        queue = files.makeQueue()
+        viewModel.onTakeFinalized = { [weak queue] in queue?.takeDidFinalize($0) }
+        await queue.load()
+        startRunner()
     }
 
     /// Ends the driver and removes the sandbox. Releases every gate first so

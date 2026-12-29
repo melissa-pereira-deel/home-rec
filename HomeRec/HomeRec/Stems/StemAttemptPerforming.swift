@@ -223,6 +223,7 @@ nonisolated enum StemAttemptEnding {
         case .interrupted, .done: return ""
         case .failed(let failure): return failure.logToken
         case .retryableFailure: return "retry"
+        case .stoppedByMemoryPressure: return StemsLogEvent.PauseToken.memory.rawValue
         case .skipped(let skip): return skip.rawValue
         }
     }

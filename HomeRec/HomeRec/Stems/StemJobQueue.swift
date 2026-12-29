@@ -54,12 +54,16 @@ nonisolated struct StemAttempt: Hashable, Sendable {
 /// The retry rule: an attempt counts against `StemsPolicy.maximumAttempts`
 /// from the moment it starts. `.retryableFailure` leaves the job waiting at
 /// the head of the queue while it has attempts left, and turns it into
-/// `failed(.engine)` on the last one. `.interrupted` gives its attempt back.
+/// `failed(.engine)` on the last one, and so does `.stoppedByMemoryPressure`.
+/// `.interrupted` gives its attempt back.
 nonisolated enum StemAttemptResult: Equatable, Sendable {
     /// Paused, quit, updated or recorded over before the end. The job waits
     /// at the head of the queue, restarts from zero, and the attempt does not
     /// count.
     case interrupted
+    /// Paused because the Mac ran short of memory, and for nothing else. The
+    /// job waits and restarts like an interrupted one, but the attempt counts.
+    case stoppedByMemoryPressure
     case done(folder: URL)
     case failed(StemsFailure)
     /// A failure worth another try (the take changed under the engine, a
@@ -955,7 +959,7 @@ final class StemJobQueue: ObservableObject {
         switch result {
         case .interrupted:
             jobs[index].attempts = max(0, jobs[index].attempts - 1)
-        case .retryableFailure:
+        case .retryableFailure, .stoppedByMemoryPressure:
             if jobs[index].attempts >= StemsPolicy.maximumAttempts {
                 settle(index, as: .failed(.engine), now: now)
             }
