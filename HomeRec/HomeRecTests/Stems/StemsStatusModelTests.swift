@@ -218,6 +218,20 @@ struct StemsStatusModelTests {
         }
     }
 
+    /// It failed because the model wouldn't load. Said of the recording, Try
+    /// again would only change the words.
+    @Test("A split that failed with its model says what is wrong with the model; any other failure is the recording's own")
+    func failedWithItsModel() {
+        func shown(_ failure: StemsFailure, _ wait: StemsWait) -> StemsRecordingStatus {
+            StemsRecordingStatus(job: .failed(failure), waitingFor: wait, canSplitStems: true)
+        }
+        for problem in [StemsModelProblem.download, .noConnection, .downloadNotAvailable] {
+            #expect(shown(.engine, .failedSetup(problem)) == .line(.waiting(for: .failedSetup(problem))))
+            #expect(shown(.writeFailed, .failedSetup(problem)) == .line(.failed))
+        }
+        for wait in [StemsWait.setup, .anotherRecording, .itsTurn] { #expect(shown(.engine, wait) == .line(.failed)) }
+    }
+
     @Test("A recording whose drive is away isn't the one being waited for")
     func waitingBehindOneThatIsAway() async throws {
         let rig = try await LineRig()

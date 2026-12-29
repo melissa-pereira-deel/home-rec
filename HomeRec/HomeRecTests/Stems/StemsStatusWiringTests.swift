@@ -687,6 +687,35 @@ struct StemsStatusModelWiringTests {
         #expect(rig.status.settings == .on(.ready))
     }
 
+    @Test("A model that stops loading during a split: the line says what the panel says, and one Try again makes the stems")
+    func modelStopsLoading() async throws {
+        let rig = try await rigWithStemsOn()
+        defer { Task { await rig.tearDown() } }
+        let offer = try #require(rig.offer)
+        rig.status.showWindow = { Issue.record("there was nothing to ask") }
+        rig.spy.set {
+            $0.beforeLoad = { _ in throw SeparationError.modelUnavailable }
+            $0.beforeCompile = { throw SeparationError.modelUnavailable }
+        }
+        let take = try await rig.recordTake()
+        await rig.passDelaysAfterTake()
+        await waitUntil("the split to fail", timeout: StemsAppRig.splitTimeout) {
+            rig.queue.status(for: take) == .failed(.engine)
+        }
+        await settle()
+        #expect(rig.status.settings == .on(.failed(.download)))
+        #expect(rig.status.line == .waiting(for: .failedSetup(.download)))
+
+        rig.spy.set {
+            $0.beforeLoad = nil
+            $0.beforeCompile = nil
+        }
+        rig.status.tryStemsAgain()
+        await waitUntil("the stems", timeout: StemsAppRig.splitTimeout) { rig.status.savedFolder != nil }
+        #expect(rig.names(in: rig.stemsFolder(of: take))?.count == 4)
+        #expect(offer.server.requests.count == 2)
+    }
+
     /// How Stems is taken back once people have a model: an update that offers
     /// none and withdraws theirs, with the feature still in it. An update
     /// without the feature would leave the model on their Macs.

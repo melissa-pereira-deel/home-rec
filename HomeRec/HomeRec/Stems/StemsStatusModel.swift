@@ -365,7 +365,8 @@ nonisolated extension StemsRecordingStatus {
     /// - Parameters:
     ///   - job: the queue's status for the recording on show, and no other.
     ///   - wait: what it waits for, if it is waiting. The setup comes before a
-    ///     pause, whose end would start nothing yet.
+    ///     pause, whose end would start nothing yet, and a setup that failed
+    ///     before a split that failed: the model is what has to be there first.
     init(job: StemJobStatus, waitingFor wait: StemsWait, canSplitStems: Bool) {
         guard canSplitStems else { self = .nothing; return }
         switch job {
@@ -378,7 +379,9 @@ nonisolated extension StemsRecordingStatus {
         case .paused(.battery): self = .line(.paused(.battery))
         case .paused(.lowPowerMode): self = .line(.paused(.lowPowerMode))
         case .paused(.sleep), .paused(.thermal), .paused(.memoryPressure): self = .line(.paused(.busyOrHot))
-        case .failed(.engine), .failed(.writeFailed): self = .line(.failed)
+        case .failed(.engine):
+            if case .failedSetup = wait { self = .line(.waiting(for: wait)) } else { self = .line(.failed) }
+        case .failed(.writeFailed): self = .line(.failed)
         case .failed(.insufficientSpace(let bytes)): self = .line(.noSpace(requiredBytes: bytes))
         case .done(let folder): self = .saved(folder: folder)
         }
@@ -903,14 +906,12 @@ final class StemsStatusModel {
     /// Try again on the line. After a failed setup it is the model that is
     /// downloaded again, for every recording that waits. The line has no room
     /// for the terms: where they have to be asked, the window opens with them,
-    /// as from the menu. Otherwise only a job that failed is queued again.
+    /// as from the menu. A job that failed is queued again either way, which
+    /// does nothing to one that is waiting already.
     func tryStemsAgain() {
-        if case .waiting(for: .failedSetup) = line {
-            tryDownloadAgain(in: .window, whenAsked: showWindow)
-            return
-        }
-        guard let take else { return }
-        act { queue.retry(mix: take) }
+        let isForTheModel = if case .waiting(for: .failedSetup) = line { true } else { false }
+        if let take { act { queue.retry(mix: take) } }
+        if isForTheModel { tryDownloadAgain(in: .window, whenAsked: showWindow) }
     }
 
     /// What VoiceOver should say now that the stems are finished: once for each
