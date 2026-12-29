@@ -273,7 +273,12 @@ struct ModelManagerLifecycleTests {
         await rig.install()
         let next = ModelFixtures.entry(version: "2.0.0", contract: "cac-stft-htdemucs-v2")
 
-        await rig.relaunch(catalog: ModelCatalog(entries: [next]), supported: ["cac-stft-htdemucs-v2"])
+        let htdemucs = StemModelFamily.htdemucs
+        rig.spy.set {
+            $0.families = [StemModelFamily(id: next.contract, framing: htdemucs.framing, hasWaveform: htdemucs.hasWaveform,
+                                           hasLoudnessTarget: htdemucs.hasLoudnessTarget)]
+        }
+        await rig.relaunch(catalog: ModelCatalog(entries: [next]))
 
         #expect(rig.manager.state == .notInstalled)
         #expect(rig.manager.offeredEntry == next)

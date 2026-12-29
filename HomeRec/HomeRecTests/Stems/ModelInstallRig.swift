@@ -173,7 +173,7 @@ final class ModelInstallRig {
         harness = DownloadHarness(payload: payload, contract: families[0].id, handler: handler)
         takeGate = CurrentValueSubject(isGateOpen)
         spy.set { $0.families = families }
-        manager = makeManager(supported: Set(families.map(\.id)))
+        manager = makeManager()
     }
 
     var store: ModelStore { harness.store }
@@ -181,11 +181,10 @@ final class ModelInstallRig {
     var versionDirectory: URL { store.root.appending(path: "\(entry.id)/\(entry.version)") }
 
     /// A manager over the same store, as the next launch would build it.
-    func makeManager(store: ModelStore? = nil, catalog: ModelCatalog? = nil,
-                     supported: Set<String> = ModelContract.supported, wantsModel: Bool = true) -> ModelManager {
+    func makeManager(store: ModelStore? = nil, catalog: ModelCatalog? = nil, wantsModel: Bool = true) -> ModelManager {
         let manager = ModelManager(
             store: store ?? harness.store, catalog: catalog ?? harness.catalog,
-            downloader: harness.downloader(), supported: supported, environment: spy.environment,
+            downloader: harness.downloader(), environment: spy.environment,
             notificationCenter: center, wantsModel: wantsModel, policy: policy, clock: clock, uptime: { [clock] in clock.now },
             isModelInUse: { [weak self] in self?.isModelInUse ?? false })
         manager.bind(recordingGate: takeGate.eraseToAnyPublisher())
@@ -201,8 +200,8 @@ final class ModelInstallRig {
     }
 
     /// Replaces the manager with one that has launched over the same store.
-    func relaunch(catalog: ModelCatalog? = nil, supported: Set<String> = ModelContract.supported) async {
-        manager = makeManager(catalog: catalog, supported: supported)
+    func relaunch(catalog: ModelCatalog? = nil) async {
+        manager = makeManager(catalog: catalog)
         await launch()
         await settled()
     }

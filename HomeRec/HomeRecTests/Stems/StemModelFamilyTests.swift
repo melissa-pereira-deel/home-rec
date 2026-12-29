@@ -200,7 +200,7 @@ struct StagedModelRunTests {
         #expect(receipt.warmedOnOSBuild == "25A100")
         #expect(rig.manager.readyModel?.installed.receipt == receipt)
 
-        await rig.relaunch(supported: [StagedStandIn.id])
+        await rig.relaunch()
         let ready = try #require(rig.manager.readyModel)
         let engine = try CoreMLSeparationEngine(model: ready.modelID, contract: ready.contract,
                                                 loadModel: rig.manager.loader(for: ready))
@@ -227,12 +227,27 @@ struct StagedModelRunTests {
 
     /// The same model and catalog entry, meeting the app's own list.
     @MainActor
-    @Test func theAppsOwnListRefusesIt() async throws {
+    @Test func theAppsOwnListNeverOffersIt() async throws {
         let rig = try ModelInstallRig("staged", families: [StagedStandIn.family])
         defer { rig.cleanup() }
         rig.spy.set { $0.families = StemModelFamily.shipped }
-        rig.manager = rig.makeManager(supported: [StagedStandIn.id])
+        await rig.relaunch()
+        #expect(rig.manager.state == .unavailable)
+        #expect(rig.manager.offeredEntry == nil)
+        rig.manager.startDownload(rig.entry)
+        await rig.settled()
+        #expect(rig.manager.state == .unavailable)
+        #expect(rig.harness.server.requests.isEmpty)
+    }
+
+    /// A catalog that calls it HTDemucs gets it downloaded, and no further: what
+    /// decides is the contract in the model.
+    @MainActor
+    @Test func aCatalogThatNamesItWronglyInstallsNothing() async throws {
+        let rig = try ModelInstallRig("staged")
+        defer { rig.cleanup() }
         await rig.install()
+        #expect(rig.harness.server.requests.count == 1)
         #expect(rig.manager.state == .failed(.other))
         #expect(rig.spy.loadCount == 0)
         #expect(rig.receipt() == nil)

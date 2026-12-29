@@ -78,6 +78,8 @@ final class ModelManager: ObservableObject, ModelInstalling {
     private let subject = CurrentValueSubject<ModelInstallState?, Never>(nil)
 
     private let catalog: ModelCatalog
+    /// The contracts of the families that the installer checks a model against,
+    /// so nothing is offered that it would then refuse.
     private let supported: Set<String>
     private let downloader: any ModelDownloading
     private let gate: ModelInstallGate
@@ -143,7 +145,6 @@ final class ModelManager: ObservableObject, ModelInstalling {
         store: ModelStore,
         catalog: ModelCatalog,
         downloader: any ModelDownloading,
-        supported: Set<String> = ModelContract.supported,
         environment: ModelInstallEnvironment = .live,
         notificationCenter: NotificationCenter = .default,
         wantsModel: Bool = true,
@@ -153,7 +154,7 @@ final class ModelManager: ObservableObject, ModelInstalling {
         isModelInUse: @escaping @MainActor () -> Bool = { false }
     ) {
         self.catalog = catalog
-        self.supported = supported
+        supported = Set(environment.families.map(\.id))
         self.downloader = downloader
         self.isModelInUse = isModelInUse
         self.notificationCenter = notificationCenter
