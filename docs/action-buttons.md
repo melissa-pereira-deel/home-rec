@@ -111,14 +111,15 @@ Reserve no space for it. The window has room below, and the popover grows by
 are. Every word comes from [StemsCopy](../HomeRec/HomeRec/Stems/StemsCopy.swift).
 Letter the text like the filename and **Try again** like Show in Finder, in the
 same inks. Use fixed-width digits so a new percent doesn't shift the text. Add
-no color, bar, badge or animation.
+no color, badge or animation. The line is about this recording alone. A model that
+didn't download is on the
+[strip](design-system.md#the-strip-for-a-stems-model-that-didnt-download), and the
+line then only waits.
 
 | State | Line | Buttons |
 |---|---|---|
 | Waiting, being made, paused | “Stems waiting”, “Stems 34%”, “Stems paused on battery” | ✕ |
 | Failed, or no space | “Stems failed”, “No space for stems” | Try again, ✕ |
-| The model’s download failed | “Stems download failed”, “No space for stems” | Try again, ✕ |
-| The model’s file is gone | “Stems download not available” | ✕ |
 | Finished, cancelled, or never queued | None | None |
 
 The ✕ drops the stems of this recording only. It appears while the pointer is

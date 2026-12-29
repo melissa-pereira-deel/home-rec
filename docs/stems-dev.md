@@ -67,7 +67,7 @@ or press "Set up…" in Settings, in the main window.
 |---|---|
 | `slow` | takes about 40 s, then installs the archive named by the two archive arguments |
 | `fail` | gets a quarter of the way and fails |
-| `missing` | fails at once, as for a file taken off the host: "Download not available" |
+| `missing` | fails at once, as for a file taken off the host: "Model not available" |
 
 With this argument the app does not install the archive by itself and does not
 turn Stems on: press "Agree and Download 48 MB". The terms link opens
