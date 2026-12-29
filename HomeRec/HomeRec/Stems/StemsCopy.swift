@@ -63,7 +63,7 @@ nonisolated enum StemsCopy {
     static let downloadNotAvailable = "Model not available"
     /// On a line of its own, always, and in the menu: there is no button here.
     static let downloadNotAvailableAdvice = "Check for an update to Home Rec."
-    /// Also on the line under a recording.
+    /// Also on the strip, and on the line under a recording.
     static let tryAgain = "Try again"
 
     static let keepOn = "Keep on"
@@ -94,10 +94,6 @@ nonisolated enum StemsCopy {
     static let pausedTooltip = "Your Mac is busy or hot. Stems start again by themselves."
     static let failed = "Stems failed"
     static let noSpace = "No space for stems"
-    // The setup's failures name the stems too: they stand under a recording's
-    // name, and would be read as about the recording.
-    static let stemsDownloadFailed = "Stems download failed"
-    static let stemsDownloadNotAvailable = "Stems download not available"
 
     static func making(_ percent: StemsPercent) -> String { "Stems \(percent.value)%" }
 
@@ -112,6 +108,9 @@ nonisolated enum StemsCopy {
     static let modelNotAvailable = "Stems model isn't available."
     static let becauseNoConnection = "\(spokenNoConnection)."
     static let becauseNotEnoughSpace = "\(notEnoughSpace)."
+    static let checkForUpdates = "Check for updates"
+    static func downloadingModel(_ percent: StemsPercent) -> String { "\(spokenDownloadingModel)… \(percent.value)%" }
+    static let settingUpModel = "\(spokenSettingUpModel)…"
 
     // MARK: VoiceOver
 
@@ -124,6 +123,8 @@ nonisolated enum StemsCopy {
     static let spokenSaved = "Stems saved"
 
     static let spokenSettingUp = "Setting up"
+    static let spokenDownloadingModel = "Downloading stems model"
+    static let spokenSettingUpModel = "Setting up stems model"
     static let spokenNoConnection = "No internet connection"
     static let spokenNotEnoughSpace = "Not enough disk space"
     static let spokenWaiting = "Waiting"

@@ -128,7 +128,8 @@ final class StemsComponents {
         canSplitStems: { [weak self] in self?.capability?.tier != nil },
         openURL: environment.openURL,
         isAppActive: environment.isAppActive,
-        announce: environment.announce
+        announce: environment.announce,
+        clock: environment.clock
     )
 
     private let environment: StemsEnvironment

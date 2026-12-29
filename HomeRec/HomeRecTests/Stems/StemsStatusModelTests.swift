@@ -194,8 +194,8 @@ struct StemsStatusModelTests {
         (.waitingForRecording, .setup, .setup),
         (.downloading(received: 0, total: 1), .setup, .setup),
         (.preparing, .setup, .setup),
-        (.failed(.offline), .failedSetup(.noConnection), .failedSetup(.noConnection)),
-        (.failed(.downloadNotAvailable), .failedSetup(.downloadNotAvailable), .failedSetup(.downloadNotAvailable)),
+        (.failed(.offline), .failedSetup, .failedSetup),
+        (.failed(.downloadNotAvailable), .failedSetup, .failedSetup),
         (.installed(version: "1"), .anotherRecording, .itsTurn),
     ] as [(ModelInstallState, StemsWait, StemsWait)])
     func whyItWaits(model: ModelInstallState, behindAnother: StemsWait, next: StemsWait) {
@@ -210,7 +210,7 @@ struct StemsStatusModelTests {
         func shown(_ wait: StemsWait) -> StemsRecordingStatus {
             StemsRecordingStatus(job: .paused(reason), waitingFor: wait, canSplitStems: true)
         }
-        for wait in [StemsWait.setup, .failedSetup(.download)] {
+        for wait in [StemsWait.setup, .failedSetup] {
             #expect(shown(wait) == (reason == .recording ? .nothing : .line(.waiting(for: wait))))
         }
         for wait in [StemsWait.itsTurn, .anotherRecording] {
@@ -218,17 +218,15 @@ struct StemsStatusModelTests {
         }
     }
 
-    /// It failed because the model wouldn't load. Said of the recording, Try
-    /// again would only change the words.
-    @Test("A split that failed with its model says what is wrong with the model; any other failure is the recording's own")
+    /// It failed because the model wouldn't load. Said of the recording, its Try
+    /// again could do nothing: the strip has the one that can.
+    @Test("A split that failed with its model waits for the model; any other failure is the recording's own")
     func failedWithItsModel() {
         func shown(_ failure: StemsFailure, _ wait: StemsWait) -> StemsRecordingStatus {
             StemsRecordingStatus(job: .failed(failure), waitingFor: wait, canSplitStems: true)
         }
-        for problem in [StemsModelProblem.download, .noConnection, .downloadNotAvailable] {
-            #expect(shown(.engine, .failedSetup(problem)) == .line(.waiting(for: .failedSetup(problem))))
-            #expect(shown(.writeFailed, .failedSetup(problem)) == .line(.failed))
-        }
+        #expect(shown(.engine, .failedSetup) == .line(.waiting(for: .failedSetup)))
+        #expect(shown(.writeFailed, .failedSetup) == .line(.failed))
         for wait in [StemsWait.setup, .anotherRecording, .itsTurn] { #expect(shown(.engine, wait) == .line(.failed)) }
     }
 

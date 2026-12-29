@@ -297,12 +297,12 @@ struct StemsStatusWiringTests {
         offer.server.release()
         await waitUntil("the failure") { rig.status.settings == .on(.failed(.download)) }
         #expect(rig.storedPreference == true)
-        #expect(rig.status.line == .waiting(for: .failedSetup(.download)))
+        #expect(rig.status.line == .waiting(for: .failedSetup))
 
         let after = try await rig.recordTake()
         await settle()
         #expect(rig.queue.jobs.map(\.takePath) == [before.path, after.path])
-        #expect(rig.status.line == .waiting(for: .failedSetup(.download)))
+        #expect(rig.status.line == .waiting(for: .failedSetup))
         #expect(offer.server.requests.count == 1, "it started again by itself")
         #expect(rig.files.mainThreadCallCount == 0)
 
@@ -332,12 +332,13 @@ struct StemsStatusWiringTests {
 
         offer.server.setHandler { [payload = offer.payload] _, _ in .ok(payload) }
         rig.status.showWindow = { Issue.record("there was nothing to ask") }
-        #expect(rig.status.line == .waiting(for: .failedSetup(.noConnection)))
-        rig.status.tryStemsAgain()
+        #expect(rig.status.line == .waiting(for: .failedSetup))
+        rig.status.runStripAction()
         #expect(rig.status.line == .waiting(for: .setup))
         await waitUntil("the stems", timeout: StemsAppRig.splitTimeout) { rig.status.savedFolder != nil }
         #expect(rig.names(in: rig.stemsFolder(of: take))?.count == 4)
         #expect(offer.server.requests.count == requests + 1)
+        #expect(rig.status.settings == .on(.ready) && rig.status.strip == nil)
     }
 
     @Test("A recording made after a failed setup is forgotten when Home Rec quits: Stems is off, the file as it was",
@@ -370,10 +371,10 @@ struct StemsStatusWiringTests {
         #expect(rig.offer?.server.requests.count == requests)
     }
 
-    /// The line has no room for the terms, so they are asked where the menu
+    /// The strip has no room for the terms, so they are asked where the menu
     /// asks them.
-    @Test("Try again under a recording, on a failure from before, asks for the terms in the window before any request")
-    func tryAgainUnderARecordingAsks() async throws {
+    @Test("Try again on the strip, on a failure from before, asks for the terms in the window before any request")
+    func tryAgainOnTheStripAsks() async throws {
         let rig = try StemsAppRig.offeringADownload(isOn: true)
         defer { Task { await rig.tearDown() } }
         let offer = try #require(rig.offer)
@@ -386,9 +387,9 @@ struct StemsStatusWiringTests {
         var shown = 0
         rig.status.showWindow = { shown += 1 }
         let take = try await rig.recordTake()
-        await waitUntil("the line") { rig.status.line == .waiting(for: .failedSetup(.download)) }
+        await waitUntil("the line") { rig.status.line == .waiting(for: .failedSetup) }
 
-        rig.status.tryStemsAgain()
+        rig.status.runStripAction()
         #expect(rig.status.step == nil && shown == 0, "asked before the disk was read")
         await waitUntil("the question") { shown > 0 }
         #expect(rig.status.step == StemsStep(place: .window, kind: .terms(offer.entry)))
@@ -687,7 +688,7 @@ struct StemsStatusModelWiringTests {
         #expect(rig.status.settings == .on(.ready))
     }
 
-    @Test("A model that stops loading during a split: the line says what the panel says, and one Try again makes the stems")
+    @Test("A model that stops loading during a split: the recording waits, and one Try again on the strip makes the stems")
     func modelStopsLoading() async throws {
         let rig = try await rigWithStemsOn()
         defer { Task { await rig.tearDown() } }
@@ -704,13 +705,13 @@ struct StemsStatusModelWiringTests {
         }
         await settle()
         #expect(rig.status.settings == .on(.failed(.download)))
-        #expect(rig.status.line == .waiting(for: .failedSetup(.download)))
+        #expect(rig.status.line == .waiting(for: .failedSetup) && rig.status.strip == .failed(.download))
 
         rig.spy.set {
             $0.beforeLoad = nil
             $0.beforeCompile = nil
         }
-        rig.status.tryStemsAgain()
+        rig.status.runStripAction()
         await waitUntil("the stems", timeout: StemsAppRig.splitTimeout) { rig.status.savedFolder != nil }
         #expect(rig.names(in: rig.stemsFolder(of: take))?.count == 4)
         #expect(offer.server.requests.count == 2)

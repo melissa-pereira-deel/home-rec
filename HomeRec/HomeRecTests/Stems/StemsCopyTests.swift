@@ -61,6 +61,16 @@ struct StemsCopyTests {
         (StemsCopy.spokenNotEnoughSpace, "Not enough disk space"),
         (StemsCopy.spokenLinkHint, "Opens in your browser"),
         (StemsCopy.spokenTryDownloadAgainHint, "Downloads the model again"),
+        // The strip's.
+        (StemsCopy.modelNotDownloaded, "Stems model didn't download."),
+        (StemsCopy.modelNotAvailable, "Stems model isn't available."),
+        (StemsCopy.becauseNoConnection, "No internet connection."),
+        (StemsCopy.becauseNotEnoughSpace, "Not enough space."),
+        (StemsCopy.checkForUpdates, "Check for updates"),
+        (StemsCopy.downloadingModel(percent), "Downloading stems model… 34%"),
+        (StemsCopy.settingUpModel, "Setting up stems model…"),
+        (StemsCopy.spokenDownloadingModel, "Downloading stems model"),
+        (StemsCopy.spokenSettingUpModel, "Setting up stems model"),
         // Said by itself.
         (StemsCopy.announcedDownloadFailed, "Stems model didn't download."),
         (StemsCopy.announcedNoConnection, "Stems model didn't download. No internet connection."),
@@ -226,17 +236,9 @@ struct StemsCopyTests {
         LineRow(line: .waiting(for: .itsTurn), text: "Stems waiting", spoken: "Waiting"),
         LineRow(line: .waiting(for: .setup), text: "Stems waiting",
                 tooltip: "Stems start when setup is finished.", spoken: "Waiting"),
-        // Under a recording's name, so each says that it is about stems. The
-        // panel stands under "Split new recordings into stems" and needn't.
-        LineRow(line: .waiting(for: .failedSetup(.download)), text: "Stems download failed", spoken: "Model didn't download",
-                retries: true),
-        LineRow(line: .waiting(for: .failedSetup(.noConnection)), text: "Stems download failed",
-                tooltip: "No internet connection", spoken: "No internet connection", retries: true),
-        LineRow(line: .waiting(for: .failedSetup(.notEnoughSpace(requiredBytes: 224_000_000))), text: "No space for stems",
-                tooltip: "Stems need 224 MB free, plus room for your next recording.",
-                spoken: "Not enough disk space", retries: true),
-        LineRow(line: .waiting(for: .failedSetup(.downloadNotAvailable)), text: "Stems download not available",
-                tooltip: "Check for an update to Home Rec.", spoken: "Model not available"),
+        // The strip says what went wrong, and has the button.
+        LineRow(line: .waiting(for: .failedSetup), text: "Stems waiting",
+                tooltip: "Stems start when setup is finished.", spoken: "Waiting"),
         LineRow(line: .making(StemsPercent(fraction: 0.34)), text: "Stems 34%", spoken: "30 percent"),
         LineRow(line: .paused(.battery), text: "Stems paused on battery",
                 tooltip: "Stems start again when your Mac is plugged in.", spoken: "Paused on battery"),

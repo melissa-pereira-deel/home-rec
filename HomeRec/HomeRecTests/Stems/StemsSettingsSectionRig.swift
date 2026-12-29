@@ -155,6 +155,8 @@ final class StemsSettingsRig {
 
     let status: StemsStatusModel
     let models: ModelManager
+    /// How long the strip shows what it has to.
+    let stripClock = ManualPollClock()
     /// On and off with the preference, as in the app. Nothing runs its jobs.
     let queue: StemJobQueue
     let downloader = ScriptedModelDownloader()
@@ -209,7 +211,7 @@ final class StemsSettingsRig {
         models.bind(recordingGate: mayInstall.eraseToAnyPublisher())
         models.bind(downloadGate: isFileClosed.eraseToAnyPublisher(), isQuitting: { answers.isQuitting })
         queue = harness.makeQueue(isEnabled: false)
-        status = Self.makeStatus(models, queue, answers)
+        status = Self.makeStatus(models, queue, answers, stripClock)
         let defaults = try #require(UserDefaults(suiteName: defaultsDomain))
         saveLocation.configuredDirectory = nil
         recorder = RecorderViewModel(
@@ -228,8 +230,8 @@ final class StemsSettingsRig {
         status.refresh()
     }
 
-    private static func makeStatus(_ models: ModelManager, _ queue: StemJobQueue, _ answers: Answers)
-        -> StemsStatusModel {
+    private static func makeStatus(_ models: ModelManager, _ queue: StemJobQueue, _ answers: Answers,
+                                   _ clock: ManualPollClock) -> StemsStatusModel {
         StemsStatusModel(
             models: models, queue: queue,
             preference: .init(isOn: { answers.isOn }, set: {
@@ -238,7 +240,7 @@ final class StemsSettingsRig {
                 queue.setEnabled($0)
             }),
             canSplitStems: { answers.canSplitStems }, openURL: { answers.openedURLs.append($0) },
-            isAppActive: { answers.isAppActive }, announce: { answers.announced.append($0) }
+            isAppActive: { answers.isAppActive }, announce: { answers.announced.append($0) }, clock: clock
         )
     }
 
@@ -248,7 +250,7 @@ final class StemsSettingsRig {
 
     func makeStatus(over queue: StemJobQueue,
                     lastRecording: some Publisher<URL?, Never> = Empty<URL?, Never>()) -> StemsStatusModel {
-        let status = Self.makeStatus(models, queue, answers)
+        let status = Self.makeStatus(models, queue, answers, stripClock)
         status.bind(recordingGate: isFileClosed.eraseToAnyPublisher(), isQuitting: { [answers] in answers.isQuitting })
         status.follow(lastRecording: lastRecording)
         status.refresh()

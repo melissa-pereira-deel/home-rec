@@ -141,18 +141,7 @@ final class StemsStatusLineRig {
 enum StemsLineCase: String, CaseIterable, Sendable {
     case waiting, making, paused, battery, lowPower, failed, noSpace
     /// The setup failed, and the recording waits for another try.
-    case downloadFailed, noConnection, notEnoughSpace, downloadNotAvailable
-
-    /// Why the setup failed, if that is what the line is about.
-    var setupError: ModelDownloadError? {
-        switch self {
-        case .downloadFailed: .other(.timeout)
-        case .noConnection: .offline
-        case .notEnoughSpace: .noSpace(requiredBytes: 224_000_000)
-        case .downloadNotAvailable: .withdrawn
-        case .waiting, .making, .paused, .battery, .lowPower, .failed, .noSpace: nil
-        }
-    }
+    case failedSetup
 
     var line: StemsLine {
         switch self {
@@ -163,10 +152,7 @@ enum StemsLineCase: String, CaseIterable, Sendable {
         case .lowPower: .paused(.lowPowerMode)
         case .failed: .failed
         case .noSpace: .noSpace(requiredBytes: 1_200_000_000)
-        case .downloadFailed: .waiting(for: .failedSetup(.download))
-        case .noConnection: .waiting(for: .failedSetup(.noConnection))
-        case .notEnoughSpace: .waiting(for: .failedSetup(.notEnoughSpace(requiredBytes: 224_000_000)))
-        case .downloadNotAvailable: .waiting(for: .failedSetup(.downloadNotAvailable))
+        case .failedSetup: .waiting(for: .failedSetup)
         }
     }
 }
@@ -175,10 +161,10 @@ extension StemsStatusLineRig {
     /// Shows a recording and takes its job to `target`, the way the queue does.
     func showTake(_ name: String = fileName, at target: StemsLineCase) async throws {
         if target == .waiting { try await harness.finalizeNewTake(into: queue) }
-        if let error = target.setupError { try await failSetup(error) }
+        if target == .failedSetup { try await failSetup(.offline) }
         try await showTake(name)
         switch target {
-        case .waiting, .downloadFailed, .noConnection, .notEnoughSpace, .downloadNotAvailable: break
+        case .waiting, .failedSetup: break
         case .making: queue.reportProgress(0.345, for: try begin())
         case .paused, .battery, .lowPower:
             _ = try begin()

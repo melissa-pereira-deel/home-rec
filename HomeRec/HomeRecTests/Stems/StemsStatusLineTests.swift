@@ -31,9 +31,7 @@ struct StemsStatusLineTests {
         #expect(shown.elements.filter { $0.label == "Stems" }.count == 1)
         let line = try #require(shown.line)
         #expect(line.value == target.line.spokenValue)
-        // The tooltip, unless VoiceOver has just read the same.
-        let tooltip = target.line.tooltip ?? ""
-        #expect((line.help ?? "") == (tooltip == target.line.spokenValue ? "" : tooltip))
+        #expect((line.help ?? "") == (target.line.tooltip ?? ""))
         #expect(line.actions.map(\.name) == ["Cancel stems for this recording"])
 
         let above = try #require(shown.showInFinder).frame
@@ -44,8 +42,7 @@ struct StemsStatusLineTests {
         #expect((tryAgain != nil) == target.line.offersTryAgain)
         if let tryAgain {
             // The tooltip of the line must not take this place.
-            #expect(tryAgain.help == (target.setupError == nil ? "Makes stems for this recording again"
-                                                               : "Downloads the model again"))
+            #expect(tryAgain.help == "Makes stems for this recording again")
             #expect(tryAgain.role == NSAccessibility.Role.button.rawValue)
             #expect(tryAgain.frame.height >= 28 && tryAgain.frame.width >= 28)
             #expect(tryAgain.frame.minX >= line.frame.maxX - 0.6)
@@ -242,25 +239,6 @@ struct StemsStatusLineTests {
         await shown.update()
         #expect(shown.line?.value == "Waiting")
         #expect(shown.tryAgainButton == nil)
-        #expect(rig.queue.jobs.count == 1)
-    }
-
-    @Test("Try again after a failed setup downloads the model again, once, and the recording goes on waiting",
-          arguments: StemsSurface.allCases, [StemsLineCase.downloadFailed, .noConnection, .notEnoughSpace])
-    func triesTheSetupAgain(_ surface: StemsSurface, _ target: StemsLineCase) async throws {
-        let rig = try await StemsStatusLineRig()
-        defer { rig.cleanUp() }
-        rig.status.showWindow = { Issue.record("the terms were agreed to a moment ago") }
-        try await rig.showTake(at: target)
-        let shown = await UnseenSurface(surface, rig, stems: rig.status)
-        defer { shown.close() }
-        let button = try #require(shown.tryAgainButton)
-        button.press()
-        button.press()
-        await waitUntil("the second download") { rig.downloader.started == 2 }
-        await shown.update()
-        #expect(rig.downloader.started == 2)
-        #expect(shown.line?.value == "Waiting" && shown.tryAgainButton == nil)
         #expect(rig.queue.jobs.count == 1)
     }
 
