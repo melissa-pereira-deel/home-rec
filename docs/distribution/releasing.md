@@ -269,6 +269,120 @@ If a release ships broken:
 3. Ship the fix as a new release with a higher build number so Sparkle can
    update installations that received the withdrawn release.
 
+### Turning Stems back
+
+Stems is switched off in released builds. This section starts to apply with the
+first release that offers a model. The general steps above stay true; this is
+what they leave out, because Stems puts a second file on people's Macs.
+
+There is **no remote switch**. Home Rec downloads a model and never asks about it
+again. The only thing that can take a model away is an update that the person
+installs.
+
+#### Which of the two ways
+
+| Has a release that offers a model been published? | Do this |
+|---|---|
+| No | Set `isShipping` to `false` in `StemsFeature.swift`, and undo the texts that changed with it. `scripts/check-docs.sh` names each one |
+| Yes, even for an hour | **Withdraw the model**, below. Leave `isShipping` at `true` |
+
+⚠️ **Never go back to `isShipping = false` after a model was offered.** That build
+makes nothing of Stems, its clean-up included (`StemsComposition.make`). The
+model, the list of waiting recordings and the choice "on" all stay on the Mac.
+Stems would then come back on by itself, with the old list, in the next build that
+has it.
+
+#### Withdraw the model
+
+*The owner* decides, publishes and answers mail. *The builder* prepares the change
+and the checks.
+
+1. **Owner: stop new installs.** Do steps 1 and 2 of the rollback above. New
+   people then get the release before this one. **Leave the model's file where it
+   is.** *Minutes, plus the site's deploy.*
+2. **Builder: change the catalog.** In `ModelCatalog.shipped`:
+   - add the model's id to `revokedModelIDs`;
+   - take its entry out of `entries`;
+   - set `recommendedModelID` to `nil`, or to the replacement's id.
+
+   Leaving the entry out is not enough. An installed model that isn't in
+   `revokedModelIDs` stays in use. A replacement needs a **new id**, because an id
+   is withdrawn with all its versions. *About an hour.*
+3. **Builder: write what changed.** The release notes say that Stems was turned
+   off, that waiting recordings won't be split, and that recordings and finished
+   stems are untouched. If there is a replacement, they also say that people have
+   to turn Stems on and agree to the terms again. **Keep** the lines in README,
+   `SECURITY.md` and the Privacy page about the download: older versions can still
+   make it. *Under an hour.*
+4. **Builder: run the checks** in the next table. *One to two hours.*
+5. **Owner: publish** the update with the per-release flow above, all ten steps.
+   *Half a day if everything passes at once; plan for up to three days.*
+6. **Both, from then on:** the id stays in `revokedModelIDs`, and `isShipping` stays
+   `true`, in **every** later release. Some people skip updates, and the first one
+   they do install has to do the clean-up.
+
+The times are estimates, not measurements. After the first rehearsal, replace them
+with what it took.
+
+#### What a person sees
+
+| Who | Sees |
+|---|---|
+| Installs the update, no replacement | "Split into Stems" is gone from the menu, and the Stems panel is gone from Settings. There is **no message in the app**; only the release notes say why. The model's files are deleted |
+| Installs the update, with a replacement | Stems is off. Turning it on asks for the terms and downloads the new model |
+| Had recordings waiting | They are not split. The recordings themselves are untouched |
+| Has finished stems | They stay where they are |
+| Hasn't updated | Nothing changes: the installed model goes on working |
+
+How fast it reaches people: Home Rec looks for updates about once a day, for those
+who allowed it. Others have to choose Check for Updates. An update waits for an open
+recording, but not for a split. The clean-up runs at the first launch after the
+update, once no other copy of Home Rec is open.
+
+*Known limit:* the clean-up runs only on a Mac that can split stems. If the same
+Mac no longer can (Home Rec opened with Rosetta, or a later release that asks for
+more memory or a newer macOS), Stems is hidden and the model isn't used, but its
+files stay until the person deletes them.
+
+#### How to check it
+
+| Check | Passes when |
+|---|---|
+| `ModelManagerLifecycleTests` | `aRevokedModelIsDeletedAtLaunchAndNoLongerOffered` passes, with the rest of the suite |
+| `scripts/check-docs.sh` | Every line under "Stems disclosure" is ok, with `isShipping` at `true` |
+| By hand, on the candidate | On a Mac with the released version, the model installed, Stems on, one finished split and one recording waiting (unplug the charger): install the candidate **over** it and open it once. Then the four lines below |
+
+- `ls ~/Library/Application\ Support/Home\ Rec/Models` no longer lists the id.
+  The folder stays, with a hidden file of the terms that were agreed to.
+- `defaults read com.mdebritto.HomeRec stemsEnabled` prints `0`.
+- In the ••• menu, Report a Problem → Copy Diagnostic Report: under "Stems:" it says
+  `Model: none, unavailable` and `Queue: 0 jobs`. With a replacement, the model line
+  names the new one, `not installed`.
+- The recordings and the finished stems folder are still there, and play.
+
+After publishing, the owner does the same with the update installed through
+**Check for Updates**, not from the DMG.
+
+#### Two rules that no test can guard
+
+The address, size and hash of a model are compiled into every version that offered
+it. The file is on a host, where no test of ours looks.
+
+1. **Never replace a file at an address that shipped.** Older versions check the
+   file against the hash they know, so for them every download would fail from then
+   on. A changed model gets a new address and a new id.
+2. **Never take a file down before an update withdraws the model**, unless there is
+   no choice. Deleting the release, its tag or its repository, or making the
+   repository private, takes the file down too.
+
+If there is no choice, such as a legal demand with a deadline, take the file down
+first and go through the steps above at once. Taking it down stops new downloads and
+nothing else: people see "Download not available" and "Check for an update to Home
+Rec.", and that sentence is true only when the update exists. Models that are already
+installed go on working. A host may take the file down itself, and may leave about
+one business day to act. When a rights holder writes, the owner answers within one
+business day.
+
 ## Notes
 
 - The build script is idempotent. Re-running overwrites `dist/`. To preserve a
