@@ -7,10 +7,11 @@
 //
 //  Pass 1 reads the mix once for whole-track statistics (Demucs normalises the
 //  whole track by its mono mean and standard deviation before cutting it into
-//  segments; another family may want it at a set loudness). Pass 2 reads it again and runs the model one segment per pull,
-//  overlap-adding the segments into a ring that is emptied as fast as segments
-//  finalise it. The work itself lives in `CoreMLSeparationJob`; this actor owns
-//  one job at a time and the busy rule around it.
+//  segments; another family may want it at a set loudness). Pass 2 reads it
+//  again and runs the model one segment per pull, overlap-adding the segments
+//  into a ring that is emptied as fast as segments finalise it. The work itself
+//  lives in `CoreMLSeparationJob`; this actor owns one job at a time and the
+//  busy rule around it.
 //
 //  Why an actor on its own serial queue (review ruling #7): a segment is
 //  seconds of STFT, Core ML and overlap-add work. On the cooperative pool that
@@ -210,10 +211,10 @@ extension CoreMLSeparationEngine {
         var modelLoads = 0
         /// Predictions started, retries included.
         var predictions = 0
-        var segmentsCompleted = 0
         /// Outputs that Core ML returned in arrays of its own, so that they had
         /// to be copied in: every one for a staged model, none otherwise.
         var outputCopies = 0
+        var segmentsCompleted = 0
         var segmentCount = 0
         /// Frames of every stem delivered in blocks.
         var framesDelivered: Int64 = 0
