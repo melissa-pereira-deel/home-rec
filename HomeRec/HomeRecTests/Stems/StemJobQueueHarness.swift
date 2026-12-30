@@ -14,6 +14,7 @@
 
 import Testing
 import Foundation
+import OSLog
 import AVFoundation
 @testable import HomeRec
 
@@ -21,13 +22,15 @@ import AVFoundation
 /// threads, so its state is behind a lock. `hold()` makes identity reads
 /// (and the sweep of listed folders) wait, as a hung network volume would, until `release()`; `holdHeaders()`
 /// does the same to header reads alone, as a file iCloud has evicted would,
-/// whose `stat` answers at once and whose contents don't. A call on the
+/// whose `stat` answers at once and whose contents don't, and `holdSweeps()` to
+/// the listing of folders, as an unanswered request for access does. A call on the
 /// main thread never waits; it is counted, so a test can fail on it instead
 /// of hanging the test host.
 nonisolated final class FileSystemProbe: @unchecked Sendable {
     private let condition = NSCondition()
     private var held = false
     private var headersHeld = false
+    private var sweepsHeld = false
     private var identityReads = 0
     private var headerReads = 0
     private var unfinalized: Set<String> = []
@@ -62,11 +65,13 @@ nonisolated final class FileSystemProbe: @unchecked Sendable {
 
     func hold() { condition.withLock { held = true } }
     func holdHeaders() { condition.withLock { headersHeld = true } }
+    func holdSweeps() { condition.withLock { sweepsHeld = true } }
 
     func release() {
         condition.withLock {
             held = false
             headersHeld = false
+            sweepsHeld = false
             condition.broadcast()
         }
     }
@@ -134,8 +139,9 @@ nonisolated final class FileSystemProbe: @unchecked Sendable {
             },
             sweep: { [self] directories, excluding in
                 condition.withLock {
-                    _ = noteCall()
+                    let isOnMain = noteCall()
                     sweepCalls.append((directories, excluding))
+                    if !isOnMain { while sweepsHeld { condition.wait() } }
                 }
                 if usesLiveSweep { StemQueueFileSystem.live.sweep(directories, excluding) }
             },
@@ -164,6 +170,7 @@ final class StemJobQueueHarness {
     let saveDirectory: URL
     let stemsDirectory: URL
     let probe: FileSystemProbe
+    private let started = Date()
 
     var modelInstalled = true
     var modelReady = true
@@ -198,7 +205,7 @@ final class StemJobQueueHarness {
     /// work, say) must fail an expectation, not crash the test host.
     func dependencies() -> StemJobQueue.Dependencies {
         StemJobQueue.Dependencies(
-            isModelInstalled: { [weak self] in self?.modelInstalled ?? false },
+            isModelInstalledOrOnItsWay: { [weak self] in self?.modelInstalled ?? false },
             isModelReady: { [weak self] in self?.modelReady ?? false },
             sessionURL: { [weak self] in self?.sessionURL },
             recoveredPaths: { [weak self] in self?.recoveredPaths ?? [] },
@@ -276,6 +283,14 @@ final class StemJobQueueHarness {
             try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: url.path)
         }
         return url.standardizedFileURL
+    }
+
+    /// The stems lines this process has logged about a job since the test began.
+    func logLines(about job: UUID) throws -> [String] {
+        let store = try OSLogStore(scope: .currentProcessIdentifier)
+        return try store.getEntries(at: store.position(date: started))
+            .compactMap { ($0 as? OSLogEntryLog)?.composedMessage }
+            .filter { $0.contains(StemsLogEvent.id(job)) }
     }
 
     func exists(_ url: URL) -> Bool {

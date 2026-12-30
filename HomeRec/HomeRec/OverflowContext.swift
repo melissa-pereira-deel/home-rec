@@ -51,7 +51,9 @@ struct OverflowContext: Sendable, Equatable {
     /// genuinely means no microphones.
     var inputDevices: [InputDeviceInfo] = []
 
-    /// Remembered name for a selected device that is no longer connected.
+    /// The selected device's name, remembered from when it was last connected.
+    /// `nil` if it was never seen. Only read when the device is missing from
+    /// `inputDevices`.
     var selectedMicName: String?
 
     /// Whether an update may be installed right now (BL-034).
@@ -75,6 +77,10 @@ struct OverflowContext: Sendable, Equatable {
     /// The same launch snapshot used to preflight Sparkle (BL-148a).
     var installLocation: InstallLocation = .applications
 
+    /// The Stems row, or nil where nothing of Stems may show. The menu is then
+    /// the same as without the feature.
+    var stems: StemsMenuSnapshot?
+
     init(
         selectedSource: AudioSource = .systemAll,
         allowsCaptureSourceChange: Bool = true,
@@ -85,8 +91,10 @@ struct OverflowContext: Sendable, Equatable {
         selectedMicName: String? = nil,
         allowsUpdateInstall: Bool = true,
         updaterIsUsable: Bool = true,
-        installLocation: InstallLocation = .applications
+        installLocation: InstallLocation = .applications,
+        stems: StemsMenuSnapshot? = nil
     ) {
+        self.stems = stems
         self.installLocation = installLocation
         self.updaterIsUsable = updaterIsUsable
         self.selectedSource = selectedSource

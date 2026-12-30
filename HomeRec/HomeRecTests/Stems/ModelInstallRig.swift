@@ -124,6 +124,7 @@ final class StateLog {
         var result: [String] = []
         for state in states {
             let name = switch state {
+            case .waitingForRecording: "waiting"
             case .downloading: "downloading"
             case .preparing: "preparing"
             case .installed: "installed"
@@ -142,6 +143,10 @@ final class ModelInstallRig {
     let harness: DownloadHarness
     let spy = InstallSpy()
     let takeGate: CurrentValueSubject<Bool, Never>
+    /// Whether no recording's file is open, for the start of a download. Apart
+    /// from `takeGate`, which holds the steps after it: most tests of those
+    /// begin with a download that isn't in question.
+    let downloadGate = CurrentValueSubject<Bool, Never>(true)
     let center = NotificationCenter()
     let clock = ManualPollClock()
     /// No delays unless a test is about them; the clock above never moves by
@@ -179,6 +184,7 @@ final class ModelInstallRig {
             notificationCenter: center, wantsModel: wantsModel, policy: policy, clock: clock, uptime: { [clock] in clock.now },
             isModelInUse: { [weak self] in self?.isModelInUse ?? false })
         manager.bind(recordingGate: takeGate.eraseToAnyPublisher())
+        manager.bind(downloadGate: downloadGate.eraseToAnyPublisher(), isQuitting: { false })
         return manager
     }
 
@@ -207,7 +213,7 @@ final class ModelInstallRig {
         let manager = manager ?? self.manager!
         await waitUntil("the install to end", timeout: Self.coreMLTimeout) {
             switch manager.state {
-            case .downloading, .preparing: false
+            case .waitingForRecording, .downloading, .preparing: false
             default: true
             }
         }

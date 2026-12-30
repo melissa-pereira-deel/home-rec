@@ -72,6 +72,8 @@ struct OverflowSubmenu: Identifiable {
     /// Folds the current selection into the row — "Ableton Live" rather than
     /// "App" — so the root answers "what am I recording?" without opening it.
     let title: String
+    /// Shown on hover in the AppKit menu, as on `OverflowAction`.
+    let toolTip: String?
     let isChecked: Bool
     let isEnabled: Bool
     let isSourceRow: Bool
@@ -83,6 +85,7 @@ struct OverflowSubmenu: Identifiable {
     init(
         id: String,
         title: String,
+        toolTip: String? = nil,
         isChecked: Bool = false,
         isEnabled: Bool = true,
         isSourceRow: Bool = true,
@@ -90,6 +93,7 @@ struct OverflowSubmenu: Identifiable {
     ) {
         self.id = id
         self.title = title
+        self.toolTip = toolTip
         self.isChecked = isChecked
         self.isEnabled = isEnabled
         self.isSourceRow = isSourceRow
@@ -136,8 +140,14 @@ enum OverflowMenu {
     /// A pure function of the snapshot: same context in, same rows out, no I/O.
     /// That is what lets the whole menu — including sections BL-130 and BL-131
     /// will add — be tested without AppKit, a live status item, or permission.
-    static func entries(_ context: OverflowContext) -> [OverflowEntry] {
-        captureSourceEntries(context) + appActionEntries(context)
+    ///
+    /// - Parameter onStems: carries out a click on a Stems row. Handed in, and
+    ///   not one more static (TD-010).
+    static func entries(
+        _ context: OverflowContext,
+        onStems: @escaping @MainActor (StemsMenuClick) -> Void = { _ in }
+    ) -> [OverflowEntry] {
+        captureSourceEntries(context) + stemsEntries(context, onClick: onStems) + appActionEntries(context)
     }
 
     /// The capture-source section, or nothing at all.
@@ -151,19 +161,32 @@ enum OverflowMenu {
     static func captureSourceEntries(_ context: OverflowContext) -> [OverflowEntry] {
         guard context.allowsCaptureSourceChange else { return [] }
 
-        return [
-            .sectionHeader("Capture Source"),
-            .action(OverflowAction(
+        return [.sectionHeader("Capture Source")]
+            + AudioSourceKind.allCases.map { sourceRow(for: $0, context) }
+            + [.separator]
+    }
+
+    /// The root row for one kind of source (BL-153).
+    ///
+    /// ⚠️ Exhaustive switch with **no `default`** on purpose, like
+    /// `AudioSource.kind`: a new kind must fail to compile until it has a row.
+    /// The rows used to be a written-out list, so a new kind would have been
+    /// recordable and never offered.
+    private static func sourceRow(for kind: AudioSourceKind, _ context: OverflowContext) -> OverflowEntry {
+        switch kind {
+        case .systemAll:
+            return .action(OverflowAction(
                 id: "sourceSystemAll",
                 title: "All System Audio",
                 isChecked: context.selectedSource == .systemAll,
                 isSourceRow: true,
                 perform: { onSelectSource(.systemAll) }
-            )),
-            .submenu(perAppSubmenu(context)),
-            .submenu(microphoneSubmenu(context)),
-            .separator
-        ]
+            ))
+        case .app:
+            return .submenu(perAppSubmenu(context))
+        case .microphone:
+            return .submenu(microphoneSubmenu(context))
+        }
     }
 
     /// The microphone root row (BL-130).
@@ -500,12 +523,15 @@ extension OverflowMenu {
     /// and once as a SwiftUI `Menu`, and parity between them was an assertion.
     /// It is now an identity.
     static func makeNSMenu() -> NSMenu {
-        makeNSMenu(OverflowContext())
+        makeNSMenu(OverflowContext(), onStems: { _ in })
     }
 
-    static func makeNSMenu(_ context: OverflowContext) -> NSMenu {
+    static func makeNSMenu(
+        _ context: OverflowContext,
+        onStems: @escaping @MainActor (StemsMenuClick) -> Void
+    ) -> NSMenu {
         let menu = NSMenu()
-        populate(menu, with: entries(context))
+        populate(menu, with: entries(context, onStems: onStems))
         return menu
     }
 
@@ -535,6 +561,7 @@ extension OverflowMenu {
 
             case .submenu(let submenu):
                 let item = NSMenuItem(title: submenu.title, action: nil, keyEquivalent: "")
+                item.toolTip = submenu.toolTip
                 item.state = submenu.isChecked ? .on : .off
                 item.isEnabled = submenu.isEnabled
                 // Carries the builder's stable id, so a caller can find this row
@@ -570,9 +597,23 @@ extension OverflowMenu {
     }
 }
 
-// MARK: - The popover's "•••" affordance
+// MARK: - The "•••" affordance
 
-/// Pops the same `NSMenu` the status item's right-click does.
+/// Where the menu opens relative to the "•••" button (BL-142a).
+nonisolated enum OverflowMenuPlacement {
+
+    /// Space between the button and the menu.
+    static let gap: CGFloat = 4
+
+    /// The menu's top-left corner, in the coordinates of the view whose bounds
+    /// these are: left edges aligned, `gap` below. "Below" is down the screen
+    /// either way, which is a larger y only in a flipped view.
+    static func menuOrigin(below bounds: CGRect, isFlipped: Bool) -> CGPoint {
+        CGPoint(x: bounds.minX, y: isFlipped ? bounds.maxY + gap : bounds.minY - gap)
+    }
+}
+
+/// Pops the same `NSMenu` the status item's right-click does, under the button.
 ///
 /// ⚠️ This deliberately is **not** a SwiftUI `Menu`. SwiftUI evaluates a
 /// `Menu`'s content ViewBuilder **eagerly** — measured: the closure body runs
@@ -583,15 +624,18 @@ extension OverflowMenu {
 /// its action keeps enumeration behind a real click.
 struct OverflowMenuButton: View {
 
+    /// Opens a menu at a point in a view and answers whether a row was chosen.
+    /// Tests replace it: a real menu takes over the screen until dismissed.
+    var popUp: @MainActor (NSMenu, CGPoint, NSView) -> Bool = { menu, point, view in
+        menu.popUp(positioning: nil, at: point, in: view)
+    }
+
+    @State private var anchor = OverflowMenuAnchor()
+    @FocusState private var hasKeyboardFocus: Bool
+    @AccessibilityFocusState private var hasAccessibilityFocus: Bool
+
     var body: some View {
-        Button {
-            // Built in the action, never in the view body: that timing is the
-            // whole point of this type.
-            let menu = OverflowMenu.makeConfiguredMenu()
-            // Screen coordinates: passing `in: nil` avoids needing a host view,
-            // which SwiftUI does not hand out.
-            menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
-        } label: {
+        Button(action: openMenu) {
             Image(systemName: "ellipsis")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundColor(.secondary)
@@ -601,7 +645,59 @@ struct OverflowMenuButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .background(OverflowMenuAnchorView(anchor: anchor).accessibilityHidden(true))
+        .focused($hasKeyboardFocus)
+        .accessibilityFocused($hasAccessibilityFocus)
         .help("More options")
         .accessibilityLabel("More options")
+    }
+
+    /// Placed by the button, never by the pointer: from the keyboard or
+    /// VoiceOver the pointer can be anywhere, including another display.
+    private func openMenu() {
+        guard let view = anchor.view, view.window != nil else { return }
+        let hadKeyboardFocus = hasKeyboardFocus
+        let hadAccessibilityFocus = hasAccessibilityFocus
+
+        // Built in the action, never in the view body: that timing is the
+        // whole point of this type.
+        let choseRow = popUp(
+            OverflowMenu.makeConfiguredMenu(),
+            OverflowMenuPlacement.menuOrigin(below: view.bounds, isFlipped: view.isFlipped),
+            view
+        )
+
+        // Esc puts the user back where they were. Only what the button already
+        // had: taking focus after a mouse click would draw a ring nobody asked
+        // for, and a chosen row may have opened a window that needs it.
+        guard !choseRow else { return }
+        if hadKeyboardFocus { hasKeyboardFocus = true }
+        if hadAccessibilityFocus { hasAccessibilityFocus = true }
+    }
+}
+
+/// Holds the AppKit view behind the button. SwiftUI doesn't hand out host views,
+/// and `NSMenu` can only be placed against one.
+@MainActor
+private final class OverflowMenuAnchor {
+    weak var view: NSView?
+}
+
+private struct OverflowMenuAnchorView: NSViewRepresentable {
+    let anchor: OverflowMenuAnchor
+
+    func makeNSView(context: Context) -> NSView {
+        let view = ClickThroughView()
+        anchor.view = view
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        anchor.view = nsView
+    }
+
+    /// Only marks a place; clicks belong to the button in front of it.
+    private final class ClickThroughView: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
 }

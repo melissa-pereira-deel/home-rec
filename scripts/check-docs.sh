@@ -306,6 +306,31 @@ else
   printf '%s\n' "$banned_hits" | sed 's/^/      /'
 fi
 
+# The words of the first Stems design. A test can only look at the constants it
+# names, so one that came back under a new name would go unseen. Whole string
+# literals, up to the number where they have one: "Download \(" may not come back,
+# and the button that agrees to the terms may still be called Download.
+#
+# This reads StemsCopy.swift only. A word written straight into a view or a menu
+# is not seen here.
+stems_copy=HomeRec/HomeRec/Stems/StemsCopy.swift
+stems_removed_copy=(
+  '"stems"' '"On"' '"Splits each new recording into vocals, drums, bass and other, on this Mac."'
+  '"Read the terms"' '"setting up…"' '"download failed"' '"no connection"' '"not enough space"'
+  '"downloading \(' "\"Another recording's stems are being made first.\"" '"Cancel download"'
+  '"Off. Download available' '"Download \(' 'from the next recording'
+)
+removed_args=()
+for phrase in "${stems_removed_copy[@]}"; do removed_args+=(-e "$phrase"); done
+if [ ! -f "$stems_copy" ]; then
+  bad "$stems_copy is missing; the removed Stems words cannot be looked for"
+elif removed_hits=$(grep -HnF "${removed_args[@]}" "$stems_copy"); then
+  bad "Removed Stems words are back:"
+  printf '%s\n' "$removed_hits" | sed 's/^/      /'
+else
+  ok "None of the first Stems design's words are back in StemsCopy.swift"
+fi
+
 # describes_stems: prints each sentence on stdin that describes splitting audio
 # into its instruments, whatever it calls the feature. Both halves must be in
 # one sentence, because each alone is ordinary recorder talk ("isolate a running

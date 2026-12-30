@@ -103,7 +103,7 @@ struct SettingsPopoverContent: View {
     static func accessibilityHint(stems: StemsSettingsStatus?) -> String {
         switch stems {
         case nil, .hidden: "Recording format and save location"
-        case .notKnownYet, .off, .consent, .on: "Recording format and stems"
+        case .notKnownYet, .off, .on: "Recording format and stems"
         }
     }
 }

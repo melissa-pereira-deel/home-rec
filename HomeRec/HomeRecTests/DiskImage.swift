@@ -82,6 +82,10 @@ struct DiskImage {
     /// One try, for a test of what the app does when macOS asks.
     func ejectAtFirstTry() async throws { try await Self.hdiutil("detach", volume.path) }
 
+    /// Pulled out without asking: whatever is open on it can't be written to
+    /// from here on.
+    func pullOut() async throws { try await Self.hdiutil("detach", "-force", volume.path) }
+
     private var isMounted: Bool {
         var volumeInfo = stat(), parentInfo = stat()
         guard lstat(volume.path, &volumeInfo) == 0,

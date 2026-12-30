@@ -4,8 +4,7 @@
 //
 //  Every word the stems feature shows or speaks, in one place.
 //
-//  Settings writes its status in lowercase, like the rest of that popover; the
-//  line under a recording uses sentence case, like the filename above it.
+//  Sentence case everywhere, and "license", as Apple spells it in English.
 //
 //  Numbers. The app is in English whatever the Mac's language is, and a size
 //  formatted for the user's region would put "84,3 MB" in an English sentence.
@@ -16,30 +15,75 @@ import Foundation
 
 nonisolated enum StemsCopy {
 
-    // MARK: Settings
+    // MARK: The panel, in Settings and in the window
 
-    static let settingsLabel = "stems"
+    /// The menu's. The panel has a switch, which the system names.
     static let off = "Off"
-    static let on = "On"
-    static let onTooltip = "Microphone recordings and recordings under 10 seconds aren't split."
 
-    static let consent = "Splits each new recording into vocals, drums, bass and other, on this Mac."
-    static let readTheTerms = "Read the terms"
-    static let settingUp = "setting up…"
-    static let downloadFailed = "download failed"
-    static let noConnection = "no connection"
-    static let notEnoughSpace = "not enough space"
+    /// Also the switch's spoken name.
+    static let panelLabel = "Split new recordings into stems"
+    /// Also the tooltip of the menu's row.
+    static let addsFiles = "Adds 4 files: vocals, drums, bass, other."
+    /// Before the first download only. Afterwards it is in the switch's tooltip.
+    static let noMicrophoneRecordings = "Microphone recordings aren't split."
+    static let setUp = "Set up…"
+    static let switchTooltip = "Microphone recordings and recordings under 10 seconds aren't split."
+    static let stopsDownloadTooltip = "Turning this off stops the download."
+
+    /// What the button that agrees to the terms says before the size.
+    /// Provisional: the owner may still make it "Download". This line is the
+    /// only place, for the name that is shown and the one that is spoken.
+    private static let agree = "Agree and Download"
+    static func download(bytes: Int64) -> String { "\(agree) \(size(bytes))" }
+    static func spokenDownload(bytes: Int64) -> String {
+        "\(agree.prefix(1))\(agree.dropFirst().lowercased()) \(spokenSize(bytes))"
+    }
+    static let notNow = "Not now"
+
+    /// Before the download and while it is on: the same model, the same words.
+    static func credit(model: String, publisher: String) -> String { "\(model) by \(publisher)" }
+    static func runsHere(trainingData: String) -> String { "Runs on this Mac. Learned from \(trainingData)." }
+    static func licenseLink(_ license: String) -> String { "\(license), stated by the publisher" }
+    static let terms = "Terms"
+
+    /// Shown and spoken, and in the menu.
+    static let downloadsAfterRecording = "Downloads after this recording"
+    static func downloading(_ percent: StemsPercent) -> String { "Downloading \(percent.value)%" }
+    /// Also in the menu.
+    static let settingUp = "Setting up…"
+    /// Shown and spoken.
+    static let downloadFailed = "Download failed"
+    static let noConnection = "No connection"
+    static let notEnoughSpace = "Not enough space"
+    static func notEnoughSpaceTooltip(requiredBytes: Int64) -> String {
+        "Stems need \(size(requiredBytes)) free, plus room for your next recording."
+    }
     /// Shown and spoken.
     static let downloadNotAvailable = "Download not available"
+    static let downloadNotAvailableTooltip = "Check for an update to Home Rec."
+    /// Also on the line under a recording.
     static let tryAgain = "Try again"
 
-    static func download(bytes: Int64) -> String { "Download \(size(bytes))" }
-    static func downloading(_ percent: StemsPercent) -> String { "downloading \(percent.value)%" }
+    static let keepOn = "Keep on"
+    static let turnOff = "Turn off"
+
+    /// The Off question, in two sentences.
+    static func notSplitYet(_ count: Int) -> String {
+        count == 1 ? "1 recording isn't split yet." : "\(count) recordings aren't split yet."
+    }
+    static func lostByTurningOff(_ count: Int) -> String {
+        "If you turn this off, \(count == 1 ? "it" : "they") can't be split later."
+    }
+
+    static func spokenTurnOffHint(_ count: Int) -> String {
+        "\(count == 1 ? "1 recording" : "\(count) recordings") won't be split, now or later."
+    }
 
     // MARK: The line under a recording
 
     static let waiting = "Stems waiting"
-    static let waitingTooltip = "Another recording's stems are being made first."
+    static let waitingTooltip = "Splitting another recording first."
+    static let waitingForSetupTooltip = "Stems start when setup is finished."
     static let pausedOnBattery = "Stems paused on battery"
     static let pausedOnBatteryTooltip = "Stems start again when your Mac is plugged in."
     static let pausedInLowPowerMode = "Stems paused in Low Power Mode"
@@ -57,17 +101,15 @@ nonisolated enum StemsCopy {
 
     // MARK: VoiceOver
 
-    /// Both parts have this label; what differs is the value.
+    /// Of the panel, the window and the line.
     static let spokenLabel = "Stems"
-    static let spokenCancelDownload = "Cancel download"
     static let spokenCancelStems = "Cancel stems for this recording"
-    static let spokenReadTheTermsHint = "Opens in your browser"
+    static let spokenLinkHint = "Opens in your browser"
     static let spokenTryDownloadAgainHint = "Downloads the model again"
     static let spokenTryStemsAgainHint = "Makes stems for this recording again"
     static let spokenSaved = "Stems saved"
 
     static let spokenSettingUp = "Setting up"
-    static let spokenDownloadFailed = "Download failed"
     static let spokenNoConnection = "No internet connection"
     static let spokenNotEnoughSpace = "Not enough disk space"
     static let spokenWaiting = "Waiting"
@@ -76,8 +118,6 @@ nonisolated enum StemsCopy {
     static let spokenPaused = "Paused"
     static let spokenFailed = "Failed"
 
-    static func spokenDownload(bytes: Int64) -> String { "Download \(spokenSize(bytes))" }
-    static func spokenDownloadAvailable(bytes: Int64) -> String { "Off. Download available, \(spokenSize(bytes))" }
     static func spokenDownloading(_ percent: StemsPercent) -> String { "Downloading, \(spokenPercent(percent))" }
 
     /// In steps of ten, so that VoiceOver doesn't read out every percent.
@@ -116,4 +156,25 @@ nonisolated struct StemsPercent: Equatable, Sendable {
     init(received: Int64, total: Int64) {
         self.init(fraction: Double(received) / Double(total))
     }
+}
+
+// MARK: - The ••• menu
+
+/// The menu's own words, in title case like its other rows. A title that ends
+/// in "…" opens the small window. The words it shares with the panel are above.
+nonisolated extension StemsCopy {
+    static let menuTitle = "Split into Stems"
+    static let menuTitleDownloadFailed = "Split into Stems (download failed)"
+    static let menuTitleNoConnection = "Split into Stems (no connection)"
+    static let menuTitleNotEnoughSpace = "Split into Stems (not enough space)"
+    static let menuTitleDownloadNotAvailable = "Split into Stems (download not available)"
+
+    static let menuOffAsks = "Off…"
+    static let menuNewRecordings = "New Recordings"
+    static let menuNewRecordingsAsks = "New Recordings…"
+    static let menuTryAgain = "Try Again"
+    static let menuTryAgainAsks = "Try Again…"
+
+    static let menuDownloading = "Downloading…"
+    static let menuNotKnownYet = "Checking whether a model is on this Mac."
 }
