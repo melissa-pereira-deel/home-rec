@@ -145,6 +145,32 @@ struct StemQueueFileReadTests {
         #expect(try Data(contentsOf: asideFile(h)) == before)
     }
 
+    @Test("Off forgets the jobs of a file that couldn't be read, also for the next launch", arguments: ["during the tries", "after them"])
+    func offForgetsUnreadJobs(when: String) async throws {
+        let (h, _) = try await harnessWithAJob()
+        defer { h.cleanUp() }
+        let before = try Data(contentsOf: h.queueFileURL)
+        try setReadable(false, h.queueFileURL)
+        let queue = h.makeQueue()
+        let reading = Task { await queue.load() }
+        func offAndOnAgain() {
+            queue.setEnabled(false)
+            queue.setEnabled(true)
+        }
+        while !queue.hasReadFile {
+            await waitUntil("a wait, or the end of them") { h.clock.sleeperCount == 1 || queue.hasReadFile }
+            if when == "during the tries" { offAndOnAgain() }
+            h.clock.advance(by: 1)
+        }
+        await reading.value
+        if when == "after them" { offAndOnAgain() }
+        await queue.waitUntilSettled()
+
+        for file in [h.queueFileURL, asideFile(h)] where h.exists(file) { try setReadable(true, file) }
+        #expect(await h.makeLoadedQueue().jobs.isEmpty)
+        #expect(try Data(contentsOf: asideFile(h)) == before)
+    }
+
     @Test("A broken file is moved aside at once, with no other try")
     func brokenIsKept() async throws {
         let h = try StemJobQueueHarness()

@@ -292,6 +292,9 @@ final class StemJobQueue: ObservableObject {
     private(set) var isLoaded = false
     /// The launch's look at all that is under way.
     var isCheckingJobs: Bool { loadStarted && !isLoaded }
+    /// `queue.json` could not be read, and nothing has been written since. It
+    /// may be readable at the next launch, with its jobs.
+    private var hasUnreadJobs = false
     /// Jobs from the file whose takes are still to be looked at.
     private var uncheckedJobIDs: Set<UUID> = []
     /// `queue.json` came from a newer version. This process then behaves as
@@ -668,7 +671,10 @@ final class StemJobQueue: ObservableObject {
             jobs.removeAll()
             return
         }
-        var dirty = file.result == .corrupt
+        // Off, at any time until now, forgets the jobs of an unread file too.
+        // Writing moves it aside.
+        var dirty = file.result == .corrupt || (file.result == .unreadable && file.wasOff)
+        hasUnreadJobs = file.result == .unreadable
         var restored = file.contents?.jobs ?? []
         // Anything recorded since launch is newer than the file.
         if lastOutcome == nil { lastOutcome = file.contents?.lastOutcome }
@@ -1094,6 +1100,7 @@ final class StemJobQueue: ObservableObject {
     /// when the file belongs to a newer version.
     private func persist() {
         guard hasReadFile, !isLockedByNewerVersion else { return }
+        hasUnreadJobs = false
         store.scheduleSave(snapshot)
     }
 
@@ -1153,7 +1160,7 @@ final class StemJobQueue: ObservableObject {
     }
 
     private func removeUnfinishedJobs(reason: String) {
-        guard currentAttempt != nil || !unfinishedJobs.isEmpty else { return }
+        guard currentAttempt != nil || !unfinishedJobs.isEmpty || hasUnreadJobs else { return }
         let attempt = takeCurrentAttempt()
         let cancelled = Self.takeUnfinished(from: &jobs).filter { $0.phase == .queued }
         if !cancelled.isEmpty {
