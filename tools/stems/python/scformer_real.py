@@ -385,6 +385,8 @@ def cmd_app_references(args) -> int:
     clicked = loudness.around(song * np.float32(0.1), 0.5)
     clicked.clicks = ((clicked.start // 2, 220),)
     tracks += [(name, rec.read(0, rec.total)) for name, rec in (("silence_around", around), ("click_before", clicked))]
+    # Shorter than one segment.
+    tracks.append(("short", tracks[3][1][:, :3 * SAMPLE_RATE]))
     for name, wav in tracks:
         if args.only and name not in args.only.split(","):
             continue
