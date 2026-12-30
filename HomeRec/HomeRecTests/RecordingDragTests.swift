@@ -72,6 +72,29 @@ struct RecordingDragTests {
         #expect(!take.isSameFile(as: FileIdentity(fileNumber: 8, creationDate: Date(timeIntervalSince1970: 1e30))))
     }
 
+    /// The date that `FileManager` gives is rounded twice on its way to a second.
+    @Test("A real file is itself at every creation time that rounds into the next second")
+    func roundedBirthTimeOnDisk() throws {
+        let folder = try Folder()
+        defer { folder.remove() }
+        try Data([1]).write(to: folder.take)
+        let seconds = 1_798_593_671
+        var rounded = 0, refused: [Int] = []
+        for nanos in 999_999_800...999_999_999 {
+            var list = attrlist()
+            list.bitmapcount = u_short(ATTR_BIT_MAP_COUNT)
+            list.commonattr = attrgroup_t(bitPattern: ATTR_CMN_CRTIME)
+            var created = timespec(tv_sec: seconds, tv_nsec: nanos)
+            try #require(setattrlist(folder.take.path, &list, &created, MemoryLayout<timespec>.size, 0) == 0)
+            let take = try #require(RecordingDrag(url: folder.take))
+            let identity = try #require(FileIdentity(atPath: folder.take.path))
+            if try #require(identity.creationDate).timeIntervalSince1970 >= Double(seconds + 1) { rounded += 1 }
+            if !take.isSameFile(as: identity) { refused.append(nanos) }
+        }
+        #expect(rounded > 0, "this drive keeps creation times less exactly, so nothing was tried")
+        #expect(refused.isEmpty, "refused \(refused.count) of \(rounded): \(refused)")
+    }
+
     @Test("The last recording is remembered when its drive comes back with another device number")
     func reconnectedDrive() throws {
         let folder = try Folder()
