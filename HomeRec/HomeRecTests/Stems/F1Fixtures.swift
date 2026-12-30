@@ -130,7 +130,7 @@ enum F1Fixtures {
 
     /// Synchronized folders copy the fixtures flat into the test bundle's resources;
     /// fall back to the source tree so a run outside the bundle still finds them.
-    private static func url(of file: String) throws -> URL {
+    static func url(of file: String) throws -> URL {
         let name = (file as NSString).deletingPathExtension
         let ext = (file as NSString).pathExtension
         if let bundled = Bundle(for: BundleToken.self).url(forResource: name, withExtension: ext) {

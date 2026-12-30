@@ -1,4 +1,4 @@
-//  COPIED VERBATIM from HomeRec/HomeRec/Stems/HTDemucsSpectrogram.swift at 0189f02 (BL-189a2).
+//  COPIED VERBATIM from HomeRec/HomeRec/Stems/HTDemucsSpectrogram.swift at 43ed576 (BL-189n2).
 //  The spike is a separate SwiftPM package so it never touches the app's
 //  Xcode project; it copies rather than imports. Do not edit here: if the
 //  app's version changes, re-copy it.
@@ -43,7 +43,7 @@ import Foundation
 /// Explicitly `nonisolated`: the app target builds with
 /// `SWIFT_DEFAULT_ACTOR_ISOLATION = MainActor`, and this runs inside the engine
 /// actor, never on the main actor.
-nonisolated final class HTDemucsSpectrogram {
+nonisolated final class HTDemucsSpectrogram: SegmentSpectrogram {
 
     let config: SpectrogramConfig
 

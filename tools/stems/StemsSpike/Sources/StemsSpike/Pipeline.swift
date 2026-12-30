@@ -33,6 +33,10 @@ struct PipelineOptions: Codable, Sendable {
     var windowMinutes: Double
     /// Megabytes deliberately allocated, touched and kept per segment: the slope metric's own control.
     var leakMBPerSegment: Double
+    /// Replaces the overlap in the model's metadata.
+    var overlap: Double?
+    /// Replaces the whole-track level in the model's metadata.
+    var targetRMSDBFS: Double?
 }
 
 struct StemClip: Codable, Sendable {
@@ -64,6 +68,7 @@ struct WindowStat: Codable, Sendable {
 
 struct PipelineResult: Codable, Sendable {
     var options: PipelineOptions
+    var geometry: ModelGeometry
     var conditionsBefore: Conditions
     var conditionsAfter: Conditions
     var modelLoadSeconds: Double
@@ -94,13 +99,15 @@ struct PipelineResult: Codable, Sendable {
 /// the overlapping part of consecutive windows is synthesised once.
 nonisolated final class TrackSource {
     let music: SyntheticMusic
+    let track: LoadedTrack?
     let totalFrames: Int
     private let pageSize: Int
     private var pages: [Int: (UnsafeMutablePointer<Float>, UnsafeMutablePointer<Float>)] = [:]
     private(set) var synthesisSeconds = 0.0
 
-    init(music: SyntheticMusic, totalFrames: Int, pageSize: Int) {
+    init(music: SyntheticMusic, track: LoadedTrack?, totalFrames: Int, pageSize: Int) {
         self.music = music
+        self.track = track
         self.totalFrames = totalFrames
         self.pageSize = pageSize
     }
@@ -136,7 +143,12 @@ nonisolated final class TrackSource {
         l.initialize(repeating: 0, count: pageSize)
         r.initialize(repeating: 0, count: pageSize)
         let t0 = monotonicSeconds()
-        music.render(start: start, count: n, left: l, right: r)
+        if let track {
+            track.left.withUnsafeBufferPointer { l.update(from: $0.baseAddress! + start, count: n) }
+            track.right.withUnsafeBufferPointer { r.update(from: $0.baseAddress! + start, count: n) }
+        } else {
+            music.render(start: start, count: n, left: l, right: r)
+        }
         synthesisSeconds += monotonicSeconds() - t0
         pages[index] = (l, r)
         return (l, r)
@@ -147,17 +159,24 @@ nonisolated final class TrackSource {
 /// window's own statistics (fine for timing and determinism, where only
 /// realistic magnitudes matter), and its STFT.
 final class SegmentInputMaker {
-    let spectrogram: HTDemucsSpectrogram
+    let spectrogram: any SegmentSpectrogram
+    let normalises: Bool
     let music: SyntheticMusic
 
-    init(master: SyntheticMusic.Master = .normal) throws {
-        spectrogram = try HTDemucsSpectrogram(config: .htdemucs)
+    init(_ geometry: ModelGeometry, master: SyntheticMusic.Master = .normal) throws {
+        spectrogram = try geometry.makeSpectrogram()
+        normalises = geometry.normalisesTrack
         music = SyntheticMusic(master: master)
     }
 
     func fill(_ model: SegmentModel, trackOffset: Int) {
-        let n = SegmentModel.segmentFrames
+        let n = model.segmentFrames
         music.render(start: trackOffset, count: n, left: model.mix, right: model.mix + n)
+        defer {
+            spectrogram.forward(UnsafeBufferPointer(start: model.mix, count: 2 * n), length: n,
+                                into: UnsafeMutableBufferPointer(start: model.spec, count: model.specCount))
+        }
+        guard normalises else { return }
         var mean = 0.0
         for i in 0..<n { mean += Double(model.mix[i] + model.mix[n + i]) / 2 }
         mean /= Double(n)
@@ -171,35 +190,46 @@ final class SegmentInputMaker {
         var inverse = Float(1 / scale)
         vDSP_vsadd(model.mix, 1, &negMean, model.mix, 1, vDSP_Length(2 * n))
         vDSP_vsmul(model.mix, 1, &inverse, model.mix, 1, vDSP_Length(2 * n))
-        spectrogram.forward(UnsafeBufferPointer(start: model.mix, count: 2 * n), length: n,
-                            into: UnsafeMutableBufferPointer(start: model.spec, count: SegmentModel.specCount))
     }
 }
 
+/// A decoded file, for separating real input instead of the synthetic track.
+struct LoadedTrack {
+    var left: [Float]
+    var right: [Float]
+}
+
+/// Receives finished frames in order: stem, channel, samples.
+typealias StemSink = (Int, Int, UnsafeBufferPointer<Float>) throws -> Void
+
 /// Runs one whole track. Called in a child process so the footprint ledger is this run's alone.
-func runPipeline(compiledModel: URL, options: PipelineOptions, log: (String) -> Void) async throws -> PipelineResult {
+func runPipeline(compiledModel: URL, options: PipelineOptions, track: LoadedTrack? = nil, sink: StemSink? = nil,
+                 log: (String) -> Void) async throws -> PipelineResult {
     let sampler = FootprintSampler()
     let baseline = readFootprint()?.current ?? 0
     let conditionsBefore = Conditions.read()
     let sr = Double(SyntheticMusic.sampleRate)
-    let total = Int(options.minutes * 60 * sr)
-    let config = SpectrogramConfig.htdemucs
-    let plan = SegmentPlan(totalFrames: total, config: config)
-    let length = config.segmentFrames
-    let stride = plan.stride
+    let total = track?.left.count ?? Int(options.minutes * 60 * sr)
     let names = ["drums", "bass", "other", "vocals"]
 
     let loadStart = monotonicSeconds()
     let model = try await SegmentModel.load(compiledAt: compiledModel, units: options.units,
                                             useBackings: options.useBackings, drainPools: options.drainPools)
     let modelLoadSeconds = monotonicSeconds() - loadStart
-    let spectrogram = try HTDemucsSpectrogram(config: config)
+    var geometry = model.geometry
+    if let overlap = options.overlap { geometry.overlap = overlap }
+    if let target = options.targetRMSDBFS { geometry.targetRMSDBFS = target }
+    let plan = SegmentPlan(totalFrames: total, segmentLength: geometry.segmentFrames, overlap: geometry.overlap)
+    let length = geometry.segmentFrames
+    let stride = plan.stride
+    let spectrogram = try geometry.makeSpectrogram()
     let music = SyntheticMusic(master: options.master)
 
     // Pass 1: whole-track statistics of the mono mix (as `separate.py`), plus mix peak and RMS.
-    let statsSource = TrackSource(music: music, totalFrames: total, pageSize: stride)
+    let statsSource = TrackSource(music: music, track: track, totalFrames: total, pageSize: stride)
     var count = 0.0, mean = 0.0, m2 = 0.0, sumSquares = 0.0
     var peak: Float = 0
+    var musicLevel = MusicLevel()
     do {
         let block = 65_536
         let l = UnsafeMutablePointer<Float>.allocate(capacity: block)
@@ -209,6 +239,7 @@ func runPipeline(compiledModel: URL, options: PipelineOptions, log: (String) -> 
         while position < total {
             let n = min(block, total - position)
             statsSource.read(start: position, count: n, left: l, right: r)
+            musicLevel.accumulate(left: l, right: r, count: n)
             var blockMean = 0.0
             for i in 0..<n { blockMean += Double(l[i] + r[i]) / 2 }
             blockMean /= Double(n)
@@ -230,12 +261,18 @@ func runPipeline(compiledModel: URL, options: PipelineOptions, log: (String) -> 
         }
     }
     let std = (m2 / max(1, count - 1)).squareRoot()
-    let scale = Float(std + 1e-8)
-    let trackMean = Float(mean)
+    // The network sees (x − mean) / scale; both are undone on the stems.
+    var scale: Float = geometry.normalisesTrack ? Float(std + 1e-8) : 1
+    let rms = (sumSquares / Double(2 * max(1, total))).squareRoot()
+    // The app's rule, unless a level was asked for: the measuring scripts set theirs against the whole track.
+    let levelRMS = options.targetRMSDBFS == nil
+        ? MusicLevel.levelRMS(wholeTrack: rms, music: musicLevel.rootMeanSquare) : rms
+    if let target = geometry.targetRMSDBFS, rms > 0 { scale = Float(levelRMS / pow(10, target / 20)) }
+    let trackMean = geometry.normalisesTrack ? Float(mean) : 0
     log("pass 1 done: \(fmt(options.minutes, 0)) min, mix peak \(fmt(20 * log10(Double(peak)), 2)) dBFS")
 
     // Pass 2.
-    let source = TrackSource(music: music, totalFrames: total, pageSize: stride)
+    let source = TrackSource(music: music, track: track, totalFrames: total, pageSize: stride)
     let accCapacity = length + stride
     let sources = SegmentModel.sources
     let channels = SegmentModel.channels
@@ -272,7 +309,7 @@ func runPipeline(compiledModel: URL, options: PipelineOptions, log: (String) -> 
         // Window: zeros outside the track, normalised real samples inside.
         let t0 = monotonicSeconds()
         let synthBefore = source.synthesisSeconds
-        model.mix.update(repeating: 0, count: SegmentModel.mixCount)
+        model.mix.update(repeating: 0, count: model.mixCount)
         source.read(start: chunk.sourceRange.lowerBound, count: chunk.sourceRange.count,
                     left: model.mix + chunk.padLeft, right: model.mix + length + chunk.padLeft)
         for c in 0..<channels {
@@ -282,8 +319,8 @@ func runPipeline(compiledModel: URL, options: PipelineOptions, log: (String) -> 
             vDSP_vsadd(base, 1, &negMean, base, 1, vDSP_Length(chunk.sourceRange.count))
             vDSP_vsmul(base, 1, &inverse, base, 1, vDSP_Length(chunk.sourceRange.count))
         }
-        spectrogram.forward(UnsafeBufferPointer(start: model.mix, count: SegmentModel.mixCount), length: length,
-                            into: UnsafeMutableBufferPointer(start: model.spec, count: SegmentModel.specCount))
+        spectrogram.forward(UnsafeBufferPointer(start: model.mix, count: model.mixCount), length: length,
+                            into: UnsafeMutableBufferPointer(start: model.spec, count: model.specCount))
         let synthInChunk = source.synthesisSeconds - synthBefore
         let t1 = monotonicSeconds()
 
@@ -292,12 +329,13 @@ func runPipeline(compiledModel: URL, options: PipelineOptions, log: (String) -> 
 
         // Post: per source iSTFT + time branch, trim, weight, accumulate.
         let t2 = monotonicSeconds()
-        let specOut = UnsafeBufferPointer(start: UnsafePointer(model.specOut), count: SegmentModel.specOutCount)
+        let specOut = UnsafeBufferPointer(start: UnsafePointer(model.specOut), count: model.specOutCount)
         for s in 0..<sources {
             spectrogram.inverse(specOut, stem: s, length: length,
                                 into: UnsafeMutableBufferPointer(start: stemScratch, count: channels * length))
-            let wave = model.waveOut + s * channels * length
-            vDSP_vadd(stemScratch, 1, wave, 1, stemScratch, 1, vDSP_Length(channels * length))
+            if let wave = model.waveOut {
+                vDSP_vadd(stemScratch, 1, wave + s * channels * length, 1, stemScratch, 1, vDSP_Length(channels * length))
+            }
             for c in 0..<channels {
                 let trimmed = stemScratch + c * length + chunk.trimLeft
                 let target = acc + (s * channels + c) * accCapacity
@@ -320,6 +358,7 @@ func runPipeline(compiledModel: URL, options: PipelineOptions, log: (String) -> 
                 var gain = scale
                 var offset = trackMean
                 vDSP_vsmsa(emitScratch, 1, &gain, &offset, emitScratch, 1, vDSP_Length(emitCount))
+                try sink?(s, c, UnsafeBufferPointer(start: UnsafePointer(emitScratch), count: emitCount))
                 var peakHere: Float = 0
                 vDSP_maxmgv(emitScratch, 1, &peakHere, vDSP_Length(emitCount))
                 stemPeaks[s] = max(stemPeaks[s], peakHere)
@@ -384,6 +423,7 @@ func runPipeline(compiledModel: URL, options: PipelineOptions, log: (String) -> 
     let maxPeak = Double(stemPeaks.max() ?? 0)
     return PipelineResult(
         options: options,
+        geometry: geometry,
         conditionsBefore: conditionsBefore,
         conditionsAfter: Conditions.read(),
         modelLoadSeconds: modelLoadSeconds,

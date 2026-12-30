@@ -89,8 +89,9 @@ the only generator for that folder (00-review.md ruling #9).
 - **The real model's interface.** Inputs `mix` `[1,2,L]` then `spec` `[1,4,F,T]`; outputs
   `spec_out` `[1,S,4,F,T]` then `wave_out` `[1,S,2,L]`; the same `homerec.*` string metadata
   (`cac-stft-htdemucs-v1`, sources `drums,bass,other,vocals`). Only the segment differs: 0.5 s
-  (`L` = 22 050, `T` = 22) instead of 7.8 s. The exception is `standin-staged`, a second kind of
-  model that only the tests register: `spec` in, `spec_out` out, no waveform.
+  (`L` = 22 050, `T` = 22) instead of 7.8 s. Two are of other kinds, `spec` in and `spec_out` out, no
+  waveform: `standin-scformer`, whose contract the app has, and `standin-staged`, which only the tests
+  register.
 - **`.aar` only.** A `.mlpackage` anywhere under `HomeRec/` would be compiled into a target by
   Xcode's synchronized groups, so packages never leave the script's temporary folder.
 - **Checked before writing.** Every model is run through Core ML (CPU) and compared with the
@@ -99,7 +100,7 @@ the only generator for that folder (00-review.md ruling #9).
 - **Deterministic.** Two runs give byte-identical files (sorted canonical protobuf, fixed
   `Manifest.json` identifiers, a self-written archive with no owners or times, stored blocks).
   `--check` regenerates into a temporary folder and compares against `MANIFEST.sha256`.
-- **Budget:** at most 1.6 MB a file and 4 MB for the folder (about 70 KB today).
+- **Budget:** at most 1.6 MB a file and 4 MB for the folder (about 75 KB today).
 
 ```sh
 <venv>/bin/python -I tools/stems/python/make_fixtures.py          # regenerate (from the repo root)
@@ -119,6 +120,7 @@ manifest disagree.
 | `standin-nan.aar` | NaN whenever `mean(mix) > 0.5`, identity otherwise |
 | `standin-shapeMismatch.aar` | `mix` is `L + 1` long while the metadata says `L` |
 | `standin-staged.aar` | another family of model: three stages in one pipeline, its own framing, 50 % overlap, a loudness target |
+| `standin-scformer.aar` | the interface of a converted SC-Former (`cac-stft-scformer-v1`): three stages, per-source gains, sum 1, 25 % overlap, −16 dBFS |
 | `standin-corrupt.aar` | `model.mlmodel` overwritten: compiling fails |
 | `standin-traversal.aar` | identity plus an entry `../escape.txt`: an extractor must refuse it |
 
@@ -267,3 +269,44 @@ python scnet_spike.py convert --source <folder> --config sc-former-small --out <
 python scnet_spike.py parity  --source <folder> --config sc-former-small --out <models dir>
 /usr/bin/time -l python scnet_spike.py time --package <any .mlpackage> --units gpu --runs 12
 ```
+
+### The app's transform (BL-189n2)
+
+`scformer_make_dsp_fixtures.py` writes the values `SCFormerSpectrogramTests` compares the app's STFT with. They
+come from upstream's own code on synthetic input; no layer of the network runs and no checkpoint is read.
+
+```
+<venv>/bin/python -I tools/stems/python/scformer_make_dsp_fixtures.py --source <src>      # from the repo root
+```
+
+### With the real weights (BL-189a7)
+
+`scformer_real.py` does the same with a downloaded checkpoint. The checkpoint is a pickle from outside, so
+it is opened with `torch.load(weights_only=True)` only. **Nothing made from the weights belongs in git**:
+`convert` refuses an output folder that git would track.
+
+```
+python scformer_real.py convert --source <src> --weights <ckpt> --out <dir> --name staged --fused-attention --stages 2,4
+python scformer_real.py convert --source <src> --weights <ckpt> --out <dir> --name fp16 --fused-attention --precision fp16
+python scformer_real.py parity  --source <src> --weights <ckpt> --package <pkg> --out <results dir>
+python scformer_real.py swift-parity ... --tool <stems-spike> --work <dir outside git>
+python compare_quality.py --tool <stems-spike> --model <name>=<pkg>@<overlap> ... --out <json> --work <dir>
+```
+
+- **`parity`** separates whole tracks with overlap, against upstream's own forward pass: G1 for FP32
+  packages, G2 for the rest, plus G3. `--perturb` damages the pipeline on purpose, and the gate must fail.
+- **`app-references`** writes what `StemsReferenceModelTests` compares the app's own engine with: each test
+  song and upstream's stems of it, as WAV files outside git. With the archive in the test host's reach:
+  `TEST_RUNNER_HR_STEMS_MODEL_ARCHIVE=<aar> TEST_RUNNER_HR_STEMS_REFERENCE_FOLDER=<folder>`.
+- **`--stages 2,4`** cuts the transformer before those blocks and ships a Core ML pipeline. The values are
+  the same; the peak memory is much lower, because a stage's memory is returned before the next one runs.
+  Core ML refuses `outputBackings` for pipelines, so the output is copied once per segment.
+- **`homerec.targetRMSDBFS`** in the package is ours, not upstream's. The network has no normalisation of
+  its own and stops separating quiet recordings, so the track is brought to −16 dBFS RMS first and the stems
+  are scaled back. The level comes from `compare_quality.py --level-sweep`, on synthetic songs only.
+  With silence around the music, it is the music's level that counts: `THE_RULE` in `loudness.py`, which
+  the app has as `MusicLevel.swift`.
+- **`loudness.py`** measures how that level should be found when there is silence around the music
+  (`levels` needs no model, `check` tests its two assumptions, `run` separates). Synthetic songs only.
+  `loudness_make_fixtures.py` writes the numbers `MusicLevelTests` compares the app's rule with.
+- **`compare_quality.py`** finds faults. It cannot say which model sounds better: the "voice" is a synthesiser.

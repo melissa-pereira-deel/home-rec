@@ -5,7 +5,7 @@ run it: in a Swift process with the app's concurrency settings, through Core ML,
 quality of service. One command runs every measurement and writes a JSON file and a Markdown report.
 
 It is a SwiftPM package of its own, outside `HomeRec.xcodeproj`, so it never touches the app's targets,
-configurations or CI. It copies (does not import) three DSP files from the app (`Sources/StemsSpike/Copied/`),
+configurations or CI. It copies (does not import) five DSP files from the app (`Sources/StemsSpike/Copied/`),
 and it drives the model directly with Core ML over synthetic, music-like audio. Nothing here is audio or
 weights; the model is passed in on the command line and never belongs in git.
 
@@ -109,6 +109,17 @@ the tool. `./.build/release/stems-spike help` lists every option.
 The report decides itself whether the machine is binding (an M1 with 8 GB). On that machine the gate column
 reads PASS or FAIL; anywhere else it reads "Would be (non-binding)".
 
+## One recording, or another model
+
+```sh
+./.build/release/stems-spike separate --model <mlpackage or mlmodelc> --in <wav, flac or m4a> --out <folder>
+```
+
+writes `drums.wav`, `bass.wav`, `other.wav`, `vocals.wav`, `mix.wav` (what the model was given, 44.1 kHz) and
+`separate.json`. It takes HTDemucs or SC-Former packages (BL-189a7): the segment, overlap, spectrogram and
+level come from the package's metadata, and `--overlap` and `--target-rms` replace them.
+`--target-rms` also turns the app's level rule (`MusicLevel`) off: the whole track is brought to that level.
+
 ## Files
 
 - `Sources/StemsSpike/main.swift`: commands and options.
@@ -116,6 +127,8 @@ reads PASS or FAIL; anywhere else it reads "Would be (non-binding)".
 - `SegmentModel.swift`: the model, its preallocated buffers and one prediction (the shape of the app's
   `CoreMLSegmentRunner`); `Pipeline.swift`: a whole track through the model; `Measurements.swift`: latency,
   soak, cancellation, determinism, GPU-vs-CPU.
+- `ModelGeometry.swift`: what differs between models, read from the package; `Separate.swift`: the `separate`
+  command.
 - `Footprint.swift`, `Machine.swift`, `SyntheticMusic.swift`, `Stats.swift`.
-- `Copied/`: `HTDemucsSpectrogram`, `SpectrogramConfig`, `SegmentPlan`, verbatim from the app.
+- `Copied/`: `HTDemucsSpectrogram`, `SCFormerSpectrogram`, `SpectrogramConfig`, `SegmentPlan`, `MusicLevel`, verbatim from the app.
 - `make-kit.sh`: the kit for another Mac.

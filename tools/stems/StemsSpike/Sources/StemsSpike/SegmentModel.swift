@@ -18,6 +18,7 @@
 //  values), which is where autoreleased objects appear.
 //
 
+import Accelerate
 import CoreML
 import CryptoKit
 import Foundation
@@ -41,6 +42,9 @@ enum SpikeError: Error, CustomStringConvertible {
     }
 }
 
+/// Core ML settings under test (`--tune`), for the memory experiments; empty means the app's. Set once, before any load.
+nonisolated(unsafe) var tuning: Set<String> = []
+
 /// The one place a configuration is made, as in the app.
 nonisolated func modelConfiguration(_ units: Units) -> MLModelConfiguration {
     let configuration = MLModelConfiguration()
@@ -48,31 +52,36 @@ nonisolated func modelConfiguration(_ units: Units) -> MLModelConfiguration {
     // Pinned: true would silently accumulate in FP16 on the GPU, and parity was measured in FP32.
     configuration.allowLowPrecisionAccumulationOnGPU = false
     precondition(configuration.allowLowPrecisionAccumulationOnGPU == false)
+    if tuning.contains("low-precision") { configuration.allowLowPrecisionAccumulationOnGPU = true }
+    if tuning.contains("infrequent-reshape") { configuration.optimizationHints.reshapeFrequency = .infrequent }
+    if tuning.contains("fast-prediction") { configuration.optimizationHints.specializationStrategy = .fastPrediction }
     return configuration
 }
 
 final class SegmentModel {
-    static let segmentFrames = 343_980
     static let sources = 4
     static let channels = 2
-    static let bins = 2048
-    static let frames = 336
-    static let mixCount = channels * segmentFrames
-    static let specCount = channels * 2 * bins * frames
-    static let specOutCount = sources * specCount
-    static let waveOutCount = sources * channels * segmentFrames
+
+    let geometry: ModelGeometry
+    var segmentFrames: Int { geometry.segmentFrames }
+    var mixCount: Int { Self.channels * geometry.segmentFrames }
+    var specCount: Int { Self.channels * 2 * ModelGeometry.bins * geometry.frames }
+    var specOutCount: Int { Self.sources * specCount }
+    var waveOutCount: Int { geometry.kind == .htdemucs ? Self.sources * mixCount : 0 }
 
     let units: Units
     let model: MLModel
     let mix: UnsafeMutablePointer<Float>
     let spec: UnsafeMutablePointer<Float>
     let specOut: UnsafeMutablePointer<Float>
-    let waveOut: UnsafeMutablePointer<Float>
+    /// The time branch; nil for a spectrogram-only network.
+    let waveOut: UnsafeMutablePointer<Float>?
     let useBackings: Bool
     let drainPools: Bool
     /// Predictions whose outputs Core ML did not write into our backings.
     private(set) var outputCopyCount = 0
-    private let arrays: [MLMultiArray]
+    private let arrays: [String: MLMultiArray]
+    private let outputNames: [String]
     private let inputs: MLDictionaryFeatureProvider
     private let options: MLPredictionOptions
 
@@ -83,39 +92,49 @@ final class SegmentModel {
 
     init(model: MLModel, units: Units, useBackings: Bool = true, drainPools: Bool = true) throws {
         let description = model.modelDescription
-        let expected: [(String, [Int], Bool)] = [
-            ("mix", [1, Self.channels, Self.segmentFrames], true),
-            ("spec", [1, Self.channels * 2, Self.bins, Self.frames], true),
-            ("spec_out", [1, Self.sources, Self.channels * 2, Self.bins, Self.frames], false),
-            ("wave_out", [1, Self.sources, Self.channels, Self.segmentFrames], false),
+        let geometry = try ModelGeometry(model)
+        self.geometry = geometry
+        let (length, bins, frames) = (geometry.segmentFrames, ModelGeometry.bins, geometry.frames)
+        var expected: [(String, [Int], Bool)] = [
+            ("spec", [1, Self.channels * 2, bins, frames], true),
+            ("spec_out", [1, Self.sources, Self.channels * 2, bins, frames], false),
         ]
-        var made: [MLMultiArray] = []
+        if geometry.kind == .htdemucs {
+            expected.append(("mix", [1, Self.channels, length], true))
+            expected.append(("wave_out", [1, Self.sources, Self.channels, length], false))
+        }
+        var made: [String: MLMultiArray] = [:]
         for (name, shape, isInput) in expected {
             let features = isInput ? description.inputDescriptionsByName : description.outputDescriptionsByName
             guard let constraint = features[name]?.multiArrayConstraint,
                   constraint.shape.map(\.intValue) == shape
             else {
-                throw SpikeError.badModel("model does not have \(name) \(shape); is this cac-stft-htdemucs-v1?")
+                throw SpikeError.badModel("model does not have \(name) \(shape); is this \(geometry.kind.rawValue)?")
             }
-            made.append(try Self.makeArray(shape))
+            made[name] = try Self.makeArray(shape)
         }
+        func floats(_ name: String) -> UnsafeMutablePointer<Float>? {
+            made[name]?.dataPointer.assumingMemoryBound(to: Float.self)
+        }
+        // SC-Former has no `mix` input, but its STFT still needs the window of audio.
+        let window = try made["mix"] ?? Self.makeArray([1, Self.channels, length])
+        outputNames = expected.filter { !$0.2 }.map(\.0)
         self.model = model
         self.units = units
-        self.useBackings = useBackings
+        self.useBackings = useBackings && !geometry.staged
         self.drainPools = drainPools
-        arrays = made
-        mix = made[0].dataPointer.assumingMemoryBound(to: Float.self)
-        spec = made[1].dataPointer.assumingMemoryBound(to: Float.self)
-        specOut = made[2].dataPointer.assumingMemoryBound(to: Float.self)
-        waveOut = made[3].dataPointer.assumingMemoryBound(to: Float.self)
-        inputs = try MLDictionaryFeatureProvider(dictionary: [
-            "mix": MLFeatureValue(multiArray: made[0]),
-            "spec": MLFeatureValue(multiArray: made[1]),
-        ])
+        mix = window.dataPointer.assumingMemoryBound(to: Float.self)
+        spec = floats("spec")!
+        specOut = floats("spec_out")!
+        waveOut = floats("wave_out")
+        inputs = try MLDictionaryFeatureProvider(dictionary: Dictionary(uniqueKeysWithValues:
+            expected.filter(\.2).map { ($0.0, MLFeatureValue(multiArray: made[$0.0]!)) }))
         options = MLPredictionOptions()
-        if useBackings {
-            options.outputBackings = ["spec_out": made[2], "wave_out": made[3]]
+        if self.useBackings {
+            options.outputBackings = Dictionary(uniqueKeysWithValues: outputNames.map { ($0, made[$0]!) })
         }
+        made["mix"] = window
+        arrays = made
     }
 
     private static func makeArray(_ shape: [Int]) throws -> MLMultiArray {
@@ -151,7 +170,8 @@ final class SegmentModel {
     }
 
     private func adopt(_ result: any MLFeatureProvider) throws {
-        for (name, backing) in [("spec_out", arrays[2]), ("wave_out", arrays[3])] {
+        for name in outputNames {
+            let backing = arrays[name]!
             guard let produced = result.featureValue(for: name)?.multiArrayValue else {
                 throw SpikeError.badModel("prediction has no \(name)")
             }
@@ -183,8 +203,8 @@ final class SegmentModel {
     /// SHA-256 of `spec_out` then `wave_out`, as raw bytes.
     func outputHash() -> String {
         var hasher = SHA256()
-        hasher.update(bufferPointer: UnsafeRawBufferPointer(start: specOut, count: Self.specOutCount * 4))
-        hasher.update(bufferPointer: UnsafeRawBufferPointer(start: waveOut, count: Self.waveOutCount * 4))
+        hasher.update(bufferPointer: UnsafeRawBufferPointer(start: specOut, count: specOutCount * 4))
+        if let waveOut { hasher.update(bufferPointer: UnsafeRawBufferPointer(start: waveOut, count: waveOutCount * 4)) }
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
@@ -194,8 +214,9 @@ final class SegmentModel {
             var energy = 0.0
             var peak: Float = 0
             var sum = 0.0
-            for (base, count) in [(specOut + s * Self.specCount, Self.specCount),
-                                  (waveOut + s * Self.channels * Self.segmentFrames, Self.channels * Self.segmentFrames)] {
+            var runs = [(specOut + s * specCount, specCount)]
+            if let waveOut { runs.append((waveOut + s * mixCount, mixCount)) }
+            for (base, count) in runs {
                 for i in 0..<count {
                     let v = base[i]
                     energy += Double(v) * Double(v)
@@ -209,15 +230,14 @@ final class SegmentModel {
 
     /// The four stems of the current outputs as waveforms: iSTFT of `spec_out` plus `wave_out`.
     /// `into` holds `sources × channels × segmentFrames` floats.
-    func stems(using spectrogram: HTDemucsSpectrogram, into out: UnsafeMutablePointer<Float>) {
-        let perSource = Self.channels * Self.segmentFrames
-        let specBuffer = UnsafeBufferPointer(start: UnsafePointer(specOut), count: Self.specOutCount)
+    func stems(using spectrogram: any SegmentSpectrogram, into out: UnsafeMutablePointer<Float>) {
+        let perSource = mixCount
+        let specBuffer = UnsafeBufferPointer(start: UnsafePointer(specOut), count: specOutCount)
         for s in 0..<Self.sources {
             let destination = out + s * perSource
-            spectrogram.inverse(specBuffer, stem: s, length: Self.segmentFrames,
+            spectrogram.inverse(specBuffer, stem: s, length: segmentFrames,
                                 into: UnsafeMutableBufferPointer(start: destination, count: perSource))
-            let wave = waveOut + s * perSource
-            for i in 0..<perSource { destination[i] += wave[i] }
+            if let waveOut { vDSP_vadd(destination, 1, waveOut + s * perSource, 1, destination, 1, vDSP_Length(perSource)) }
         }
     }
 }

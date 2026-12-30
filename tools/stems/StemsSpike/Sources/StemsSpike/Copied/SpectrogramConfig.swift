@@ -1,4 +1,4 @@
-//  COPIED VERBATIM from HomeRec/HomeRec/Stems/SpectrogramConfig.swift at 0189f02 (BL-189a2).
+//  COPIED VERBATIM from HomeRec/HomeRec/Stems/SpectrogramConfig.swift at 43ed576 (BL-189n2).
 //  The spike is a separate SwiftPM package so it never touches the app's
 //  Xcode project; it copies rather than imports. Do not edit here: if the
 //  app's version changes, re-copy it.
@@ -14,27 +14,70 @@
 //  `cac-stft-htdemucs-v1` contract; the synthetic test models use the same
 //  `nfft`/`hop` with a shorter segment.
 //
+//  What no number can say, how a network frames a segment, is `SegmentFraming`.
+//
 
 import Foundation
+
+/// The transform between a segment's audio and the spectrogram a network reads
+/// and writes, in contiguous CaC tensors (`CaCLayout`).
+///
+/// Not `Sendable`: an instance owns its scratch and belongs to one run.
+nonisolated protocol SegmentSpectrogram: AnyObject {
+    /// `chunk` is planar audio, `audioChannels` runs of `length` samples;
+    /// every element of `cac` (`[1, 2C, F, T]`) is written.
+    func forward(_ chunk: UnsafeBufferPointer<Float>, length: Int, into cac: UnsafeMutableBufferPointer<Float>)
+    /// Turns source `stem` of `cac` (`[1, S, 2C, F, T]`) back into planar audio.
+    func inverse(_ cac: UnsafeBufferPointer<Float>, stem: Int, length: Int,
+                 into output: UnsafeMutableBufferPointer<Float>)
+    /// How many times scratch had to grow after it was reserved (must stay 0).
+    var scratchGrowthCount: Int { get }
+    /// Floats of scratch held.
+    var scratchCapacity: Int { get }
+}
+
+/// How a network frames a segment into STFT frames and back: the window, the
+/// padding and the frame count, under the name the model's metadata gives it
+/// (`homerec.framing`). Two framings are equal when their names are.
+nonisolated struct SegmentFraming: Equatable, Sendable {
+    let name: String
+    /// STFT frames for `length` samples. All three arguments are positive.
+    let frameCount: @Sendable (_ length: Int, _ nfft: Int, _ hop: Int) -> Int
+    /// The transform, for a configuration that passed `validate()`.
+    let makeSpectrogram: @Sendable (SpectrogramConfig) throws -> any SegmentSpectrogram
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.name == rhs.name }
+
+    /// `HTDemucs._spec` / `_ispec`: an extra reflect pad of `hop / 2 * 3`,
+    /// the Nyquist bin dropped, and only frames `[2, 2 + ceil(n / hop))` kept.
+    static let htdemucs = SegmentFraming(
+        name: "htdemucs",
+        frameCount: { length, _, hop in (length + hop - 1) / hop },
+        makeSpectrogram: { try HTDemucsSpectrogram(config: $0) }
+    )
+
+    /// `SCFormer.stft` / `istft`: `nfft − hop` zeros before the segment, no
+    /// centring, the Nyquist bin dropped, and an even number of frames.
+    static let scformer = SegmentFraming(
+        name: "scformer",
+        frameCount: { length, nfft, hop in
+            let frames = (length + hop - 1) / hop + nfft / hop - 1
+            return frames + frames % 2
+        },
+        makeSpectrogram: { try SCFormerSpectrogram(config: $0) }
+    )
+}
 
 /// The geometry the stem engine's DSP is built for: STFT size and framing,
 /// segment length and overlap-add parameters, source and channel counts.
 nonisolated struct SpectrogramConfig: Equatable, Sendable {
 
-    /// How a segment is framed into STFT frames and back. Only Demucs's hybrid
-    /// framing exists today; a second network (SCNet, say) would be a new case
-    /// rather than a rewrite.
-    enum Framing: String, Equatable, Sendable {
-        /// `HTDemucs._spec` / `_ispec`: an extra reflect pad of `hop / 2 * 3`,
-        /// the Nyquist bin dropped, and only frames `[2, 2 + ceil(n / hop))` kept.
-        case htdemucs
-    }
-
     /// Why a configuration cannot be run. Reported before any audio is touched.
     enum Invalid: Error, Equatable, Sendable {
         /// vDSP's real DFT needs `f · 2^k` with `f ∈ {1, 3, 5, 15}` and `k ≥ 4`.
         case unsupportedFFTSize(Int)
-        /// Demucs's framing only lines the branches up when `hop == nfft / 4`.
+        /// Demucs's framing only lines the branches up when `hop == nfft / 4`,
+        /// and no network the engine is meant for uses another hop.
         case hopMustBeQuarterOfFFT(nfft: Int, hop: Int)
         case nonPositive(String)
         /// Overlap must leave a positive stride, and Demucs rejects powers below 1.
@@ -51,7 +94,7 @@ nonisolated struct SpectrogramConfig: Equatable, Sendable {
     var transitionPower: Double
     var nfft: Int
     var hop: Int
-    var framing: Framing
+    var framing: SegmentFraming
     /// Number of separated sources (stems) the model emits.
     var sourceCount: Int
     /// Audio channels per source; the complex-as-channels layout has twice as many.
@@ -78,9 +121,10 @@ nonisolated struct SpectrogramConfig: Equatable, Sendable {
     /// CaC channels per source: real and imaginary planes of each audio channel.
     var cacChannels: Int { audioChannels * 2 }
 
-    /// STFT frames for `length` samples: `ceil(length / hop)` (`_spec`'s `le`).
+    /// STFT frames for `length` samples; `ceil(length / hop)` (`_spec`'s `le`)
+    /// for HTDemucs.
     func frameCount(forLength length: Int) -> Int {
-        (length + hop - 1) / hop
+        framing.frameCount(length, nfft, hop)
     }
 
     /// Frames in one segment's spectrogram, which is the model's `T` dimension.
@@ -95,10 +139,7 @@ nonisolated struct SpectrogramConfig: Equatable, Sendable {
     func validate() throws {
         guard nfft > 0 else { throw Invalid.nonPositive("nfft") }
         guard Self.isSupportedRealDFTSize(nfft) else { throw Invalid.unsupportedFFTSize(nfft) }
-        switch framing {
-        case .htdemucs:
-            guard hop * 4 == nfft else { throw Invalid.hopMustBeQuarterOfFFT(nfft: nfft, hop: hop) }
-        }
+        guard hop * 4 == nfft else { throw Invalid.hopMustBeQuarterOfFFT(nfft: nfft, hop: hop) }
         guard segmentFrames > 0 else { throw Invalid.nonPositive("segmentFrames") }
         guard sampleRate > 0, sampleRate.isFinite else { throw Invalid.nonPositive("sampleRate") }
         guard sourceCount > 0 else { throw Invalid.nonPositive("sourceCount") }

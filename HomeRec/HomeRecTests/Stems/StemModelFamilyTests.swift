@@ -22,9 +22,9 @@ struct StemModelFamilyContractTests {
         return try StemModelContract(metadata: metadata, families: [.htdemucs, StagedStandIn.family])
     }
 
-    @Test func theAppShipsOneFamily() {
-        #expect(StemModelFamily.shipped == [.htdemucs])
-        #expect(StemModelContract.supportedIDs == ["cac-stft-htdemucs-v1"])
+    @Test func theAppRunsTheseFamiliesAndNoOther() {
+        #expect(StemModelFamily.shipped.map(\.id) == ["cac-stft-htdemucs-v1", "cac-stft-scformer-v1"])
+        #expect(StemModelContract.supportedIDs == Set(StemModelFamily.shipped.map(\.id)))
         #expect(throws: StemModelContract.Violation.unsupportedContract(StagedStandIn.id)) {
             try StemModelContract(metadata: StagedStandIn.metadata)
         }
@@ -162,16 +162,22 @@ struct StagedModelRunTests {
         #expect(runner.predictionCount == 1)
     }
 
-    /// Seen from the model: only `spec`, at the loudness it asks for, and no
-    /// output buffers, which Core ML refuses for a pipeline.
-    @Test func theModelIsFedTheSpectrogramAloneAtItsLoudness() async throws {
+    /// What the model was given while a recording was split.
+    private struct Seen {
+        var names: Set<String> = []
+        var backings = 0
+        /// Of the loudest segment: this framing keeps the audio's energy.
+        var squares = 0.0
+        var calls = 0
+
+        var levelDBFS: Double { 10 * log10(squares / Double(2 * StagedStandIn.segmentFrames)) }
+    }
+
+    private func whatTheModelSees(frames: Int, signal: @escaping (Int, Int) -> Float) async throws -> Seen {
         let directory = try StemFixtures.makeTemporaryDirectory("staged-level")
         defer { try? FileManager.default.removeItem(at: directory) }
-        struct Seen { var names: Set<String> = []; var backings = 0; var squares = 0.0; var calls = 0 }
         let seen = OSAllocatedUnfairLock(initialState: Seen())
-        // Exactly one segment long, so the segment is the whole recording.
-        let url = try await EngineFixtures.writeMix(.wav, sampleRate: 44_100, frames: StagedStandIn.segmentFrames, in: directory,
-                                              signal: EngineFixtures.offsetAndSwelling(sampleRate: 44_100))
+        let url = try await EngineFixtures.writeMix(.wav, sampleRate: 44_100, frames: frames, in: directory, signal: signal)
         let engine = try await EngineFixtures.engine("staged", contract: Self.contract()) { input, options in
             let spec = try #require(input.featureValue(for: "spec")?.multiArrayValue)
             let squares = StemFixtures.logicalFloats(spec).reduce(0) { $0 + Double($1) * Double($1) }
@@ -189,13 +195,30 @@ struct StagedModelRunTests {
         }
         let request = try EngineFixtures.request(for: url)
         _ = try await EngineFixtures.collect(engine.separate(request), engine: engine, request: request)
+        return seen.withLock { $0 }
+    }
 
-        let result = seen.withLock { $0 }
+    /// Seen from the model: only `spec`, at the loudness it asks for, and no
+    /// output buffers, which Core ML refuses for a pipeline.
+    @Test func theModelIsFedTheSpectrogramAloneAtItsLoudness() async throws {
+        // Exactly one segment long, so the segment is the whole recording.
+        let result = try await whatTheModelSees(frames: StagedStandIn.segmentFrames,
+                                                signal: EngineFixtures.offsetAndSwelling(sampleRate: 44_100))
         #expect(result.names == ["spec"])
         #expect(result.backings == 0)
         #expect(result.calls >= 1)
-        let level = 10 * log10(result.squares / Double(2 * StagedStandIn.segmentFrames))
-        #expect(abs(level - StagedStandIn.targetRMSDBFS) < 0.001, "\(level) dBFS")
+        #expect(abs(result.levelDBFS - StagedStandIn.targetRMSDBFS) < 0.001, "\(result.levelDBFS) dBFS")
+    }
+
+    /// The recorder ran before and after the music: the music is what reaches
+    /// the loudness, not the average with the silence, which is 4 dB lower.
+    @Test func silenceAroundTheMusicDoesntMakeItLouder() async throws {
+        let block = MusicLevel.blockFrames
+        let result = try await whatTheModelSees(frames: 5 * block) { _, frame in
+            guard (block..<3 * block).contains(frame) else { return 0 }
+            return 0.05 * Float(sin(2 * .pi * 441 * Double(frame) / 44_100))
+        }
+        #expect(abs(result.levelDBFS - StagedStandIn.targetRMSDBFS) < 0.01, "\(result.levelDBFS) dBFS")
     }
 
     /// The whole way: downloaded, compiled, checked, warmed, found again at the

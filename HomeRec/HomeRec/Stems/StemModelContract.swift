@@ -4,7 +4,7 @@
 //
 //  The fixed I/O contract between a separation model and the engine around it
 //  (BL-189f3, review ruling #8), and the one place it is parsed and checked.
-//  The app ships one, `cac-stft-htdemucs-v1`.
+//  The app can run `cac-stft-htdemucs-v1` and `cac-stft-scformer-v1`.
 //
 //  Two things say what a model needs. Its `StemModelFamily`, found by contract
 //  id, is what code has to know: which tensors there are, how a segment is
@@ -60,8 +60,14 @@ nonisolated struct StemModelFamily: Equatable, Sendable {
     static let htdemucs = StemModelFamily(id: "cac-stft-htdemucs-v1", framing: .htdemucs,
                                           hasWaveform: true, hasLoudnessTarget: false)
 
-    /// The families this app runs.
-    static let shipped = [htdemucs]
+    /// Spectrogram in, spectrogram out. The network has no normalisation of its
+    /// own and separates quiet audio badly, so its models name a loudness.
+    static let scformer = StemModelFamily(id: "cac-stft-scformer-v1", framing: .scformer,
+                                          hasWaveform: false, hasLoudnessTarget: true)
+
+    /// The families this app can run. Being here doesn't offer a model to
+    /// anyone: that takes an entry in the catalog.
+    static let shipped = [htdemucs, scformer]
 }
 
 // MARK: - Geometry

@@ -77,7 +77,7 @@ nonisolated final class CoreMLSeparationJob {
     private var inputFinished = false
 
     // Pass 1
-    private var statistics = TrackStatistics()
+    private var statistics: TrackStatistics
     private var summary: TrackStatistics.Summary?
     /// What the model's input is normalised with and its stems restored with.
     private var level = (offset: 0.0, scale: 1.0)
@@ -114,6 +114,7 @@ nonisolated final class CoreMLSeparationJob {
     ) {
         self.request = request
         self.contract = contract
+        statistics = TrackStatistics(findsMusicLevel: contract.targetRMSDBFS != nil)
         self.config = config
         self.stems = stems
         sourceIndex = stems.map { stem in contract.sources.firstIndex(of: stem) ?? 0 }

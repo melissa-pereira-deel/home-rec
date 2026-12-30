@@ -51,6 +51,17 @@ nonisolated struct SegmentFraming: Equatable, Sendable {
         frameCount: { length, _, hop in (length + hop - 1) / hop },
         makeSpectrogram: { try HTDemucsSpectrogram(config: $0) }
     )
+
+    /// `SCFormer.stft` / `istft`: `nfft − hop` zeros before the segment, no
+    /// centring, the Nyquist bin dropped, and an even number of frames.
+    static let scformer = SegmentFraming(
+        name: "scformer",
+        frameCount: { length, nfft, hop in
+            let frames = (length + hop - 1) / hop + nfft / hop - 1
+            return frames + frames % 2
+        },
+        makeSpectrogram: { try SCFormerSpectrogram(config: $0) }
+    )
 }
 
 /// The geometry the stem engine's DSP is built for: STFT size and framing,
