@@ -720,17 +720,17 @@ final class StemJobQueue: ObservableObject {
     // MARK: - UI API
 
     /// The jobs that turning Stems off forgets: waiting, running or failed.
-    /// How many there are is what the user is told before it.
-    var unfinishedJobs: [StemJob] {
-        var list = jobs
-        return Self.takeUnfinished(from: &list)
+    /// The menu and progress updates only ask whether any exist or how many.
+    var unfinishedJobs: LazyFilterSequence<[StemJob]> {
+        jobs.lazy.filter(Self.isUnfinished)
     }
 
-    /// Takes the unfinished jobs out of `list` and returns them. The only place
-    /// that says which those are, so that the number shown is the number lost.
+    /// The number shown before Off must match what Off removes.
+    nonisolated private static func isUnfinished(_ job: StemJob) -> Bool { !job.isDone }
+
     private static func takeUnfinished(from list: inout [StemJob]) -> [StemJob] {
-        let unfinished = list.filter { !$0.isDone }
-        list.removeAll { !$0.isDone }
+        let unfinished = list.filter(Self.isUnfinished)
+        list.removeAll(where: Self.isUnfinished)
         return unfinished
     }
 
