@@ -1,0 +1,52 @@
+name: Real capture
+
+# An experiment: can a GitHub runner make a real recording? The image grants
+# screen recording to the runner's agent, and a tool started from a job step
+# belongs to that agent. This workflow only uses that grant. It never changes
+# the runner's permission database.
+
+on:
+  push:
+    branches: [ci/real-capture]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: real-capture-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  probe:
+    name: Probe (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: System
+        run: |
+          sw_vers
+          uname -m
+          swift --version
+          system_profiler SPAudioDataType
+
+      - name: Build
+        run: |
+          swiftc -O scripts/real-capture/Tone.swift -o tone
+          swiftc -O scripts/real-capture/Probe.swift -o probe
+
+      - name: Probe while a tone plays
+        timeout-minutes: 3
+        run: |
+          ./tone 440 60 &
+          tone=$!
+          sleep 3
+          status=0
+          ./probe 440 || status=$?
+          kill "$tone" || true
+          exit "$status"
