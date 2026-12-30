@@ -247,10 +247,10 @@ struct InfoPlistTests {
         #expect(string("LSMinimumSystemVersion") == "15.0")
     }
 
-    /// Versions before 2.11.1 have known security problems in the installer
+    /// Versions before 2.11.2 have known security problems in the installer
     /// (BL-193). Read from the framework inside the app, because the project can
     /// name one version and a stale build folder still embed another.
-    @Test("The Sparkle in the app is 2.11.1 or newer, with every part an update needs")
+    @Test("The Sparkle in the app is 2.11.2 or newer, with every part an update needs")
     func sparkleInTheAppIsCurrentAndWhole() throws {
         let frameworks = try #require(appBundle.privateFrameworksURL)
         let sparkle = try #require(
@@ -259,7 +259,7 @@ struct InfoPlistTests {
         )
         let version = try #require(sparkle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
         #expect(
-            version.compare("2.11.1", options: .numeric) != .orderedAscending,
+            version.compare("2.11.2", options: .numeric) != .orderedAscending,
             "The app carries Sparkle \(version)"
         )
 
