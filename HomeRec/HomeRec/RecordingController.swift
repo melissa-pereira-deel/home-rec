@@ -60,7 +60,7 @@ class RecordingController: RecordingControlling {
     func startRecording(format: AudioFormat, mayGoOn: @MainActor () -> Bool) async throws -> URL {
         // Pre-flight: fail before touching disk if the selected source isn't
         // capturable right now (BL-100 — e.g. the chosen app isn't running).
-        failedStartKeptSound = false
+        failedStartSoundPlace = nil
         let source = audioSource.selectedSource
         try await audioSource.validate(source)
         guard mayGoOn() else { throw RecordingControllerError.startedTooLate }
@@ -78,7 +78,7 @@ class RecordingController: RecordingControlling {
             throw RecordingControllerError.insufficientDiskSpace
         }
 
-        let session = RecordingSession(fileURL: fileURL)
+        let session = RecordingSession(fileURL: fileURL, folder: saveFolder(of: fileURL))
         self.session = session
         installSinks(for: session)
 
@@ -269,7 +269,7 @@ class RecordingController: RecordingControlling {
         let hasSound = await closeFailedStart()
         audioRecorder.onWaveformData = nil
         // Not there any more, or not ours: then there is nothing to tell.
-        failedStartKeptSound = hasSound && session?.file?.isAtOriginalPath == true
+        if hasSound, let session, session.file?.isAtOriginalPath == true { failedStartSoundPlace = session.folder }
         session = nil
         Log.recorder.error("Recording start failed; rolled back")
     }
@@ -305,9 +305,15 @@ class RecordingController: RecordingControlling {
 
     var recordingFile: RecordingDrag? { session?.file }
 
-    private(set) var failedStartKeptSound = false
+    private(set) var failedStartSoundPlace: SaveFolder?
 
     // MARK: - File path
+
+    /// Asked of the path itself: the chosen folder can come back at any moment.
+    private func saveFolder(of file: URL) -> SaveFolder {
+        guard let chosen = saveLocation.configuredDirectory else { return .chosen }
+        return file.deletingLastPathComponent().path == chosen.path ? .chosen : .fallback
+    }
 
     /// Generate a unique file path in the resolved save directory, with the
     /// extension for `format` (BL-015). `internal` for unit testing. The directory

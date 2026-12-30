@@ -676,7 +676,9 @@ class RecorderViewModel: ObservableObject {
             permissionStatus = .denied
             transition(to: .idle)
             // The guidance takes the place of an error, so only this is left to say.
-            if controller.failedStartKeptSound { presentError(Self.soundKeptMessage, recovery: nil) }
+            if let folder = controller.failedStartSoundPlace {
+                presentError(Self.soundKeptMessage(in: folder), recovery: nil)
+            }
         } catch WAVWriterError.fileCreationFailed, WAVWriterError.fileWriteFailed,
                 FLACEncoderError.setupFailed, M4AEncoderError.setupFailed {
             failStart(with: .outputCreationFailed)
@@ -709,11 +711,16 @@ class RecorderViewModel: ObservableObject {
     /// mentioned here and not made the last recording.
     private func failStart(with error: RecorderError) {
         transition(to: .error(error), presentingError: false)
-        let sound = controller.failedStartKeptSound ? " \(Self.soundKeptMessage)" : ""
+        let sound = controller.failedStartSoundPlace.map { " " + Self.soundKeptMessage(in: $0) } ?? ""
         presentError(error.message + sound, recovery: error.recovery)
     }
 
-    static let soundKeptMessage = "The sound captured so far is in your save folder."
+    static func soundKeptMessage(in folder: SaveFolder) -> String {
+        switch folder {
+        // The same words for both, until those for the fallback are decided.
+        case .chosen, .fallback: "The sound captured so far is in your save folder."
+        }
+    }
 
     /// The start itself, timed: macOS can keep it waiting for ever, and so can
     /// the clean-up after one that failed (BL-199).

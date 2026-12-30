@@ -171,6 +171,35 @@ struct FailedStartSoundTests {
         #expect(try AVAudioFile(forReading: url).length == 1_024)
     }
 
+    /// The words are the same for now; the place has to be known to change them.
+    @Test("Where the kept sound is, is known, also when the chosen folder comes back meanwhile",
+          arguments: Failure.allCases)
+    func place(failure: Failure) async throws {
+        let app = try App()
+        defer { app.remove() }
+        _ = try await failStart(failure, .wav, in: app) { _ in app.play() }
+        #expect(app.controller.failedStartSoundPlace == .chosen)
+
+        app.location.configuredDirectory = nil
+        _ = try await failStart(failure, .wav, in: app) { _ in app.play() }
+        #expect(app.controller.failedStartSoundPlace == .chosen, "nobody chose another folder")
+
+        app.location.configuredDirectory = URL(fileURLWithPath: "/Volumes/Gone/Takes", isDirectory: true)
+        app.location.isConfiguredLocationUnavailable = true
+        _ = try await failStart(failure, .wav, in: app) { _ in
+            app.play()
+            app.location.isConfiguredLocationUnavailable = false
+        }
+        #expect(app.controller.failedStartSoundPlace == .fallback)
+        #expect(app.messages.last == "\(Self.couldNotStart) \(Self.kept)")
+
+        app.capture.startCaptureError = nil
+        app.capture.onStartCapture = nil
+        _ = try await app.start(.wav)
+        #expect(app.controller.failedStartSoundPlace == nil)
+        await app.viewModel.stopRecording()
+    }
+
     @Test("Whatever the reason a start failed, the sound is mentioned")
     func otherReasons() async throws {
         let app = try App()

@@ -21,8 +21,9 @@ protocol RecordingControlling: AnyObject {
     var recordingURL: URL? { get }
     /// File identity sampled when the encoder created this take.
     var recordingFile: RecordingDrag? { get }
-    /// Whether the last start, which failed, left sound in the save folder.
-    var failedStartKeptSound: Bool { get }
+    /// Where the last start, which failed, left the sound it had; nil if there
+    /// is none.
+    var failedStartSoundPlace: SaveFolder? { get }
     /// Start recording in the given output `format` (BL-015), returning the file URL.
     /// The format is captured here, at start, and fixed for the recording.
     ///

@@ -1,5 +1,12 @@
 import Foundation
 
+/// The folder a take went to.
+enum SaveFolder: Sendable {
+    case chosen
+    /// The chosen one was away, so `SaveLocationProviding` gave another.
+    case fallback
+}
+
 /// Owns the output file from before the encoder opens it until teardown finishes.
 struct RecordingSession: Sendable {
     /// Tells this take's reports apart from an earlier take's. The layers below
@@ -8,6 +15,7 @@ struct RecordingSession: Sendable {
     let id = UUID()
     /// The file reserved for this take, including while capture starts or stops.
     let fileURL: URL
+    let folder: SaveFolder
     var file: RecordingDrag?
     /// The user may have been told that it records, so nobody can give up on it.
     var hasBegun = false

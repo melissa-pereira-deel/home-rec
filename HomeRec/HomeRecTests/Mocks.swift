@@ -389,7 +389,7 @@ final class MockRecordingControlling: RecordingControlling {
     private(set) var recordingURL: URL?
     var recordingFile: RecordingDrag? { recordingURL.flatMap(RecordingDrag.init(url:)) }
 
-    var failedStartKeptSound = false
+    var failedStartSoundPlace: SaveFolder?
 
     private(set) var startCount = 0
     private(set) var stopCount = 0

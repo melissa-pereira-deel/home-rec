@@ -31,6 +31,7 @@ struct EmptyTakeTests {
         let defaults: UserDefaults
         let capture = MockAudioCapturing()
         let source: MockAudioSourceProviding
+        let location: MockSaveLocationProviding
         let permissions = MockPermissionProviding(.granted)
         let pollClock = ManualPollClock()
         let recorder: AudioRecorder
@@ -48,7 +49,7 @@ struct EmptyTakeTests {
                 .appendingPathComponent("EmptyTakeTests-\(UUID().uuidString)", isDirectory: true)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             defaults = try #require(UserDefaults(suiteName: domain))
-            let location = MockSaveLocationProviding(directory: folder)
+            location = MockSaveLocationProviding(directory: folder)
             source = MockAudioSourceProviding(selectedSource: selected)
             recorder = AudioRecorder(encoderFactory: encoder)
             controller = RecordingController(
