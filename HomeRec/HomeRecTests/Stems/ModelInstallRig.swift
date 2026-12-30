@@ -34,6 +34,7 @@ nonisolated final class InstallSpy: Sendable {
         var afterCompile: (@Sendable () async throws -> Void)?
         var beforeLoad: (@Sendable (URL) async throws -> Void)?
         var osBuild = "25A100"
+        var families = StemModelFamily.shipped
         var available: @Sendable () -> Int64? = { 1 << 50 }
         var onNow: (@Sendable () -> Void)?
         /// Read when an environment is made. Nil: Core ML itself.
@@ -93,6 +94,7 @@ nonisolated final class InstallSpy: Sendable {
     var environment: ModelInstallEnvironment {
         var environment = ModelInstallEnvironment.live
         environment.computeUnits = .cpuOnly
+        environment.families = state.withLock { $0.families }
         environment.compile = compile
         environment.load = load
         environment.predictionCall = state.withLock { $0.predictionCall }
@@ -162,12 +164,15 @@ final class ModelInstallRig {
     ///   - standIn: the archive the server has and the catalog pins.
     ///   - handler: how the server answers; serves the archive by default.
     ///   - policy: the delays of the managers it makes.
+    ///   - families: the kinds of model this build runs; the entry has the
+    ///     contract of the first.
     init(_ standIn: String = "identity", isGateOpen: Bool = true, policy: StemsRunPolicy? = nil,
-         handler: StubServer.Handler? = nil) throws {
+         families: [StemModelFamily] = StemModelFamily.shipped, handler: StubServer.Handler? = nil) throws {
         if let policy { self.policy = policy }
         let payload = try Data(contentsOf: StemFixtures.url(of: "standin-\(standIn).aar"))
-        harness = DownloadHarness(payload: payload, handler: handler)
+        harness = DownloadHarness(payload: payload, contract: families[0].id, handler: handler)
         takeGate = CurrentValueSubject(isGateOpen)
+        spy.set { $0.families = families }
         manager = makeManager()
     }
 
@@ -176,11 +181,10 @@ final class ModelInstallRig {
     var versionDirectory: URL { store.root.appending(path: "\(entry.id)/\(entry.version)") }
 
     /// A manager over the same store, as the next launch would build it.
-    func makeManager(store: ModelStore? = nil, catalog: ModelCatalog? = nil,
-                     supported: Set<String> = ModelContract.supported, wantsModel: Bool = true) -> ModelManager {
+    func makeManager(store: ModelStore? = nil, catalog: ModelCatalog? = nil, wantsModel: Bool = true) -> ModelManager {
         let manager = ModelManager(
             store: store ?? harness.store, catalog: catalog ?? harness.catalog,
-            downloader: harness.downloader(), supported: supported, environment: spy.environment,
+            downloader: harness.downloader(), environment: spy.environment,
             notificationCenter: center, wantsModel: wantsModel, policy: policy, clock: clock, uptime: { [clock] in clock.now },
             isModelInUse: { [weak self] in self?.isModelInUse ?? false })
         manager.bind(recordingGate: takeGate.eraseToAnyPublisher())
@@ -196,8 +200,8 @@ final class ModelInstallRig {
     }
 
     /// Replaces the manager with one that has launched over the same store.
-    func relaunch(catalog: ModelCatalog? = nil, supported: Set<String> = ModelContract.supported) async {
-        manager = makeManager(catalog: catalog, supported: supported)
+    func relaunch(catalog: ModelCatalog? = nil) async {
+        manager = makeManager(catalog: catalog)
         await launch()
         await settled()
     }

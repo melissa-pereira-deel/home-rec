@@ -4,11 +4,14 @@
 //
 //  Whole-track statistics from the engine's first pass (BL-189f1).
 //
-//  Two consumers:
+//  Three consumers:
 //    · Normalisation, matching `demucs/api.py` `Separator.separate_tensor`:
 //      `ref = wav.mean(0)` (mono), `wav = (wav − ref.mean()) / (ref.std() + 1e-8)`,
 //      outputs `· (std + 1e-8) + mean`. `std` is torch's default, the unbiased
 //      (N − 1) estimator.
+//    · A model with a loudness target instead (`homerec.targetRMSDBFS`): the whole
+//      track is scaled so that its RMS over both channels is the target, and
+//      nothing is subtracted.
 //    · Silence (review ruling #16): a take whose **peak** over every channel and
 //      every frame is below −60 dBFS is skipped after pass 1, before any model
 //      loads. The peak is taken per channel, not on the mono mix, so a take whose
@@ -23,7 +26,8 @@
 import Accelerate
 import Foundation
 
-/// Running mono mean, unbiased standard deviation and peak of a stereo track.
+/// Running mono mean and unbiased standard deviation, and the RMS and peak of
+/// both channels, of a stereo track.
 nonisolated struct TrackStatistics: Sendable {
 
     /// `api.py`'s guard against dividing by a zero standard deviation.
@@ -42,9 +46,23 @@ nonisolated struct TrackStatistics: Sendable {
         let standardDeviation: Double
         /// Largest absolute sample over both channels.
         let peak: Float
+        /// RMS over both channels; 0 for an empty track.
+        let rootMeanSquare: Double
 
         /// `std + 1e-8`: the divisor for normalising and the factor for restoring.
         var scale: Double { standardDeviation + TrackStatistics.epsilon }
+
+        /// What a model's input is normalised with, `(x − offset) / scale`, and
+        /// its stems restored with: the mean and deviation, or, for a model
+        /// that asks for a loudness, whatever brings the track's RMS to it.
+        ///
+        /// A silent track has no level to bring anywhere; it never gets this
+        /// far (`isSilent`).
+        func level(targetRMSDBFS: Double?) -> (offset: Double, scale: Double) {
+            guard let targetRMSDBFS else { return (mean, scale) }
+            return (0, rootMeanSquare / pow(10, targetRMSDBFS / 20))
+        }
+
         /// `20 · log10(peak)`; `-infinity` for digital silence.
         var peakDBFS: Double { peak > 0 ? 20 * log10(Double(peak)) : -.infinity }
         /// Ruling #16: peak below −60 dBFS over the whole mix.
@@ -53,6 +71,9 @@ nonisolated struct TrackStatistics: Sendable {
 
     private(set) var frameCount: Int64 = 0
     private(set) var peak: Float = 0
+    /// Sum of the squares of both channels, added in the track's order, so it
+    /// doesn't depend on read sizes either.
+    private var squares = 0.0
     /// Statistics of the completed groups.
     private var foldedCount = 0.0
     private var foldedMean = 0.0
@@ -80,11 +101,15 @@ nonisolated struct TrackStatistics: Sendable {
         while index < count {
             let take = min(Self.groupSize - groupCount, count - index)
             let start = groupCount
+            var sum = squares
             group.withUnsafeMutableBufferPointer { buffer in
                 for i in 0..<take {
-                    buffer[start + i] = (Double(l[index + i]) + Double(r[index + i])) * 0.5
+                    let (left, right) = (Double(l[index + i]), Double(r[index + i]))
+                    buffer[start + i] = (left + right) * 0.5
+                    sum += left * left + right * right
                 }
             }
+            squares = sum
             groupCount += take
             index += take
             if groupCount == Self.groupSize {
@@ -110,7 +135,8 @@ nonisolated struct TrackStatistics: Sendable {
             frameCount: frameCount,
             mean: n > 0 ? copy.foldedMean : 0,
             standardDeviation: n > 1 ? (copy.foldedM2 / (n - 1)).squareRoot() : 0,
-            peak: peak
+            peak: peak,
+            rootMeanSquare: frameCount > 0 ? (squares / Double(2 * frameCount)).squareRoot() : 0
         )
     }
 

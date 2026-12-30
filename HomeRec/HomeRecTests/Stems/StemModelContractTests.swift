@@ -55,7 +55,8 @@ struct StemModelContractTests {
         #expect(contract.outputShapes == ["spec_out": [1, 4, 4, 2048, 336], "wave_out": [1, 4, 2, 343_980]])
     }
 
-    @Test(arguments: StemModelContract.MetadataKey.allCases)
+    /// But for the two that only some models have: see `StemModelFamilyContractTests`.
+    @Test(arguments: StemModelContract.MetadataKey.allCases.filter { ![.targetRMSDBFS, .stages].contains($0) })
     func everyKeyIsRequired(key: StemModelContract.MetadataKey) {
         #expect(throws: StemModelContract.Violation.missingMetadata(key)) {
             try StemModelContract(metadata: metadata(key, nil))

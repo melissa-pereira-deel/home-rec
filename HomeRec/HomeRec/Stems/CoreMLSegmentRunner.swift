@@ -24,6 +24,10 @@
 //  backings) and whatever scratch it uses inside the prediction; nothing
 //  segment-sized is allocated here.
 //
+//  A staged model is the exception. Core ML refuses output backings for a
+//  pipeline, so it allocates the result and its rows are copied into the same
+//  memory the backings would have been.
+//
 //  Why cancellation is checked before every prediction, retry included: a
 //  prediction can't be interrupted once started, so the only way to honour a
 //  pause promptly is never to start one after cancellation (R-PAUSE).
@@ -104,7 +108,8 @@ nonisolated final class CoreMLSegmentRunner {
     /// True while a prediction is in flight; the buffers belong to Core ML then.
     private(set) var isPredicting = false
     /// Predictions whose result Core ML did not write into the output
-    /// backings, so it had to be copied. Expected to stay 0.
+    /// backings, so it had to be copied. Expected to stay 0, except for a
+    /// staged model, which copies every one.
     private(set) var outputCopyCount = 0
 
     /// The call that runs one prediction. Production calls Core ML; tests
@@ -118,7 +123,8 @@ nonisolated final class CoreMLSegmentRunner {
     private let mixArray: MLMultiArray
     private let specArray: MLMultiArray
     private let specOutArray: MLMultiArray
-    private let waveOutArray: MLMultiArray
+    /// Nil when the model returns no waveform.
+    private let waveOutArray: MLMultiArray?
     private let inputs: MLDictionaryFeatureProvider
     private let options: MLPredictionOptions
 
@@ -131,13 +137,16 @@ nonisolated final class CoreMLSegmentRunner {
     /// recompile-once policy and the production configuration); `sending`
     /// because the runner keeps it for its own actor from then on.
     ///
+    /// - Parameter families: the kinds of model to accept. The engine and the
+    ///   installer already know the model's contract and pass its family alone.
     /// - Throws: `SeparationError.modelContractMismatch` if the model doesn't
     ///   meet the contract (sizes included: see `StemModelContract.Limits`).
     ///   Nothing is predicted.
-    init(model: sending MLModel, predictionCall: PredictionCall? = nil) throws {
+    init(model: sending MLModel, families: [StemModelFamily] = StemModelFamily.shipped,
+         predictionCall: PredictionCall? = nil) throws {
         let contract: StemModelContract
         do {
-            contract = try StemModelContract(validating: model.modelDescription)
+            contract = try StemModelContract(validating: model.modelDescription, families: families)
         } catch {
             throw SeparationError.modelContractMismatch
         }
@@ -147,19 +156,22 @@ nonisolated final class CoreMLSegmentRunner {
 
         let inputShapes = contract.inputShapes
         let outputShapes = contract.outputShapes
-        mixArray = try Self.makeArray(inputShapes[StemModelContract.Tensor.mix])
+        mixArray = try Self.makeArray(contract.audioShape)
         specArray = try Self.makeArray(inputShapes[StemModelContract.Tensor.spec])
         specOutArray = try Self.makeArray(outputShapes[StemModelContract.Tensor.specOut])
-        waveOutArray = try Self.makeArray(outputShapes[StemModelContract.Tensor.waveOut])
-        inputs = try MLDictionaryFeatureProvider(dictionary: [
-            StemModelContract.Tensor.mix: MLFeatureValue(multiArray: mixArray),
-            StemModelContract.Tensor.spec: MLFeatureValue(multiArray: specArray),
-        ])
+        waveOutArray = try contract.family.hasWaveform
+            ? Self.makeArray(outputShapes[StemModelContract.Tensor.waveOut]) : nil
+        var features = [StemModelContract.Tensor.spec: MLFeatureValue(multiArray: specArray)]
+        if contract.family.hasWaveform {
+            features[StemModelContract.Tensor.mix] = MLFeatureValue(multiArray: mixArray)
+        }
+        inputs = try MLDictionaryFeatureProvider(dictionary: features)
         options = MLPredictionOptions()
-        options.outputBackings = [
-            StemModelContract.Tensor.specOut: specOutArray,
-            StemModelContract.Tensor.waveOut: waveOutArray,
-        ]
+        if !contract.isStaged {
+            var backings = [StemModelContract.Tensor.specOut: specOutArray]
+            backings[StemModelContract.Tensor.waveOut] = waveOutArray
+            options.outputBackings = backings
+        }
     }
 
     /// Loads a compiled model itself, for tests and tools. Production loads
@@ -168,6 +180,7 @@ nonisolated final class CoreMLSegmentRunner {
     /// - Throws: `SeparationError.modelUnavailable` if the model can't be
     ///   loaded; otherwise as `init(model:)`.
     convenience init(compiledModelAt url: URL, computeUnits: StemComputeUnits,
+                     families: [StemModelFamily] = StemModelFamily.shipped,
                      predictionCall: PredictionCall? = nil) async throws {
         let model: MLModel
         do {
@@ -175,7 +188,7 @@ nonisolated final class CoreMLSegmentRunner {
         } catch {
             throw SeparationError.modelUnavailable
         }
-        try self.init(model: model, predictionCall: predictionCall)
+        try self.init(model: model, families: families, predictionCall: predictionCall)
     }
 
     /// A zeroed, contiguous Float32 array over memory it frees itself. Every
@@ -211,7 +224,8 @@ nonisolated final class CoreMLSegmentRunner {
     ///
     /// Contiguous Float32 in C order: `mix` is `[channel][sample]`
     /// (`audioChannels × segmentFrames`), `spec` is `[cac][bin][frame]` with
-    /// CaC planes L.re, L.im, R.re, R.im. The memory is reused by every
+    /// CaC planes L.re, L.im, R.re, R.im. `mix` is there to make `spec` from
+    /// even when the model doesn't take it. The memory is reused by every
     /// segment, so whatever the previous segment left there is overwritten
     /// only where `body` writes.
     ///
@@ -233,7 +247,8 @@ nonisolated final class CoreMLSegmentRunner {
     ///
     /// Contiguous Float32 in C order: `specOut` is `[source][cac][bin][frame]`
     /// and `waveOut` is `[source][channel][sample]`, with `source` indexing
-    /// `contract.sources`. Valid until the next `predict`.
+    /// `contract.sources`. `waveOut` is empty when the model returns no
+    /// waveform. Valid until the next `predict`.
     ///
     /// - Throws: `SeparationError.busy` while a prediction is in flight (Core
     ///   ML is writing these buffers then). Otherwise whatever `body` throws.
@@ -242,7 +257,8 @@ nonisolated final class CoreMLSegmentRunner {
     ) throws -> R {
         guard !isPredicting else { throw SeparationError.busy }
         return try specOutArray.withUnsafeBufferPointer(ofType: Float.self) { specOut in
-            try waveOutArray.withUnsafeBufferPointer(ofType: Float.self) { waveOut in
+            guard let waveOutArray else { return try body(specOut, UnsafeBufferPointer(start: nil, count: 0)) }
+            return try waveOutArray.withUnsafeBufferPointer(ofType: Float.self) { waveOut in
                 try body(specOut, waveOut)
             }
         }
@@ -299,21 +315,37 @@ nonisolated final class CoreMLSegmentRunner {
             }
             try Task.checkCancellation()
             try adoptOutput(StemModelContract.Tensor.specOut, into: specOutArray, from: result)
-            try adoptOutput(StemModelContract.Tensor.waveOut, into: waveOutArray, from: result)
-            if Self.isFinite(specOutArray) && Self.isFinite(waveOutArray) { return }
+            if let waveOutArray {
+                try adoptOutput(StemModelContract.Tensor.waveOut, into: waveOutArray, from: result)
+            }
+            if Self.isFinite(specOutArray) && waveOutArray.map(Self.isFinite) ?? true { return }
         }
         throw SeparationError.nonFiniteOutput(segment: segment)
     }
 
     /// Makes sure `backing` holds the result. Core ML writes into the backing
-    /// it was given; if it ever returns a different array instead, its values
-    /// are copied in, honouring that array's strides.
+    /// it was given; for a staged model, which gets none, and if it ever
+    /// returns a different array instead, the values are copied in.
     private func adoptOutput(_ name: String, into backing: MLMultiArray,
                              from result: any MLFeatureProvider) throws {
-        guard let produced = result.featureValue(for: name)?.multiArrayValue,
-              produced.shape == backing.shape, produced.dataType == .float32
-        else { throw SeparationError.modelContractMismatch }
+        guard let produced = result.featureValue(for: name)?.multiArrayValue else {
+            throw SeparationError.modelContractMismatch
+        }
         guard produced !== backing else { return }
+        try Self.copy(produced, into: backing)
+        outputCopyCount += 1
+    }
+
+    /// Copies `produced` into `backing`, a contiguous array of the same shape,
+    /// a row at a time: Core ML pads rows and planes as it likes, and a segment
+    /// is millions of elements.
+    ///
+    /// - Throws: `SeparationError.modelContractMismatch` if the shapes or the
+    ///   element types differ, or the strides reach outside the array.
+    static func copy(_ produced: MLMultiArray, into backing: MLMultiArray) throws {
+        guard produced.shape == backing.shape, produced.dataType == .float32, backing.dataType == .float32 else {
+            throw SeparationError.modelContractMismatch
+        }
         let shape = produced.shape.map(\.intValue)
         let strides = produced.strides.map(\.intValue)
         // The furthest element the strides reach must lie inside the array.
@@ -327,15 +359,20 @@ nonisolated final class CoreMLSegmentRunner {
         guard produced.withUnsafeBufferPointer(ofType: Float.self, { reach < $0.count }) else {
             throw SeparationError.modelContractMismatch
         }
-        outputCopyCount += 1
+        guard let row = shape.last, let step = strides.last else { throw SeparationError.modelContractMismatch }
         produced.withUnsafeBufferPointer(ofType: Float.self) { source in
             backing.withUnsafeMutableBufferPointer(ofType: Float.self) { destination, _ in
-                var index = [Int](repeating: 0, count: shape.count)
-                for flat in 0..<destination.count {
+                guard let from = source.baseAddress, let to = destination.baseAddress else { return }
+                var index = [Int](repeating: 0, count: shape.count - 1)
+                for flat in Swift.stride(from: 0, to: destination.count, by: row) {
                     var offset = 0
-                    for axis in shape.indices { offset += index[axis] * strides[axis] }
-                    destination[flat] = source[offset]
-                    var axis = shape.count - 1
+                    for axis in index.indices { offset += index[axis] * strides[axis] }
+                    if step == 1 {
+                        (to + flat).update(from: from + offset, count: row)
+                    } else {
+                        for i in 0..<row { to[flat + i] = from[offset + i * step] }
+                    }
+                    var axis = index.count - 1
                     while axis >= 0 {
                         index[axis] += 1
                         if index[axis] < shape[axis] { break }

@@ -113,16 +113,17 @@ nonisolated struct DownloadHarness: Sendable {
     /// - Parameters:
     ///   - payload: the archive the entry pins (size and SHA-256).
     ///   - urlScheme: the pinned URL's scheme; anything but `https` is refused.
+    ///   - contract: the entry's contract id.
     ///   - handler: how the stub answers; defaults to serving `payload` whole.
     init(payload: Data = syntheticArchive(1 << 20), urlScheme: String = "https",
-         handler: StubServer.Handler? = nil) {
+         contract: String = ModelFixtures.contract, handler: StubServer.Handler? = nil) {
         self.payload = payload
         let body = payload
         server = StubServer.register(handler ?? { _, _ in .ok(body) })
         temp = TemporaryModelStore()
         var components = URLComponents(url: server.url(), resolvingAgainstBaseURL: false)!
         components.scheme = urlScheme
-        entry = ModelFixtures.entry(archiveBytes: Int64(payload.count), sha256: sha256Hex(payload),
+        entry = ModelFixtures.entry(contract: contract, archiveBytes: Int64(payload.count), sha256: sha256Hex(payload),
                                     url: components.url!.absoluteString)
         catalog = ModelCatalog(entries: [entry])
     }

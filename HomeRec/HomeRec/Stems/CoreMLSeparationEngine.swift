@@ -7,10 +7,11 @@
 //
 //  Pass 1 reads the mix once for whole-track statistics (Demucs normalises the
 //  whole track by its mono mean and standard deviation before cutting it into
-//  segments). Pass 2 reads it again and runs the model one segment per pull,
-//  overlap-adding the segments into a ring that is emptied as fast as segments
-//  finalise it. The work itself lives in `CoreMLSeparationJob`; this actor owns
-//  one job at a time and the busy rule around it.
+//  segments; another family may want it at a set loudness). Pass 2 reads it
+//  again and runs the model one segment per pull, overlap-adding the segments
+//  into a ring that is emptied as fast as segments finalise it. The work itself
+//  lives in `CoreMLSeparationJob`; this actor owns one job at a time and the
+//  busy rule around it.
 //
 //  Why an actor on its own serial queue (review ruling #7): a segment is
 //  seconds of STFT, Core ML and overlap-add work. On the cooperative pool that
@@ -30,7 +31,7 @@
 import CoreML
 import Foundation
 
-/// Separates a mix with a Core ML model that meets `cac-stft-htdemucs-v1`.
+/// Separates a mix with a Core ML model that meets a `StemModelContract`.
 ///
 /// Construct it with the model's parsed contract and a way to load the model;
 /// loading happens once per run, after the statistics pass. The engine never
@@ -131,18 +132,14 @@ actor CoreMLSeparationEngine: SeparationEngine {
     /// types are kept separate (the contract describes a model, the
     /// configuration drives the DSP), and a test ties their fields together.
     nonisolated static func spectrogramConfig(for geometry: StemModelGeometry) -> SpectrogramConfig {
-        let framing: SpectrogramConfig.Framing
-        switch geometry.framing {
-        case .htdemucs: framing = .htdemucs
-        }
-        return SpectrogramConfig(
+        SpectrogramConfig(
             sampleRate: geometry.sampleRate,
             segmentFrames: geometry.segmentFrames,
             overlap: geometry.overlap,
             transitionPower: geometry.transitionPower,
             nfft: geometry.nfft,
             hop: geometry.hop,
-            framing: framing,
+            framing: geometry.framing,
             sourceCount: geometry.sourceCount,
             audioChannels: geometry.audioChannels
         )
@@ -214,6 +211,9 @@ extension CoreMLSeparationEngine {
         var modelLoads = 0
         /// Predictions started, retries included.
         var predictions = 0
+        /// Outputs that Core ML returned in arrays of its own, so that they had
+        /// to be copied in: every one for a staged model, none otherwise.
+        var outputCopies = 0
         var segmentsCompleted = 0
         var segmentCount = 0
         /// Frames of every stem delivered in blocks.

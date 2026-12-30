@@ -57,10 +57,10 @@ nonisolated struct ReadyStemModel: Equatable, Sendable {
     let installed: InstalledModel
     let contract: StemModelContract
 
-    /// Nil when the receipt doesn't carry a contract this build can parse.
-    init?(_ installed: InstalledModel) {
+    /// Nil when the receipt doesn't carry a contract of one of `families`.
+    init?(_ installed: InstalledModel, families: [StemModelFamily] = StemModelFamily.shipped) {
         guard let metadata = installed.receipt.contractMetadata,
-              let contract = try? StemModelContract(metadata: metadata),
+              let contract = try? StemModelContract(metadata: metadata, families: families),
               contract.id == installed.contract else { return nil }
         self.installed = installed
         self.contract = contract
@@ -254,6 +254,8 @@ nonisolated struct ModelInstallEnvironment: Sendable {
     var load: @Sendable (_ compiled: URL, _ units: StemComputeUnits) async throws -> sending MLModel
     /// The warm-up's prediction. Nil calls Core ML directly, as the app does.
     var predictionCall: CoreMLSeparationEngine.PredictionCall?
+    /// The kinds of model that may be installed and used.
+    var families = StemModelFamily.shipped
     /// Free bytes on the volume holding `url`'s parent, as `DiskSpace.availableBytes(at:)`.
     var availableBytes: @Sendable (URL) -> Int64?
     /// Space every check leaves untouched for the next recording.
@@ -379,7 +381,7 @@ actor ModelInstaller {
         }
         return installed.lazy
             .filter { [setAside] in !setAside.contains($0.reference) }
-            .compactMap(ReadyStemModel.init).first
+            .compactMap { [families = environment.families] in ReadyStemModel($0, families: families) }.first
     }
 
     /// Whether `model` has not been warmed since the last OS update.
@@ -570,7 +572,7 @@ actor ModelInstaller {
             try Task.checkCancellation()
             throw ModelInstallError.unusable(.load)
         }
-        guard let contract = try? StemModelContract(validating: description) else {
+        guard let contract = try? StemModelContract(validating: description, families: environment.families) else {
             throw ModelInstallError.unusable(.contract)
         }
         if case .catalog(let entry) = origin, entry.contract != contract.id { throw ModelInstallError.unusable(.contract) }
@@ -600,7 +602,7 @@ actor ModelInstaller {
             contractMetadata: description.metadata,
             displayName: entry?.displayName, publisher: entry?.publisher, trainingData: entry?.trainingData,
             termsURL: entry?.licence.url, termsHash: entry?.licence.termsHash))
-        guard let ready = ReadyStemModel(installed) else {
+        guard let ready = ReadyStemModel(installed, families: environment.families) else {
             try? store.delete(installed)
             throw ModelInstallError.unusable(.contract)
         }
@@ -641,7 +643,7 @@ actor ModelInstaller {
         // Best effort, and first: see `ModelReceipt.warmedOnOSBuild`.
         let marked = (try? store.updateReceipt(of: model.installed) { $0.warmedOnOSBuild = build }) ?? model.installed
         while !(try await predictOnce(with: marked, contract: model.contract, mayRecompile: mayRecompile)) {}
-        return ReadyStemModel(marked) ?? model
+        return ReadyStemModel(marked, families: environment.families) ?? model
     }
 
     /// Loads the model and runs the warm-up's prediction on it.
@@ -657,7 +659,8 @@ actor ModelInstaller {
         let loaded = mayRecompile ? try await loadRecompiling(model) : try await load(at: model)
         do {
             let runner = try CoreMLSegmentRunner(
-                model: loaded, predictionCall: environment.predictionCall.map { PredictionForwarder(call: $0).forward })
+                model: loaded, families: [contract.family],
+                predictionCall: environment.predictionCall.map { PredictionForwarder(call: $0).forward })
             guard runner.contract == contract else { throw SeparationError.modelContractMismatch }
             try runner.withInputs { mix, spec in
                 mix.update(repeating: Self.warmUpMixValue)

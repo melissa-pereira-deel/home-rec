@@ -281,6 +281,17 @@ enum EngineFixtures {
 
     /// This process's physical footprint, the figure Activity Monitor shows.
     static func physicalFootprint() -> Int64 {
+        virtualMemory().map { Int64($0.phys_footprint) } ?? -1
+    }
+
+    /// The highest it has ever been, by the kernel's own account: a peak that
+    /// falls between two readings of `physicalFootprint` counts too. It cannot
+    /// be reset, so it covers all that the process did before.
+    static func peakPhysicalFootprint() -> Int64 {
+        virtualMemory()?.ledger_phys_footprint_peak ?? -1
+    }
+
+    private static func virtualMemory() -> task_vm_info_data_t? {
         var info = task_vm_info_data_t()
         var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
         let result = withUnsafeMutablePointer(to: &info) {
@@ -288,7 +299,7 @@ enum EngineFixtures {
                 task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
             }
         }
-        return result == KERN_SUCCESS ? Int64(info.phys_footprint) : -1
+        return result == KERN_SUCCESS ? info : nil
     }
 
     // MARK: - The reference chain
