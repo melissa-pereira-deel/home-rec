@@ -37,7 +37,7 @@ struct StemsModelStripMotionTests {
     }
 
     /// Has the setup fail with the surface open, and Off take the strip away
-    /// again, until `isSeen` or five times.
+    /// again. Look during both transitions, for up to five attempts.
     private func failAndTurnOff(_ rig: StemsStatusLineRig, _ watch: () async throws -> Bool) async throws -> Bool {
         for go in 0..<5 {
             if go == 0 {
@@ -46,10 +46,10 @@ struct StemsModelStripMotionTests {
                 rig.status.chooseOn(in: .settings)
                 await rig.failAgain(.offline) { rig.status.confirmDownload() }
             }
-            let isSeen = try await watch()
+            let entering = try await watch()
             rig.turnOff()
-            _ = await frames {}
-            if isSeen { return true }
+            let leaving = try await watch()
+            if entering || leaving { return true }
         }
         return false
     }
@@ -62,26 +62,33 @@ struct StemsModelStripMotionTests {
         let shown = await UnseenSurface(.window, rig, stems: rig.status, reduceMotion: reduceMotion)
         defer { shown.close() }
         let before = shown.render()
+        // Accessibility can report the resting frame throughout a transition.
+        // Watch the rendered fill at the left margin as well. A fade changes
+        // the whole column at once. A slide uncovers only part of it.
+        let height = StemsModelStripSlot.height(compact: false)
+        let top = before.size.height - height
+        let margin = CGRect(x: 3, y: top, width: 1, height: height)
+        let empty = before.part(margin)
         var places: Set<CGFloat> = []
+        var edges: Set<Int> = []
         let hasTravelled = try await failAndTurnOff(rig) {
-            // A full 2x render and twenty main-actor yields can use up the
-            // entire slide on a busy Mac. Sample geometry immediately and
-            // between pictures, keeping the pixel check throughout the slide.
             let end = ContinuousClock.now + Self.longest
-            var nextPicture = ContinuousClock.now
             repeat {
+                let picture = shown.render()
+                #expect(picture.isSame(as: before, above: top), "something else moved with it")
                 if let strip = shown.strip { places.insert(strip.frame.minY) }
-                if ContinuousClock.now >= nextPicture {
-                    #expect(shown.render().isSame(as: before, above: 414), "something else moved with it")
-                    nextPicture = ContinuousClock.now + .milliseconds(40)
+                let rows = picture.part(margin)
+                if let edge = rows.indices.first(where: { rows[$0] != empty[$0] }) {
+                    edges.insert(edge)
                 }
                 try await Task.sleep(for: .milliseconds(5))
             } while ContinuousClock.now < end
-            return places.count > 1
+            return edges.count > 1 || places.count > 1
         }
         let atRest = try #require(places.min())
-        #expect(hasTravelled == !reduceMotion, "seen at \(places.sorted())")
-        #expect(places.allSatisfy { $0 - atRest <= 36 }, "further than its own height: \(places.sorted())")
+        #expect(edges.contains(0), "the strip never filled its slot")
+        #expect(hasTravelled == !reduceMotion, "edges \(edges.sorted()), text at \(places.sorted())")
+        #expect(places.allSatisfy { $0 - atRest <= height }, "further than its own height: \(places.sorted())")
         #expect(shown.render().isSame(as: before))
     }
 
