@@ -140,8 +140,8 @@ struct StemsRealModelTests {
             """)
     }
 
-    /// Measured with SC-Former and with HTDemucs: 0.96 or more for a stem's own
-    /// part, 0.09 or less for any other. Far from both, so that another model
+    /// Measured here with SC-Former only: 0.97 or more for a stem's own part,
+    /// 0.05 or less for any other. Far from both, so that another model
     /// that separates this song passes, and one stem under another's name can't.
     private static let ownPart = 0.8
     private static let anotherPart = 0.4
