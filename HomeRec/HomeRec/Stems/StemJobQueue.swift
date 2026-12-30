@@ -680,8 +680,12 @@ final class StemJobQueue: ObservableObject {
         guard !isLockedByNewerVersion else { return }
 
         var checked = jobs
-        for index in checked.indices {
-            if let identity = scan.confirmed[checked[index].id] { checked[index].identity = identity }
+        var adoptedIdentity = false
+        for index in checked.indices where checked[index].identity == nil {
+            if let identity = scan.confirmed[checked[index].id] {
+                checked[index].identity = identity
+                adoptedIdentity = true
+            }
         }
         let gone = checked.filter { scan.gone.contains($0.id) }
         checked.removeAll { scan.gone.contains($0.id) }
@@ -698,7 +702,7 @@ final class StemJobQueue: ObservableObject {
 
         let count = jobs.count
         enforceCapacity()
-        if !gone.isEmpty || !scan.cleanedUp.isEmpty || jobs.count != count { persist() }
+        if adoptedIdentity || !gone.isEmpty || !scan.cleanedUp.isEmpty || jobs.count != count { persist() }
         if jobs.contains(where: Self.isRunnable) { runner?.jobsDidBecomeRunnable() }
         // A drive that came back since the scan looked has had its event, and
         // `drivesDidChange` left these jobs to the scan.
