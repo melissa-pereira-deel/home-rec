@@ -299,7 +299,18 @@ extension Take {
         let stretch = zip(edges, edges.dropFirst()).map { $0.upperBound..<max($0.upperBound, $1.lowerBound) }
             .max { $0.count < $1.count } ?? 0..<0
         let steady = left[stretch.clamped(to: 0..<left.count)]
-        let rises = zip(steady, steady.dropFirst()).count { $0 < 0 && $1 >= 0 }
+        // A rise counts only from well below zero to well above it: after a hole
+        // the sound comes back with a little ringing around zero.
+        var rises = 0
+        var isLow = false
+        for sample in steady {
+            if sample < -0.05 {
+                isLow = true
+            } else if sample > 0.05, isLow {
+                rises += 1
+                isLow = false
+            }
+        }
         let pitch = steady.isEmpty ? 0 : Double(rises) * 48000 / Double(steady.count)
         if abs(pitch - tone) > tone * 0.01 { problems.append(String(format: "the pitch is %.0f Hz", pitch)) }
 

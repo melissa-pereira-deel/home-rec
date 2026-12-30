@@ -27,7 +27,7 @@ jobs:
       - name: Build
         run: |
           scripts/real-capture/build.sh out/good
-          for kind in unheld late lossy; do
+          for kind in unheld late lossy wide; do
             scripts/real-capture/break.sh "$kind" "broken-$kind"
             scripts/real-capture/build.sh "out/$kind" "broken-$kind"
           done
@@ -51,9 +51,11 @@ jobs:
           - { os: macos-15, kind: unheld, attempt: 1 }
           - { os: macos-15, kind: late, attempt: 1 }
           - { os: macos-15, kind: lossy, attempt: 1 }
+          - { os: macos-15, kind: wide, attempt: 1 }
           - { os: macos-26, kind: unheld, attempt: 1 }
           - { os: macos-26, kind: late, attempt: 1 }
           - { os: macos-26, kind: lossy, attempt: 1 }
+          - { os: macos-26, kind: wide, attempt: 1 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
