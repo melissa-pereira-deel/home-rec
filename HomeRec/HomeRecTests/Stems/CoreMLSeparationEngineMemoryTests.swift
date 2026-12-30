@@ -43,6 +43,9 @@ final class CoreMLSeparationEngineMemoryTests {
         var baseline: Memory
         /// The highest of each sampled after that.
         var peak: Memory
+        /// The highest of each since the run began, the level-measuring pass
+        /// included: what that one keeps is already in `baseline`.
+        var highest: Memory
         var frames: Int64
 
         var footprintGrowth: Int64 { peak.footprint - baseline.footprint }
@@ -68,7 +71,7 @@ final class CoreMLSeparationEngineMemoryTests {
     }
 
     /// Separates `seconds` of 48 kHz audio without keeping any of it,
-    /// sampling the memory every 25 blocks from the 20th on.
+    /// sampling the memory every 25 events, and every 25 blocks from the 20th on.
     private func separate(seconds: Int, engine: CoreMLSeparationEngine) async throws -> Measured {
         let rate = 48_000
         let frames = rate * seconds
@@ -81,12 +84,16 @@ final class CoreMLSeparationEngineMemoryTests {
         let request = try EngineFixtures.request(for: url)
         let run = engine.separate(request)
 
+        var events = 0
         var blocks = 0
         var baseline = Memory()
         var peak = baseline
+        var highest = baseline
         var delivered: Int64 = 0
         do {
             for try await event in run {
+                events += 1
+                if events % 25 == 0 { highest.raise(to: Memory()) }
                 guard case .block(let block) = event else { continue }
                 #expect(block.startFrame == delivered)
                 delivered = block.endFrame
@@ -99,14 +106,16 @@ final class CoreMLSeparationEngineMemoryTests {
             throw error
         }
         peak.raise(to: Memory())
+        highest.raise(to: peak)
         return Measured(report: try #require(await engine.lastRunReport), baseline: baseline, peak: peak,
-                        frames: delivered)
+                        highest: highest, frames: delivered)
     }
 
     // Measured on an Apple Silicon Mac, in a run of the whole suite: 0 MB of
-    // growth in both measures against 439 MB of stems, in 32 s. Mutation
+    // growth in both measures against 439 MB of stems, in 32 s. Mutations
     // measured: the input resampler keeps every block it converts, 100 MB
-    // allocated, of which the footprint shows 10.
+    // allocated, of which the footprint shows 10; the first pass keeps every
+    // block it measures, 93 MB more than the short take and 0 MB after block 20.
     @Test func memoryDoesNotGrowWithTheTakesLength() async throws {
         let engine = try await EngineFixtures.engine("gains")
 
@@ -125,8 +134,11 @@ final class CoreMLSeparationEngineMemoryTests {
 
         // Against what holding the stems would take (4 stems × 2 channels × Float32).
         let stemsBytes = long.frames * 8 * 4
-        print("[f4-metric] growth over 300 s: footprint \(long.footprintGrowth / 1_048_576) MB, allocated \(long.allocatedGrowth / 1_048_576) MB, of \(stemsBytes / 1_048_576) MB stems; over 30 s: \(short.footprintGrowth / 1_048_576) MB, \(short.allocatedGrowth / 1_048_576) MB")
+        // Both runs from their start, so that the first pass counts too.
+        let overShort = long.highest.allocated - short.highest.allocated
+        print("[f4-metric] growth over 300 s: footprint \(long.footprintGrowth / 1_048_576) MB, allocated \(long.allocatedGrowth / 1_048_576) MB, of \(stemsBytes / 1_048_576) MB stems; over 30 s: \(short.footprintGrowth / 1_048_576) MB, \(short.allocatedGrowth / 1_048_576) MB; highest allocated \(long.highest.allocated / 1_048_576) MB against \(short.highest.allocated / 1_048_576) MB")
         #expect(long.footprintGrowth < 64 << 20, "footprint grew \(long.footprintGrowth / 1_048_576) MB over the 5-minute take")
         #expect(long.allocatedGrowth < 64 << 20, "allocated bytes grew \(long.allocatedGrowth / 1_048_576) MB over the 5-minute take")
+        #expect(overShort < 64 << 20, "the 5-minute take allocated \(overShort / 1_048_576) MB more than the 30-second one")
     }
 }
