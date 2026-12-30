@@ -35,6 +35,8 @@ struct StemsWindowControllerTests {
         CGRect(x: display.frame.minX + x, y: display.frame.maxY - 25, width: 30, height: 25)
     }
 
+    private static let panelSwitch = "Split new recordings into stems"
+
     // MARK: - One window
 
     @Test("There is no window until it is asked for, and then the same one, however often it opens")
@@ -112,7 +114,7 @@ struct StemsWindowControllerTests {
 
     @Test("Every way of closing ends the question once, and answers nothing", arguments: Closing.allCases)
     func closing(_ closing: Closing) async throws {
-        let rig = try await StemsWindowRig(panel: closing == .notNow ? StemsWindowRig.notNowPanel : nil)
+        let rig = try await StemsWindowRig()
         defer { rig.close() }
         rig.status.chooseOn(in: .window)
         rig.controller.show()
@@ -132,7 +134,7 @@ struct StemsWindowControllerTests {
         #expect(!rig.controller.isOpen)
         #expect(rig.closes == 1)
         #expect(rig.status.step == nil)
-        #expect(rig.status.settings(in: .window) == .off)
+        #expect(rig.status.settings == .off)
         #expect(rig.preferenceWrites.isEmpty && rig.settings.downloader.started == 0)
 
         // Closed is closed: a question asked since is not this window's to end.
@@ -157,18 +159,25 @@ struct StemsWindowControllerTests {
             charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53))
     }
 
-    @Test("No choice closes it: not On, not Download, not Off")
+    @Test("No choice closes it: not Set up…, not Download, not the switch, not an answer to Off")
     func choicesKeepItOpen() async throws {
         let rig = try await StemsWindowRig()
         defer { rig.close() }
         rig.controller.show()
-        try rig.press("On")
+        try rig.press("Set up…")
         #expect(rig.status.step?.place == .window && rig.controller.isOpen)
-        try rig.press("Download 84.3 megabytes")
-        #expect(rig.status.step == nil && rig.status.settings.offersCancel)
+        try rig.press(StemsSettingsRig.download)
+        #expect(rig.status.step == nil && rig.status.settings.isDownloading)
         await settle()
         #expect(rig.controller.isOpen, "the end of the question closed the window")
-        try rig.press("Off")
+        try await rig.finishTake()
+        try rig.press(Self.panelSwitch)
+        #expect(rig.status.step?.kind == .offQuestion)
+        try rig.press("Keep on")
+        await settle()
+        #expect(rig.controller.isOpen && rig.status.step == nil)
+        try rig.press(Self.panelSwitch)
+        try rig.press("Turn off")
         #expect(rig.status.settings == .off)
         await settle()
         #expect(rig.controller.isOpen && rig.closes == 0)
@@ -205,12 +214,12 @@ struct StemsWindowControllerTests {
         defer { rig.close() }
         rig.status.chooseOn(in: .window)
         rig.controller.show()
-        #expect(try rig.buttons().contains("Download 84.3 megabytes"))
+        #expect(try rig.buttons().contains(StemsSettingsRig.download))
         let last = try #require(rig.controller.window?.contentViewController)
         rig.controller.close()
         rig.controller.show()
         #expect(rig.controller.window?.contentViewController !== last)
-        #expect(try rig.buttons() == ["Off", "On"])
+        #expect(try rig.buttons() == ["Set up…"])
     }
 
     @Test("Closed, it lets its content go, a turn later; opened again at once, it keeps the new one")
@@ -232,7 +241,7 @@ struct StemsWindowControllerTests {
         let new = try #require(window.contentViewController)
         await settle()
         #expect(window.contentViewController === new)
-        #expect(try rig.buttons() == ["Off", "On"])
+        #expect(try rig.buttons() == ["Set up…"])
     }
 
     @Test("It follows its content's height, and its top edge and width stay")
@@ -243,7 +252,7 @@ struct StemsWindowControllerTests {
         let window = try #require(rig.controller.window)
         _ = try rig.controls()
         let small = window.frame
-        #expect(small.width == 250 && small.height > 40)
+        #expect(small.width == 280 && small.height > 40)
 
         rig.status.chooseOn(in: .window)
         await waitUntil("the window to grow") {
@@ -259,6 +268,28 @@ struct StemsWindowControllerTests {
             return window.frame.height == small.height
         }
         #expect(window.frame == small)
+    }
+
+    /// The approved panel has 8 points between the title bar and the label's
+    /// row, which is 28 points high.
+    @Test("The label is 22 points under the title bar, and the window as high as that needs",
+          arguments: [StemsSettingsRig.Scene.off, .on])
+    func roomAboveTheLabel(scene: StemsSettingsRig.Scene) async throws {
+        let rig = try await StemsWindowRig(startingWith: scene)
+        defer { rig.close() }
+        rig.place = StemsWindowPlace(icon: Self.icon(at: 485, on: Self.first), displays: [Self.first], pointer: .zero)
+        rig.controller.show()
+        let window = try #require(rig.controller.window)
+        // The label, or the switch in the middle of the same row.
+        let label = try #require(try rig.controls().first {
+            $0.isSwitch || [$0.label, $0.value].contains(StemsCopy.panelLabel)
+        })
+        let content = window.contentLayoutRect
+        #expect(abs(window.convertToScreen(content).maxY - label.frame.midY - 22) <= 0.5)
+        // The row, the line, Set up… with its gap, and what is under it.
+        let needed: CGFloat = 8 + 28 + 14 + (scene == .off ? 10 + 28 : 0) + 18
+        #expect(abs(content.height - needed) <= 1, "\(content.height), not \(needed)")
+        #expect(window.frame.maxY == 767)
     }
 
     // MARK: - Its place
@@ -417,7 +448,7 @@ struct StemsWindowControllerTests {
         await answer.value
         if rig.status.step?.place == .window { rig.controller.show() }
         #expect(rig.controller.isOpen == !isModelThere)
-        if !isModelThere { #expect(try rig.buttons().contains("Download 84.3 megabytes")) }
+        if !isModelThere { #expect(try rig.buttons().contains(StemsSettingsRig.download)) }
     }
 
     // MARK: - Nobody sees it
@@ -455,15 +486,15 @@ private final class StemsWindowRig {
     let settings: StemsSettingsRig
     let status: StemsStatusModel
     private(set) lazy var controller = StemsWindowController(
-        stems: status, place: { [unowned self] in place }, panel: panel,
+        stems: status, place: { [unowned self] in place },
         bringForward: { [unowned self] in
             broughtForward.append($0)
             if bringsForwardLikeTheApp { StemsWindowController.activateAndOrderFront($0) }
         }
     )
-    private let panel: StemsWindowController.Panel
     private let bringsForwardLikeTheApp: Bool
     private let queue: StemJobQueueHarness
+    private let jobs: StemJobQueue
     private let choice: Choice
 
     var place = StemsWindowPlace(icon: nil, displays: [], pointer: .zero)
@@ -484,17 +515,16 @@ private final class StemsWindowRig {
         set { choice.canSplitStems = newValue }
     }
 
-    init(startingWith scene: StemsSettingsRig.Scene = .off, panel: StemsWindowController.Panel? = nil,
-         bringsForwardLikeTheApp: Bool = false) async throws {
-        self.panel = panel ?? StemsWindowController.section
+    init(startingWith scene: StemsSettingsRig.Scene = .off, bringsForwardLikeTheApp: Bool = false) async throws {
         self.bringsForwardLikeTheApp = bringsForwardLikeTheApp
         settings = try await StemsSettingsRig.showing(scene)
         queue = try StemJobQueueHarness()
+        jobs = await queue.makeLoadedQueue()
         let choice = Choice()
         choice.isOn = settings.isOn
         self.choice = choice
         status = StemsStatusModel(
-            models: settings.models, queue: queue.makeQueue(),
+            models: settings.models, queue: jobs,
             preference: .init(isOn: { choice.isOn }, set: { choice.isOn = $0; choice.writes.append($0) }),
             canSplitStems: { choice.canSplitStems }, openURL: { _ in }
         )
@@ -511,10 +541,10 @@ private final class StemsWindowRig {
         }
     }
 
-    /// Today's section has no "Not now" yet.
-    static let notNowPanel: StemsWindowController.Panel = { _, notNow in
-        AnyView(VStack { Button("Not now", action: notNow) }
-            .accessibilityElement(children: .contain).accessibilityLabel("Stems"))
+    /// One that waits for its stems.
+    func finishTake() async throws {
+        try await queue.finalizeNewTake(into: jobs)
+        await settle()
     }
 
     // MARK: The controls
@@ -534,8 +564,8 @@ private final class StemsWindowRig {
     func buttons() throws -> [String] { try controls().filter(\.isButton).map(\.label) }
 
     func press(_ label: String, sourceLocation: SourceLocation = #_sourceLocation) throws {
-        let button = try controls().first { $0.isButton && $0.label == label }
-        try #require(button, "there is no \(label) button", sourceLocation: sourceLocation).press()
+        let control = try controls().first { ($0.isButton || $0.isSwitch) && $0.label == label }
+        try #require(control, "there is no \(label)", sourceLocation: sourceLocation).press()
     }
 
     // MARK: The end

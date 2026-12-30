@@ -148,6 +148,8 @@ final class StemsDevSession {
         switch state {
         case .unavailable, .notInstalled:
             "no model is installed"
+        case .waitingForRecording:
+            "the model is downloaded once the open recording is saved"
         case .downloading:
             "the model is downloading"
         case .preparing:

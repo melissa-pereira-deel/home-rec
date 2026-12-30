@@ -143,6 +143,23 @@ stage
 run_check "$checkdocs"
 expect "banned phrase in an .xcstrings file fails" 1 "Seeded.xcstrings:1:"
 
+# --- removed words -----------------------------------------------------------
+fresh_copy removed-word
+replace HomeRec/HomeRec/Stems/StemsCopy.swift '    static let off = "Off"' '    static let off = "Off"
+    static let on = "On"'
+run_check "$checkdocs"
+expect "a removed word under a new name fails" 1 'static let on = "On"'
+
+fresh_copy removed-size
+replace HomeRec/HomeRec/Stems/StemsCopy.swift '"\(agree) \(size(bytes))"' '"Download \(size(bytes))"'
+run_check "$checkdocs"
+expect "the first design's Download button fails" 1 '"Download \(size(bytes))"'
+
+fresh_copy removed-words-gone
+replace HomeRec/HomeRec/Stems/StemsCopy.swift 'agree = "Agree and Download"' 'agree = "Download"'
+run_check "$checkdocs"
+expect "the button may still be called Download, in its one line" 0 "✓ None of the first Stems design's words are back"
+
 # --- flag against the docs ---------------------------------------------------
 fresh_copy flip-complete
 flip_on

@@ -184,6 +184,8 @@ nonisolated enum StemsDiagnostics {
             return "unavailable"
         case .notInstalled:
             return "not installed"
+        case .waitingForRecording:
+            return "download waiting for a recording to end"
         case .downloading(let received, let total):
             guard total > 0, received >= 0 else { return "downloading" }
             let percent = Int((Double(min(received, total)) / Double(total) * 100).rounded(.down))
