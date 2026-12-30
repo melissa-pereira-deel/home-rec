@@ -45,13 +45,7 @@ struct StemsModelStripContrastTests {
                     // Between the end of the capsule and the first letter.
                     let plate = drawn.lightest(in: CGRect(x: button.minX + 7, y: button.midY - 3, width: 2, height: 6))
                     let label = drawn.strongestContrast(with: plate, in: button.insetBy(dx: 11, dy: (button.height - 14) / 2))
-                    // The plate is denser with Increase Contrast, and denser
-                    // again under the pointer. The color is the owner's to change.
-                    withKnownIssue("4.36:1 under the pointer with Increase Contrast") {
-                        #expect(label >= Self.textLimit, "\(place): the button\(isPointedAt ? ", pointed at," : "") reads at \(label):1")
-                    } when: {
-                        isPointedAt && contrastSetting == .increased
-                    }
+                    #expect(label >= Self.textLimit, "\(place): the button\(isPointedAt ? ", pointed at," : "") reads at \(label):1")
                 }
             }
         }
