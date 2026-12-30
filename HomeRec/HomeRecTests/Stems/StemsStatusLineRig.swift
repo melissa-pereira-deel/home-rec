@@ -776,3 +776,34 @@ struct RenderedSurface {
         }
     }
 }
+
+// MARK: - Contrast
+
+/// WCAG's contrast of two luminances.
+func contrastRatio(_ one: Double, _ other: Double) -> Double {
+    (max(one, other) + 0.05) / (min(one, other) + 0.05)
+}
+
+extension RenderedSurface {
+    /// WCAG's relative luminance of the pixel at a point.
+    func luminance(at place: CGPoint) -> Double {
+        guard let data = rep.bitmapData else { return 0 }
+        let pixel = data + Int(place.y * 2) * rep.bytesPerRow + Int(place.x * 2) * rep.samplesPerPixel
+        func linear(_ channel: UInt8) -> Double {
+            let value = Double(channel) / 255
+            return value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linear(pixel[0]) + 0.7152 * linear(pixel[1]) + 0.0722 * linear(pixel[2])
+    }
+
+    /// Of any pixel in the area, which is the middle of a letter's stroke.
+    func strongestContrast(with luminance: Double, in area: CGRect) -> Double {
+        var strongest = 1.0
+        for y in stride(from: area.minY, to: area.maxY, by: 0.5) {
+            for x in stride(from: area.minX, to: area.maxX, by: 0.5) {
+                strongest = max(strongest, contrastRatio(self.luminance(at: CGPoint(x: x, y: y)), luminance))
+            }
+        }
+        return strongest
+    }
+}
