@@ -160,6 +160,7 @@ nonisolated enum StemsDiagnostics {
         case .unsupported(.intel): "unsupported (intel)"
         case .unsupported(.belowMinimumMemory): "unsupported (below minimum memory)"
         case .unsupported(.noGPU): "unsupported (no gpu)"
+        case .unsupported(.macOSTooOld): "unsupported (macos too old)"
         }
     }
 

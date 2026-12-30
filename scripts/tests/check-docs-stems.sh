@@ -12,6 +12,12 @@
 # check-docs.sh and asserts both the exit status and the message that names
 # the violation. The paired passing cases show the same inputs, fixed, pass.
 #
+# The cases don't start from the state the checkout happens to be in, or adding a
+# model, switching Stems on and withdrawing the model would each fail them all on
+# the day that matters. to_start puts the copy into one state first: Stems off,
+# no model, nothing shipped, and short documents of its own. Whether the real
+# documents and catalog are right is for check-docs.sh itself, which CI runs too.
+#
 # Release mode is exercised against local URLs only (a file:// page, and a
 # closed port for the fetch failure), so this never touches the network. Its
 # cases assert the Stems lines only: the rest of --release needs a real DMG
@@ -25,6 +31,7 @@ set -uo pipefail
 
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 export HOME_REC_CHECK_DOCS_HARNESS=1
+export HOME_REC_PRIVACY_URL="http://127.0.0.1:9/privacy"   # For a case that names no page: never the live one.
 work=$(mktemp -d "${TMPDIR:-/tmp}/check-docs-stems.XXXXXX") || exit 2
 trap 'rm -rf "$work"' EXIT
 
@@ -34,27 +41,71 @@ case_dir=
 output=
 status=
 
-# A fresh copy of the working tree's files, as a git repository with
-# everything staged, so `git ls-files` sees what the real checkout would.
+# What the cases start from. They look for these exact texts.
+catalog=HomeRec/HomeRec/Stems/ModelCatalog.swift
+shipped_list=HomeRec/HomeRecTests/Stems/ShippedModels.swift
+stems_feature=HomeRec/HomeRec/Stems/StemsFeature.swift
+security=SECURITY.md
+empty_catalog="static let shipped = ModelCatalog(entries: [], revokedModelIDs: [], recommendedModelID: nil)"
+empty_list="static let all: [ShippedModel] = []"
+security_dark="Home Rec makes exactly one kind of network request"
+readme_anchor="Sparkle checks for signed updates"
+
+# rewrite FILE PATTERN NEW: replaces what the pattern finds, which must be there once.
+rewrite() {
+  PATTERN="$2" NEW="$3" perl -0777 -pi -e '
+    BEGIN { $n = 0 } $n += s/$ENV{PATTERN}/$ENV{NEW}/gm; END { $? = 1 if $n != 1 }' "$1" \
+    || { echo "The cases can't start: $1 has no single $3"; exit 2; }
+}
+
+# A comment, a string, or anything else that is no bracket; then the brackets
+# around them. Group 1 is what calls itself, so it must come first in a pattern.
+apart='//[^\n]*|/\*(?s:.*?)\*/|"(?:[^"\\\n]|\\.)*"|[^()\[\]"]'
+brackets="([(\\[](?:$apart|(?1))*[)\\]])"
+
+# to_start DIR: puts a copy of the repository, in whatever state, into the first one.
+to_start() {
+  local version
+  version=$(sed -n 's/.*MARKETING_VERSION = \([0-9.]*\);.*/\1/p' "$1/HomeRec/HomeRec.xcodeproj/project.pbxproj" | head -1)
+  rewrite "$1/$catalog" "static let shipped\\b[^=\\n]*=\\s*(?:ModelCatalog|\\.init)\\s*$brackets" "$empty_catalog"
+  rewrite "$1/$shipped_list" "static let all\\b[^=\\n]*=\\s*$brackets" "$empty_list"
+  rewrite "$1/$stems_feature" '^[ \t]*static let isShipping\s*=.*$' "    static let isShipping = false"
+  rewrite "$1/scripts/check-docs.sh" '^stems_model_line=.*$' 'stems_model_line=""'
+  printf '# Home Rec\n\nbadge/Version-%s-blue\n\nRecords audio. %s.\n\n**Version:** %s |\n' \
+    "$version" "$readme_anchor" "$version" > "$1/README.md"
+  printf '# Security\n\n%s: it checks for updates.\n' "$security_dark" > "$1/$security"
+  printf 'Home Rec\n' > "$1/NOTICE"
+  printf '# Changelog\n\n## [Unreleased]\n\n### Fixed\n\n- A take is saved.\n\n## [1.2.0]\n\n### Fixed\n\n- An old take.\n\n## [1.1.3]\n\n### Fixed\n\n- An older take.\n' \
+    > "$1/CHANGELOG.md"
+  rm -f "$1/HomeRec/HomeRec/Credits.rtf"
+}
+
+# The working tree's files in that state, as a git repository with everything
+# staged, so `git ls-files` sees what the real checkout would.
+start="$work/start"
+mkdir "$start"
+git -C "$repo" ls-files -z --cached --others --exclude-standard \
+  | while IFS= read -r -d '' f; do [ -e "$repo/$f" ] && printf '%s\0' "$f"; done \
+  | (cd "$repo" && tar -cf - --null -T -) \
+  | (cd "$start" && tar -xf -)
+to_start "$start"
+(cd "$start" && git init -q && git add -A) || exit 2
+
+# A copy of it for one case.
 fresh_copy() {
   case_dir="$work/$1"
-  mkdir -p "$case_dir"
-  git -C "$repo" ls-files -z --cached --others --exclude-standard \
-    | while IFS= read -r -d '' f; do [ -e "$repo/$f" ] && printf '%s\0' "$f"; done \
-    | (cd "$repo" && tar -cf - --null -T -) \
-    | (cd "$case_dir" && tar -xf -)
-  (cd "$case_dir" && git init -q && git add -A) || exit 2
+  cp -R "$start" "$case_dir" || exit 2
 }
 
 # Literal, in-place replacement; sed -i differs between GNU and BSD.
 replace() {
   # Text that is no longer there would leave the copy unchanged, and a case
   # that expects a failure would then blame the guard, or pass for no reason.
-  if ! grep -qF -- "$(printf '%s\n' "$2" | head -1)" "$case_dir/$1"; then
+  if ! OLD="$2" NEW="$3" perl -0777 -pi -e '
+      BEGIN { $n = 0 } $n += s/\Q$ENV{OLD}\E/$ENV{NEW}/g; END { $? = 1 if !$n }' "$case_dir/$1"; then
     echo "  FAIL  $1 no longer contains: $2"
     failed=$((failed + 1))
   fi
-  OLD="$2" NEW="$3" perl -0pi -e 's/\Q$ENV{OLD}\E/$ENV{NEW}/g' "$case_dir/$1"
 }
 
 stage() { (cd "$case_dir" && git add -A); }
@@ -88,13 +139,39 @@ expect() {
 
 model_line="Separation model: test-model 1.0 (harness line)"
 
-# README's sentence about what goes over the network, and what the flip adds.
-readme_anchor="Sparkle checks for signed updates"
+# What the flip adds to README's sentence about what goes over the network.
 readme_disclosed="The model is downloaded only if you turn on Stems and press Download. Sparkle checks for signed updates"
+
+# The catalog with one model pinned, and with that one withdrawn.
+pinned_entry='ModelEntry(
+            id: "test-model", version: "1.0.0", contract: ModelContract.cacSTFTHTDemucsV1, // One, not [].
+            displayName: "Test (model)", url: URL(string: "https://example.com/test-model-1.0.0.aar")!,
+            archiveBytes: 48_000_000, archiveSHA256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            installedBytes: 90_000_000,
+            licence: ModelLicence(statement: "MIT license", url: URL(string: "https://example.com/terms")!, termsHash: "1"),
+            publisher: "A publisher", trainingData: "songs, [all] of them"
+        )'
+pinned_catalog="static let shipped = ModelCatalog(entries: [
+        $pinned_entry,
+    ], revokedModelIDs: [], recommendedModelID: nil)"
+withdrawn_catalog='static let shipped = ModelCatalog(entries: [], revokedModelIDs: ["test-model"], recommendedModelID: nil)'
+
+# The same model in the list of what has shipped.
+one_shipped="static let all: [ShippedModel] = [
+        ShippedModel(id: \"test-model\", version: \"1.0.0\", contract: \"cac-stft-htdemucs-v1\",
+                     terms: \"MIT license\", termsAddress: \"https://example.com/terms\", termsHash: \"1\",
+                     address: \"https://example.com/test-model-1.0.0.aar\", bytes: 48000000, // Not [0].
+                     sha256: \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"),
+    ]"
+
+security_disclosed="Home Rec makes two kinds of network request"
 
 # Everything a shipping flip changes, in one place, as the flip commit would.
 flip_on() {
-  replace HomeRec/HomeRec/Stems/StemsFeature.swift \
+  replace "$catalog" "$empty_catalog" "$pinned_catalog"
+  replace "$shipped_list" "$empty_list" "$one_shipped"
+  replace "$security" "$security_dark" "$security_disclosed"
+  replace "$stems_feature" \
     "static let isShipping = false" "static let isShipping = true"
   replace scripts/check-docs.sh 'stems_model_line=""' "stems_model_line=\"$model_line\""
   replace README.md "$readme_anchor" "$readme_disclosed"
@@ -114,16 +191,41 @@ echo "Stems and menu guards in check-docs.sh:"
 
 fresh_copy baseline
 run_check "$checkdocs"
-expect "unchanged tree passes" 0 "No semaphores, sleeps or blocking waits"
+expect "the state that the cases start from passes" 0 "No semaphores, sleeps or blocking waits"
+
+# --- the checkout, in each state it will be in -------------------------------
+# starts_alike NAME: the copy, as another checkout, still gives the same start.
+starts_alike() {
+  to_start "$case_dir"
+  output=$(diff -r --exclude=.git "$start" "$case_dir" 2>&1 && echo "the same start")
+  status=$?
+  expect "$1" 0 "the same start"
+}
+
+fresh_copy state-pinned
+replace "$catalog" "$empty_catalog" "$pinned_catalog"
+run_check "$checkdocs"
+expect "a model may be in the catalog before Stems is switched on" 0 \
+  "✓ ModelCatalog.shipped can be read: 1 pinned, 0 withdrawn" "✗"
+starts_alike "a checkout with a model pinned doesn't change what the cases start from"
+
+fresh_copy state-shipping
+flip_on
+starts_alike "nor does one in which Stems ships"
+
+fresh_copy state-withdrawn
+flip_on
+replace "$catalog" "$pinned_catalog" "$withdrawn_catalog"
+starts_alike "nor one that has withdrawn its only model"
 
 # --- the flag ----------------------------------------------------------------
 fresh_copy flag-renamed
-replace HomeRec/HomeRec/Stems/StemsFeature.swift "static let isShipping = false" "static let isShippingNow = false"
+replace "$stems_feature" "static let isShipping = false" "static let isShippingNow = false"
 run_check "$checkdocs"
 expect "renamed flag fails loudly" 1 "Could not read one \`static let isShipping = true|false\` line"
 
 fresh_copy flag-computed
-replace HomeRec/HomeRec/Stems/StemsFeature.swift "static let isShipping = false" "static let isShipping = Bool(\"false\")!"
+replace "$stems_feature" "static let isShipping = false" "static let isShipping = Bool(\"false\")!"
 run_check "$checkdocs"
 expect "non-literal flag fails loudly" 1 "Could not read one"
 
@@ -230,6 +332,75 @@ replace scripts/check-docs.sh "stems_model_line=\"$model_line\"" 'stems_model_li
 run_check "$checkdocs"
 expect "flag on with an empty model line fails" 1 "stems_model_line in this script is empty"
 
+# --- the catalog, and SECURITY.md --------------------------------------------
+catalog_ok="✓ Stems ships, and the catalog offers a model or withdraws one"
+
+fresh_copy catalog-pinned
+flip_on
+run_check "$checkdocs"
+expect "flag on with a model pinned passes" 0 "$catalog_ok" "✗"
+
+fresh_copy catalog-empty
+flip_on
+replace "$catalog" "$pinned_catalog" "$empty_catalog"
+run_check "$checkdocs"
+expect "flag on with nothing to offer and nothing withdrawn fails" 1 \
+  "✗ Stems ships, but the catalog offers no model and withdraws none"
+
+fresh_copy catalog-commented-out
+flip_on
+replace "$catalog" "$pinned_entry," "// $(printf '%s' "$pinned_entry" | tr '\n' ' ')
+        /* \"later\" */"
+run_check "$checkdocs"
+expect "an entry in a comment is not one" 1 "✗ Stems ships, but the catalog offers no model and withdraws none"
+
+fresh_copy catalog-withdraws
+flip_on
+replace "$catalog" "$pinned_catalog" "$withdrawn_catalog"
+run_check "$checkdocs"
+expect "a build that only withdraws a model passes" 0 "$catalog_ok" "✗"
+
+fresh_copy catalog-dark
+run_check "$checkdocs"
+expect "while dark the catalog may be empty" 0 "✓ ModelCatalog.shipped can be read: 0 pinned, 0 withdrawn" "the catalog offers"
+
+fresh_copy catalog-renamed
+replace "$catalog" "static let shipped = " "static let current = "
+run_check "$checkdocs"
+expect "a catalog that can't be found fails, dark or not" 1 "✗ Could not read ModelCatalog.shipped: found 0 lines"
+
+fresh_copy catalog-elsewhere
+replace "$catalog" "$empty_catalog" "static let shipped = ModelCatalog(entries: [testModel])"
+run_check "$checkdocs"
+expect "so does an entry written somewhere else" 1 "write each entry in place"
+
+fresh_copy catalog-computed
+replace "$catalog" "$empty_catalog" "$pinned_catalog"
+replace "$catalog" "archiveBytes: 48_000_000" "archiveBytes: 48 * megabyte"
+run_check "$checkdocs"
+expect "and a value that isn't a plain one" 1 "archiveBytes is not a plain number"
+
+fresh_copy security-old-claim
+flip_on
+replace "$security" "$security_disclosed" "$security_dark"
+run_check "$checkdocs"
+expect "flag on with the old claim in SECURITY.md fails" 1 \
+  "✗ Stems ships, but SECURITY.md still says \"one kind of network request\""
+
+fresh_copy security-old-claim-wrapped
+flip_on
+replace "$security" "$security_disclosed" "Home Rec makes exactly one kind of
+network request"
+run_check "$checkdocs"
+expect "also when the line breaks inside it" 1 "✗ Stems ships, but SECURITY.md still says"
+
+fresh_copy security-missing
+flip_on
+rm "$case_dir/$security"
+stage
+run_check "$checkdocs"
+expect "and without SECURITY.md" 1 "✗ Stems ships, but SECURITY.md is missing"
+
 # --- CHANGELOG while dark ----------------------------------------------------
 fresh_copy changelog-dark
 replace CHANGELOG.md "## [Unreleased]" "## [Unreleased]
@@ -252,11 +423,13 @@ expect "a description in [Unreleased] that avoids the word fails" 1 \
   "CHANGELOG [Unreleased] describes Stems while it is dark, without naming it"
 
 fresh_copy changelog-system
-replace CHANGELOG.md "### Fixed" "### Changed
+replace CHANGELOG.md "## [Unreleased]
+" "## [Unreleased]
+
+### Changed
 
 - **System audio** — filesystem and ecosystem changes; each word contains the letters of the singular noun.
-
-### Fixed"
+"
 run_check "$checkdocs"
 expect "\"system\" in [Unreleased] is not a Stems mention" 0 "does not mention Stems while it is dark"
 
@@ -468,24 +641,24 @@ expect "a menu that can't be found fails" 1 "No file declares OverflowMenu"
 
 # --- the Release-binary check's needle ---------------------------------------
 fresh_copy dev-key-renamed
-replace HomeRec/HomeRec/Stems/StemsFeature.swift '"HomeRecStemsDevEnabled"' '"HomeRecStemsDeveloperMode"'
+replace "$stems_feature" '"HomeRecStemsDevEnabled"' '"HomeRecStemsDeveloperMode"'
 run_check "$checkdocs"
 expect "renaming the developer key in Swift alone fails" 1 "does not list the developer key \"HomeRecStemsDeveloperMode\""
 
 fresh_copy dev-key-both-renamed
-replace HomeRec/HomeRec/Stems/StemsFeature.swift '"HomeRecStemsDevEnabled"' '"HomeRecStemsDeveloperMode"'
+replace "$stems_feature" '"HomeRecStemsDevEnabled"' '"HomeRecStemsDeveloperMode"'
 replace scripts/check-release-binary.sh "  HomeRecStemsDevEnabled" "  HomeRecStemsDeveloperMode"
 run_check "$checkdocs"
 expect "renaming it in both places passes" 0 "searches for the developer key \"HomeRecStemsDeveloperMode\""
 
 fresh_copy dev-key-added
-replace HomeRec/HomeRec/Stems/StemsFeature.swift '    static let devArchivePathDefaultsKey = ' '    static let devSomethingNewDefaultsKey = "HomeRecStemsDevSomethingNew"
+replace "$stems_feature" '    static let devArchivePathDefaultsKey = ' '    static let devSomethingNewDefaultsKey = "HomeRecStemsDevSomethingNew"
     static let devArchivePathDefaultsKey = '
 run_check "$checkdocs"
 expect "a new developer key the binary check doesn't search for fails" 1 "does not list the developer key \"HomeRecStemsDevSomethingNew\""
 
 fresh_copy dev-key-computed
-replace HomeRec/HomeRec/Stems/StemsFeature.swift '"HomeRecStemsDevArchivePath"' '"HomeRecStems" + "DevArchivePath"'
+replace "$stems_feature" '"HomeRecStemsDevArchivePath"' '"HomeRecStems" + "DevArchivePath"'
 run_check "$checkdocs"
 expect "a developer key that can't be read fails" 1 "A developer key in"
 
@@ -499,6 +672,46 @@ replace scripts/build-preview.sh 'scripts/check-release-binary.sh "$app"' ''
 printf 'scripts/check-release-binary.sh "$app"\n' >> "$case_dir/scripts/build-preview.sh"
 run_check "$checkdocs"
 expect "nor may it be searched only after it is installed" 1 "scripts/build-preview.sh must run"
+
+binary_check='scripts/check-release-binary.sh "$APP"'
+dmg_wrong="✗ scripts/build-dmg.sh must run"
+
+fresh_copy dmg-unchecked
+replace scripts/build-dmg.sh "$binary_check" "# $binary_check"
+run_check "$checkdocs"
+expect "a release that is not searched for developer keys fails" 1 "$dmg_wrong"
+
+fresh_copy dmg-ignored
+replace scripts/build-dmg.sh "$binary_check" "$binary_check || true"
+run_check "$checkdocs"
+expect "nor may what the search found be ignored" 1 "$dmg_wrong"
+
+fresh_copy dmg-checked-late
+replace scripts/build-dmg.sh "$binary_check" ''
+printf '%s\n' "$binary_check" >> "$case_dir/scripts/build-dmg.sh"
+run_check "$checkdocs"
+expect "or come after Apple has been sent the app" 1 "$dmg_wrong"
+
+fresh_copy dmg-other-app
+replace scripts/build-dmg.sh "$binary_check" "$binary_check
+APP=\"\$DIST_DIR/another.app\""
+run_check "$checkdocs"
+expect "or look at another app than the one that is sent" 1 "$dmg_wrong"
+
+fresh_copy dmg-goes-on
+replace scripts/build-dmg.sh "
+set -euo pipefail
+" "
+set -uo pipefail
+"
+run_check "$checkdocs"
+expect "or run in a script that goes on after a failure" 1 "$dmg_wrong"
+
+fresh_copy dmg-goes-on-later
+replace scripts/build-dmg.sh "$binary_check" "set +e
+$binary_check"
+run_check "$checkdocs"
+expect "also when it was told to only just before" 1 "$dmg_wrong"
 
 fresh_copy gate-body
 perl -0pi -e 's/state\.allowsUpdateInstall && !isFinishingFailedTake/state.allowsUpdateInstall \&\& !isFinishingFailedTake \&\& !stemRunnerBusy/' "$case_dir/HomeRec/HomeRec/RecorderViewModel.swift"
@@ -657,6 +870,128 @@ fresh_copy release-new-page
 flip_on
 HOME_REC_PRIVACY_URL="file://$work/new.html" run_check "${release[@]}"
 expect "--release accepts a page that discloses the download" any "✓ Privacy page file://$work/new.html discloses the model download" "Privacy page file://$work/new.html lacks"
+
+# --- what has shipped, against the last release --------------------------------
+# released NAME [with-the-model]: a copy whose last release, v9.8.0, had Stems off
+# or offered the model, and a commit after it.
+released() {
+  fresh_copy "$1"
+  commit "before Stems"
+  [ "$#" -eq 1 ] || { flip_on; commit "switch Stems on"; }
+  in_case tag v9.8.0
+  in_case remote add origin .
+  printf 'More.\n' > "$case_dir/docs/seeded.md"
+  commit "work after it"
+}
+in_case() { git -C "$case_dir" -c user.name=t -c user.email=t@example.com -c commit.gpgsign=false -c tag.gpgsign=false "$@"; }
+commit() { stage; in_case commit -qm "$1"; }
+
+candidate=("$checkdocs" --candidate 0.0.0 "$work/none.dmg")
+kept="✓ The list of shipped models still has all that v9.8.0 had"
+lost="✗ The list of shipped models is not what v9.8.0 had"
+
+released shipped-kept with-the-model
+run_check "${candidate[@]}"
+expect "a list that still has the last release's line is fine" any "$kept" "$lost"
+
+released shipped-first
+flip_on
+commit "switch Stems on"
+run_check "${candidate[@]}"
+expect "so is the first line, after a release without one" any "$kept: 0 models" "$lost"
+
+released shipped-reverted with-the-model
+in_case revert --no-edit v9.8.0 > /dev/null
+run_check "$checkdocs"
+expect "after a release, reverting the switch-on commit leaves a tree that looks right" 0 "✓ StemsFeature.isShipping is false" "✗"
+run_check "${candidate[@]}"
+expect "reverting the switch-on commit after a release fails" 1 "$lost"
+expect "and names the model" 1 "      test-model@1.0.0 is gone"
+expect "and asks first whether that release was ever published" 1 "    If v9.8.0 was tagged but never published, not even for an hour, delete its tag."
+expect "and what to do" 1 "revert that revert"
+run_check "${release[@]}"
+expect "with --release as well" 1 "$lost"
+
+released shipped-changed with-the-model
+replace "$shipped_list" "bytes: 48000000" "bytes: 48000001"
+run_check "${candidate[@]}"
+expect "a line that was changed fails, and says what was changed" 1 "      test-model@1.0.0 had bytes 48000000"
+
+released shipped-added with-the-model
+replace "$shipped_list" "        ShippedModel(id: \"test-model\"" "        ShippedModel(id: \"next\", version: \"1.0.0\", contract: \"c\", terms: \"t\", termsAddress: \"a\",
+                     termsHash: \"2\", address: \"b\", bytes: 48_000_000, sha256: \"c\"),
+        ShippedModel(id: \"test-model\""
+replace "$shipped_list" "bytes: 48000000, //" "bytes: 48_000_000, //"
+run_check "${candidate[@]}"
+expect "a new line, or the same number written another way, is no change" any "$kept: 1 model" "$lost"
+
+# The release that is being made is tagged before --release runs.
+released shipped-tagged with-the-model
+replace "$shipped_list" "$one_shipped" "$empty_list"
+commit "Revert the switch-on commit"
+in_case tag v9.9.0
+run_check "${release[@]}"
+expect "a tag on this very commit is not the last release" 1 "$lost"
+
+released shipped-elsewhere
+in_case checkout -q -b another
+flip_on
+commit "a release from another branch"
+in_case tag v9.9.0
+in_case checkout -q -
+run_check "${candidate[@]}"
+expect "nor is one on another branch" any "$kept" "$lost"
+
+run_check "${release[@]}"
+expect "a published tag on another branch is ignored too" any "$kept" "$lost"
+
+# Freeze the remote before changing the local tags. The commit remains reachable.
+released published-history with-the-model
+in_case tag -a v9.8.1 -m "published release" HEAD^
+git clone -q --bare "$case_dir" "$work/published.git" || exit 2
+in_case remote set-url origin "$work/published.git"
+run_check "${release[@]}"
+expect "an annotated tag is compared by commit" any "✓ The list of shipped models still has all that v9.8.1 had"
+in_case tag -d v9.8.1 >/dev/null
+run_check "${release[@]}"
+expect "an older local tag cannot hide a missing newer tag" 1 "local v9.8.1 is missing or differs from origin" "$kept"
+in_case tag v9.8.1 HEAD
+run_check "${release[@]}"
+expect "a local tag at a different commit also stops publication" 1 "local v9.8.1 is missing or differs from origin" "$kept"
+
+released shipped-not-in-the-tag
+in_case checkout -q v9.8.0
+rm "$case_dir/$shipped_list"
+commit "before there was a list"
+in_case tag v9.8.1
+cp "$start/$shipped_list" "$case_dir/$shipped_list"
+commit "the list"
+run_check "${candidate[@]}"
+expect "a release from before the list had no models" any "✓ The list of shipped models still has all that v9.8.1 had: 0 models" "✗ The list"
+
+released shipped-moved with-the-model
+in_case mv "$shipped_list" HomeRec/HomeRecTests/ShippedModels.swift
+commit "move the list"
+in_case tag v9.8.1
+in_case mv HomeRec/HomeRecTests/ShippedModels.swift "$shipped_list"
+replace "$shipped_list" "$one_shipped" "$empty_list"
+commit "move it back, without the line"
+run_check "${candidate[@]}"
+expect "the list is found where the last release had it" 1 "✗ The list of shipped models is not what v9.8.1 had"
+
+fresh_copy shipped-no-tags
+commit "no release"
+run_check "${candidate[@]}"
+expect "without the tags of the releases there is nothing to compare with, so it fails" 1 \
+  "✗ Could not read the last release's tag" "✓ The list of shipped models"
+run_check "$checkdocs"
+expect "but not in the normal run, which has no tags in CI" 0 \
+  "• The list of shipped models is compared with the last release only for a release" "✗"
+
+released shipped-unreadable with-the-model
+replace "$shipped_list" "bytes: 48000000" "bytes: 48 * megabyte"
+run_check "${candidate[@]}"
+expect "a list that can't be read fails" 1 "✗ Could not read the list of shipped models" "$kept"
 
 echo
 echo "$passed passed, $failed failed"

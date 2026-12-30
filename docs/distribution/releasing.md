@@ -165,6 +165,10 @@ Run this from the clean checkout at the release commit. The gate requires the
 local and published tags to resolve to the checked commit. GitHub's
 `--verify-tag` also requires a published tag.
 
+If this release offers a model for Stems, first check that its file is still at its
+address, with `scripts/stems/verify-model.sh` and that address
+([Offering a model for download](#offering-a-model-for-download)).
+
 ```bash
 scripts/check-docs.sh --release "$VERSION" "$RC_DIR/HomeRec.dmg" &&
   ( set -o pipefail; cd "$RC_DIR" && shasum -a 256 HomeRec.dmg | cmp - HomeRec.dmg.sha256 ) &&
@@ -255,6 +259,41 @@ The release notes page is at:
 ```
 https://github.com/melissa-pereira-deel/home-rec/releases/latest
 ```
+
+## Offering a model for download
+
+`ModelCatalog.shipped` pins the model file that the app downloads. Once a release
+has offered it, people have that file and have agreed to its terms, and no update
+asks them again. `ShippedModelsTests` fails when a shipped entry is changed, or is
+removed without being withdrawn, or when Stems is switched off after a release
+offered it, and says what to do.
+
+**Never revert the commit that switched Stems on once it was released.** It takes
+the list that the test reads (`ShippedModels.all`) back as well, so the test passes,
+and the update leaves the model on people's Macs for good. Withdraw the model
+instead. `check-docs.sh --candidate` and `--release` compare that list with the one
+in the last release's tag and stop such an update. If a version was tagged but never
+published, delete its tag, or it counts as a release.
+
+No test can see the file itself, so these two are up to you:
+
+- **Never replace the file at its address.** Every released version checks the
+  download against the size and hash it was built with, so with another file there
+  nobody can set up Stems. A new file gets a new address, in an entry with a new id.
+- **Never take the file down before an update has withdrawn the model.** Until then
+  every released version still offers it, and the download would fail. First ship an
+  update with the model's id in `revokedModelIDs`. People who have not updated still
+  ask for the file after that, so leave it up as long as you can.
+
+To check that a file is the one in the catalog, before you upload it and at its
+address after, and once more before each release that offers it:
+
+```bash
+scripts/stems/verify-model.sh path/to/the/model.aar
+scripts/stems/verify-model.sh https://address/of/the/model.aar
+```
+
+It compares the size and the hash, and says in words what is wrong.
 
 ## Rollback
 

@@ -39,6 +39,8 @@ nonisolated struct HardwareFacts: Sendable, Equatable {
     var physicalMemoryBytes: UInt64
     /// Whether Core ML reports a GPU compute device.
     var hasGPUComputeDevice: Bool
+    /// The macOS that is running: 26 for macOS 26.1.
+    var macOSMajorVersion: Int
 }
 
 /// How much a supported Mac may do. `constrained` is, in practice, exactly
@@ -62,6 +64,8 @@ nonisolated enum StemsUnsupportedReason: Sendable, Equatable, CaseIterable {
     case belowMinimumMemory
     /// Core ML reports no GPU compute device.
     case noGPU
+    /// A macOS older than Stems works on.
+    case macOSTooOld
 }
 
 /// Whether this Mac may split stems at all.
@@ -152,7 +156,15 @@ nonisolated enum CapabilityProbe {
         /// 8 GiB. Binary, because `ProcessInfo.physicalMemory` reports
         /// 8 589 934 592 on an "8 GB" Mac: a decimal 8 000 000 000 would pass by
         /// luck, and a strict `>` would exclude every 8 GB Mac.
+        ///
+        /// A Mac below this limit, or the next, shows nothing of Stems, also when
+        /// someone there already uses it. Their model stays on disk, and so do the
+        /// recordings that wait: once the Mac is above the limit, as after an update of
+        /// macOS, those are split, however old they are by then.
         static let minimumMemoryBytes: UInt64 = 8 << 30
+        /// The oldest macOS that Stems works on. 15 is the oldest that Home Rec
+        /// itself runs on, so today this leaves no one out.
+        static let minimumMacOSMajorVersion = 15
         /// 16 GiB and above is the standard tier.
         static let standardTierMemoryBytes: UInt64 = 16 << 30
         /// The first thermal state that pauses. `.fair` never pauses, so
@@ -178,6 +190,8 @@ nonisolated enum CapabilityProbe {
     /// The first matching rule wins, and the order is the contract: a
     /// translated process is reported as Rosetta even though it is also not
     /// arm64, because "open without Rosetta" is the thing a user can change.
+    /// The version of macOS comes last, so that it is named only where an
+    /// update of macOS is all that is missing.
     static func capability(for facts: HardwareFacts) -> StemsCapability {
         if facts.isTranslated {
             return .unsupported(.rosetta)
@@ -190,6 +204,9 @@ nonisolated enum CapabilityProbe {
         }
         if !facts.hasGPUComputeDevice {
             return .unsupported(.noGPU)
+        }
+        if facts.macOSMajorVersion < Thresholds.minimumMacOSMajorVersion {
+            return .unsupported(.macOSTooOld)
         }
         if facts.physicalMemoryBytes >= Thresholds.standardTierMemoryBytes {
             return .supported(.standard)
