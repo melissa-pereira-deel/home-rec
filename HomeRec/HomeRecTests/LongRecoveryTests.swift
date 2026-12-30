@@ -82,6 +82,17 @@ private enum Moment: String, CaseIterable, Sendable, CustomTestStringConvertible
 @MainActor
 private enum Interrupted {
     static func make(_ format: AudioFormat, at url: URL, buffers: Int = 1_000) throws {
+        let key = "\(buffers) \(format)"
+        let bytes = try made[key] ?? record(format, buffers: buffers)
+        made[key] = bytes
+        try bytes.write(to: url)
+    }
+
+    /// Each kind is recorded once. Under Thread Sanitizer that alone takes longer
+    /// than all the repairs of a test.
+    private static var made: [String: Data] = [:]
+
+    private static func record(_ format: AudioFormat, buffers: Int) throws -> Data {
         let folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("Interrupted-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -98,8 +109,9 @@ private enum Interrupted {
                 return Float(seed >> 8) / Float(1 << 24) - 0.5
             })
         }
-        try FileManager.default.copyItem(at: live, to: url)
+        let bytes = try Data(contentsOf: live)
         try encoder.finalize()
+        return bytes
     }
 
     /// What the repair made while it still held the whole file in memory:
