@@ -66,7 +66,7 @@ struct RecoveredRecordingsTests {
     // MARK: - Survives a relaunch
 
     @Test("A recovered recording is not offered again after a relaunch")
-    func recoveredStaysRecoveredAfterRelaunch() throws {
+    func recoveredStaysRecoveredAfterRelaunch() async throws {
         let f = try Fixture()
         defer { f.cleanup() }
         try f.makeFile("recording_a.m4a")
@@ -75,7 +75,7 @@ struct RecoveredRecordingsTests {
         let first = f.launch()
         first.refresh()
         let a = try #require(first.recordings.first { $0.displayName == "recording_a.m4a" })
-        first.recover(a)
+        await first.recover(a)
         #expect(names(first) == ["recording_b.m4a"])
 
         let relaunched = f.launch()
@@ -86,7 +86,7 @@ struct RecoveredRecordingsTests {
     }
 
     @Test("Recovering a second recording keeps the first one remembered")
-    func recoveriesAccumulateAcrossLaunches() throws {
+    func recoveriesAccumulateAcrossLaunches() async throws {
         let f = try Fixture()
         defer { f.cleanup() }
         try f.makeFile("recording_a.m4a")
@@ -94,11 +94,11 @@ struct RecoveredRecordingsTests {
 
         let first = f.launch()
         first.refresh()
-        first.recover(try #require(first.recordings.first { $0.displayName == "recording_a.m4a" }))
+        await first.recover(try #require(first.recordings.first { $0.displayName == "recording_a.m4a" }))
 
         let second = f.launch()
         second.refresh()
-        second.recover(try #require(second.recordings.first { $0.displayName == "recording_b.m4a" }))
+        await second.recover(try #require(second.recordings.first { $0.displayName == "recording_b.m4a" }))
 
         let third = f.launch()
         third.refresh()
@@ -109,7 +109,7 @@ struct RecoveredRecordingsTests {
     // MARK: - Does not grow without bound
 
     @Test("A recovered recording that has since gone is forgotten at launch")
-    func goneFilesArePrunedOnLoad() throws {
+    func goneFilesArePrunedOnLoad() async throws {
         let f = try Fixture()
         defer { f.cleanup() }
         let a = try f.makeFile("recording_a.m4a")
@@ -117,7 +117,7 @@ struct RecoveredRecordingsTests {
 
         let first = f.launch()
         first.refresh()
-        for recording in first.recordings { first.recover(recording) }
+        for recording in first.recordings { await first.recover(recording) }
         #expect(try f.persistedPaths().count == 2)
 
         try FileManager.default.removeItem(at: a)
@@ -151,14 +151,14 @@ struct RecoveredRecordingsTests {
     // MARK: - A new file at the same path
 
     @Test("A file deleted and recreated at the same path is offered again after a relaunch")
-    func recreatedFileIsOfferedAfterRelaunch() throws {
+    func recreatedFileIsOfferedAfterRelaunch() async throws {
         let f = try Fixture()
         defer { f.cleanup() }
         let url = try f.makeFile("recording_reused.m4a")
 
         let first = f.launch()
         first.refresh()
-        first.recover(try #require(first.recordings.first))
+        await first.recover(try #require(first.recordings.first))
         #expect(first.recordings.isEmpty)
 
         // A later take interrupted at the same name: a different file.
@@ -173,14 +173,14 @@ struct RecoveredRecordingsTests {
     }
 
     @Test("A file deleted and recreated at the same path is offered again in the same session")
-    func recreatedFileIsOfferedInSession() throws {
+    func recreatedFileIsOfferedInSession() async throws {
         let f = try Fixture()
         defer { f.cleanup() }
         let url = try f.makeFile("recording_reused.m4a")
 
         let viewModel = f.launch()
         viewModel.refresh()
-        viewModel.recover(try #require(viewModel.recordings.first))
+        await viewModel.recover(try #require(viewModel.recordings.first))
         #expect(viewModel.recordings.isEmpty)
 
         try FileManager.default.removeItem(at: url)
@@ -226,14 +226,14 @@ struct RecoveredRecordingsTests {
     }
 
     @Test("Recordings recovered on a drive stay recovered after a launch without it")
-    func awayRecoveriesAreKept() throws {
+    func awayRecoveriesAreKept() async throws {
         let f = try Fixture()
         defer { f.cleanup() }
         let drive = try FakeDrive(in: f.directory)
         let away = try interrupt("recording_a.m4a", on: drive)
         let first = launch(f, savingTo: drive)
         first.refresh()
-        first.recover(try #require(first.recordings.first))
+        await first.recover(try #require(first.recordings.first))
         #expect(first.recordings.isEmpty)
 
         // Another recording is recovered meanwhile, which saves the list again.
@@ -245,7 +245,7 @@ struct RecoveredRecordingsTests {
         )
         meanwhile.refresh()
         #expect(names(meanwhile) == ["recording_b.m4a"])
-        meanwhile.recover(try #require(meanwhile.recordings.first))
+        await meanwhile.recover(try #require(meanwhile.recordings.first))
         #expect(meanwhile.recordings.isEmpty)
         #expect(meanwhile.errorMessage == nil)
         #expect(try f.persistedPaths().contains(away.standardizedFileURL.path))

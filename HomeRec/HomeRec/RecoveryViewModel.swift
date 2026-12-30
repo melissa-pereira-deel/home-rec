@@ -43,11 +43,18 @@ final class RecoveryViewModel: ObservableObject {
     /// `.standard` is its domain.
     private let recoveredStore: RecoveredRecordingsStore?
 
+    private let repairs: RepairQueue
+    /// Every repair that has not ended, also one that was given up and has not
+    /// noticed yet: it may still have a temporary copy.
+    @Published private var jobs: [RepairJob] = []
+
     init(
         scanner: RecoveryScanning,
         inProgressURL: @escaping @MainActor () -> URL? = { nil },
-        recoveredStore: RecoveredRecordingsStore? = nil
+        recoveredStore: RecoveredRecordingsStore? = nil,
+        repairs: RepairQueue = RepairQueue()
     ) {
+        self.repairs = repairs
         self.scanner = scanner
         self.inProgressURL = inProgressURL
         self.recoveredStore = recoveredStore
@@ -62,17 +69,38 @@ final class RecoveryViewModel: ObservableObject {
         hasScanned = true
     }
 
-    func recover(_ recording: RecoverableRecording) {
-        guard canModify(recording) else { return }
+    /// Whether Recover was pressed for this row and hasn't ended.
+    func isRecovering(_ recording: RecoverableRecording) -> Bool {
+        jobs.contains { $0.url == recording.url && !$0.isCancelled }
+    }
+
+    /// Returns when the recording is recovered, or can't be. The slow part runs
+    /// on `RepairQueue`; the checks before and after it, and the replacement
+    /// itself, run here, on the main actor.
+    func recover(_ recording: RecoverableRecording) async {
+        // Read before the checks, so nothing can change after them unseen.
+        let source = FileVersion(atPath: recording.url.standardizedFileURL.path)
+        guard !isRecovering(recording), canModify(recording) else { return }
+        guard let source else { return reportRecordingChanged() }
         do {
-            guard recording.isRepairable, let recovery = recording.format.recovery else {
-                throw AudioFileRecoveryError.notRepairable
-            }
-            if let repairedIdentity = try recovery.repair(at: recording.url, expectedIdentity: recording.identity) {
+            guard recording.isRepairable else { throw AudioFileRecoveryError.notRepairable }
+            let job = repairs.job(for: recording.url, source: source)
+            jobs.append(job)
+            defer { jobs.removeAll { $0 === job } }
+            let outcome = try await repairs.prepare(job, recording.format)
+
+            // Seconds have passed, and a recording may have begun meanwhile.
+            // From here to the end of `install` nothing suspends. Recordings
+            // claim their file on this actor too, so none can claim this one
+            // between the check and the replacement.
+            guard !job.isCancelled, !refuseIfInUse(recording) else { return job.removeCopy() }
+            if let repairedIdentity = try job.install(outcome, expectedIdentity: recording.identity) {
                 handled[recording.url.standardizedFileURL.path] = repairedIdentity
                 recoveredStore?.save(handled)
             }
             refresh()
+        } catch is CancellationError {
+            // The window was closed or the app is quitting. Nothing changed.
         } catch AudioFileRecoveryError.recordingChanged {
             reportRecordingChanged()
         } catch {
@@ -84,12 +112,35 @@ final class RecoveryViewModel: ObservableObject {
         }
     }
 
+    /// Gives up every repair, and leaves its recording as it was. Returns at
+    /// once; each repair removes its own temporary copy a moment later.
+    func cancelRepairs() {
+        guard !jobs.isEmpty else { return }
+        objectWillChange.send()
+        jobs.forEach { $0.cancel() }
+    }
+
+    /// The same when the app is about to end, and so will the repairs' own
+    /// thread: removes the copies here. A drive that doesn't answer must not
+    /// keep the app from quitting, so this waits only `limit`.
+    func abandonRepairs(limit: DispatchTimeInterval = .seconds(2)) {
+        cancelRepairs()
+        let jobs = jobs
+        guard !jobs.isEmpty else { return }
+        let removed = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .userInitiated).async {
+            jobs.forEach { $0.removeCopy() }
+            removed.signal()
+        }
+        _ = removed.wait(timeout: .now() + limit)
+    }
+
     func revealInFinder(_ recording: RecoverableRecording) {
         NSWorkspace.shared.activateFileViewerSelecting([recording.url])
     }
 
     func moveToTrash(_ recording: RecoverableRecording) {
-        guard canModify(recording) else { return }
+        guard !isRecovering(recording), canModify(recording) else { return }
         do {
             guard FileIdentity(atPath: recording.url.standardizedFileURL.path) == recording.identity else {
                 throw AudioFileRecoveryError.recordingChanged
@@ -108,19 +159,22 @@ final class RecoveryViewModel: ObservableObject {
         return handled[path].map { recording.identity.isSavedFile($0) } ?? false
     }
 
-    /// Session acquisition shares MainActor with this synchronous check and
-    /// file operation, so a new recording cannot claim this path between them.
+    /// Whether a recording is using this row's file. Says so if it is.
+    private func refuseIfInUse(_ recording: RecoverableRecording) -> Bool {
+        guard recording.url.standardizedFileURL == inProgressURL()?.standardizedFileURL else { return false }
+        errorMessage = "This recording is still in use. Wait until it finishes before recovering it or moving it to Trash."
+        refresh()
+        return true
+    }
+
+    /// Checks a row before anything is done with it. The answer holds only
+    /// until the caller suspends: recordings claim their file on this actor.
     private func canModify(_ recording: RecoverableRecording) -> Bool {
-        let activeURL = inProgressURL()
+        guard !refuseIfInUse(recording) else { return false }
         let path = recording.url.standardizedFileURL
-        guard path != activeURL?.standardizedFileURL else {
-            errorMessage = "This recording is still in use. Wait until it finishes before recovering it or moving it to Trash."
-            refresh()
-            return false
-        }
         guard !isHandled(recording),
               FileIdentity(atPath: path.path) == recording.identity,
-              let current = scanner.candidate(at: recording.url, excluding: activeURL),
+              let current = scanner.candidate(at: recording.url, excluding: inProgressURL()),
               current.identity == recording.identity,
               current.isRepairable == recording.isRepairable else {
             reportRecordingChanged()

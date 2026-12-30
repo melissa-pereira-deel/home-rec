@@ -351,7 +351,7 @@ struct RecordingSessionTests {
         f.writer.onStart = { try writeInterruptedWAV(at: $0) }
         _ = try await controller.startRecording(format: .wav)
         let before = try Data(contentsOf: url)
-        if trash { recovery.moveToTrash(stale) } else { recovery.recover(stale) }
+        if trash { recovery.moveToTrash(stale) } else { await recovery.recover(stale) }
         #expect(recovery.errorMessage != nil)
         #expect(recovery.recordings.isEmpty)
         #expect(FileManager.default.fileExists(atPath: url.path))
@@ -362,7 +362,7 @@ struct RecordingSessionTests {
         #expect(recovery.recordings.count == 1, "refusal must not mark the file as handled")
         recovery.errorMessage = nil
         let current = try #require(recovery.recordings.first)
-        recovery.recover(current)
+        await recovery.recover(current)
         #expect(recovery.errorMessage == nil)
         #expect(recovery.recordings.isEmpty)
         #expect(try WAVWriter.isUnfinalized(at: url) == false)
@@ -454,7 +454,7 @@ struct RecordingSessionTests {
         recovery.refresh()
         #expect(recovery.recordings.isEmpty, "the scan must exclude the owned file under any spelling")
         if let offered = recovery.recordings.first {
-            recovery.recover(offered)
+            await recovery.recover(offered)
             #expect(recovery.errorMessage != nil, "repairing an owned file must be refused")
         }
         #expect(try WAVWriter.isUnfinalized(at: live), "an owned file was finalized behind the recorder")

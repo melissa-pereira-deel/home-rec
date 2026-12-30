@@ -44,7 +44,7 @@ struct DiskImageTakeTests {
                 store.save(url, drag: first)
                 let original = try #require(scanner.scan().first)
                 let recovery = RecoveryViewModel(scanner: scanner, recoveredStore: recovered)
-                recovery.recover(original)
+                await recovery.recover(original)
                 try #require(recovery.recordings.isEmpty && recovered.load().count == 1)
                 try await disk.swapForNewFAT32()
                 let second = try write(2, date.addingTimeInterval(3600))
@@ -311,7 +311,7 @@ struct DiskImageTakeTests {
                     // the full drive, and done with half as much again free.
                     let take = try #require(recovery.recordings.first { $0.url.lastPathComponent == url.lastPathComponent })
                     let before = try Data(contentsOf: url)
-                    recovery.recover(take)
+                    await recovery.recover(take)
                     #expect(recovery.errorMessage?.contains("free disk space") == true, "\(recovery.errorMessage ?? "no message")")
                     #expect(try Data(contentsOf: url) == before)
                     #expect(try FileManager.default.contentsOfDirectory(atPath: disk.volume.path)
@@ -324,14 +324,14 @@ struct DiskImageTakeTests {
                         try handle.truncate(atOffset: handle.seekToEnd() - UInt64(before.count * 3 / 2))
                         try handle.synchronize()
                         try handle.close()
-                        recovery.recover(take)
+                        await recovery.recover(take)
                         #expect(recovery.errorMessage == nil)
                     }
                 }
                 try FileManager.default.removeItem(at: filler)
                 recovery.refresh()
                 let offered = recovery.recordings.first { $0.url.lastPathComponent == url.lastPathComponent }
-                if let offered { recovery.recover(offered) }
+                if let offered { await recovery.recover(offered) }
                 let audio = try AVAudioFile(forReading: url)
                 let seconds = Double(audio.length) / audio.fileFormat.sampleRate
                 #expect(seconds > 6, "only \(seconds) s of the 8.5 s recorded before the drive filled up")
@@ -359,7 +359,7 @@ struct DiskImageTakeTests {
                 let scanner = RecoveryScanner(saveLocation: MockSaveLocationProviding(directory: disk.volume))
                 let recovery = RecoveryViewModel(scanner: scanner, recoveredStore: recoveredStore)
                 recovery.refresh()
-                recovery.recover(try #require(recovery.recordings.first { $0.url.lastPathComponent == interrupted.lastPathComponent }))
+                await recovery.recover(try #require(recovery.recordings.first { $0.url.lastPathComponent == interrupted.lastPathComponent }))
                 #expect(recovery.recordings.isEmpty)
 
                 let app = App(savingTo: disk.volume, remembering: defaults, files: files)

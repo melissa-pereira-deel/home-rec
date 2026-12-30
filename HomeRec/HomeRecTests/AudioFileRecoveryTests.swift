@@ -216,7 +216,7 @@ struct AudioFileRecoveryTests {
         let model = RecoveryViewModel(scanner: RecoveryScanner(saveLocation: MockSaveLocationProviding(directory: dir)))
         model.refresh()
         let target = try #require(model.recordings.first { $0.url.lastPathComponent == url.lastPathComponent })
-        model.recover(target)
+        await model.recover(target)
         #expect(model.errorMessage != nil)
         #expect(try Data(contentsOf: url) == data)
         model.refresh()
@@ -337,7 +337,7 @@ struct AudioFileRecoveryTests {
         viewModel.refresh()
         let target = try #require(viewModel.recordings.first)
 
-        viewModel.recover(target)
+        await viewModel.recover(target)
 
         #expect(viewModel.recordings.isEmpty)
         #expect(viewModel.errorMessage == nil)
@@ -362,7 +362,7 @@ struct AudioFileRecoveryTests {
             scanner: scanner, recoveredStore: RecoveredRecordingsStore(defaults: defaults)
         )
         first.refresh()
-        first.recover(try #require(first.recordings.first))
+        await first.recover(try #require(first.recordings.first))
         #expect(first.recordings.isEmpty)
 
         let relaunched = RecoveryViewModel(
@@ -393,7 +393,7 @@ struct AudioFileRecoveryTests {
         if moveToTrash {
             viewModel.moveToTrash(stale)
         } else {
-            viewModel.recover(stale)
+            await viewModel.recover(stale)
         }
 
         #expect(try Data(contentsOf: pair.crashed) == replacement)

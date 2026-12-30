@@ -1,0 +1,637 @@
+//
+//  LongRecoveryTests.swift
+//  HomeRecTests
+//
+//  Recovering a long recording takes seconds, and the app goes on meanwhile
+//  (BL-202). Whatever happens in those seconds, the recording on disk must stay
+//  as it was until the finished copy takes its place in one step.
+//
+
+import AppKit
+import AVFoundation
+import Foundation
+import os
+import Testing
+@testable import HomeRec
+
+// MARK: - Stopping a repair where a test needs it
+
+/// Notes every step of the repairs, and stops one at a chosen step until
+/// `release`. It stops the repairs' own queue, never a thread the tests share.
+private nonisolated final class StepWatch: Sendable {
+    struct Record: Sendable {
+        let step: RepairJob.Step
+        let onMainThread: Bool
+    }
+
+    private struct State {
+        var records: [Record] = []
+        var isHolding = false
+        var hasHeld = false
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+    private let gate = DispatchSemaphore(value: 0)
+    private let shouldHold: @Sendable (RepairJob.Step) -> Bool
+
+    init(holdAt shouldHold: @escaping @Sendable (RepairJob.Step) -> Bool = { _ in false }) {
+        self.shouldHold = shouldHold
+    }
+
+    func note(_ step: RepairJob.Step) {
+        let record = Record(step: step, onMainThread: Thread.isMainThread)
+        let holds = state.withLock { state in
+            state.records.append(record)
+            guard !state.hasHeld, shouldHold(step) else { return false }
+            state.hasHeld = true
+            state.isHolding = true
+            return true
+        }
+        guard holds else { return }
+        // Bounded, so that a test that failed doesn't stop the whole run.
+        _ = gate.wait(timeout: .now() + 60)
+        state.withLock { $0.isHolding = false }
+    }
+
+    func release() { gate.signal() }
+    var isHolding: Bool { state.withLock { $0.isHolding } }
+    var records: [Record] { state.withLock { $0.records } }
+    var steps: [RepairJob.Step] { records.map(\.step) }
+
+    var queue: RepairQueue { RepairQueue(didReach: { [self] in note($0) }) }
+}
+
+/// Where in a repair something else happens.
+private enum Moment: String, CaseIterable, Sendable, CustomTestStringConvertible {
+    case waiting, copying, counting, ready
+
+    var testDescription: String { rawValue }
+
+    @Sendable func matches(_ step: RepairJob.Step) -> Bool {
+        switch (self, step) {
+        case (.waiting, .began), (.copying, .copied), (.counting, .counted), (.ready, .ready): true
+        default: false
+        }
+    }
+}
+
+// MARK: - Interrupted recordings
+
+/// What a crash leaves of a take, made by the app's own encoders. Noise, which
+/// no format can shrink, so a short take fills several pieces.
+@MainActor
+private enum Interrupted {
+    static func make(_ format: AudioFormat, at url: URL, buffers: Int = 1_000) throws {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Interrupted-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let live = folder.appendingPathComponent("live.\(format.fileExtension)")
+        let encoder = try format.makeEncoder()
+        try encoder.createFile(at: live, sampleRate: 48_000, channels: 2)
+        var seed: UInt32 = 1
+        for _ in 0..<buffers {
+            try encoder.writeBuffer(SampleBufferFixtures.makePCMBuffer(
+                channels: 2, frames: 1_024, interleaved: false
+            ) { _, _ in
+                seed = seed &* 1_664_525 &+ 1_013_904_223
+                return Float(seed >> 8) / Float(1 << 24) - 0.5
+            })
+        }
+        try FileManager.default.copyItem(at: live, to: url)
+        try encoder.finalize()
+    }
+
+    /// What the repair made while it still held the whole file in memory:
+    /// the header it stamped, and every other byte as it was.
+    static func repaired(_ original: Data, _ format: AudioFormat) throws -> Data {
+        var bytes = original
+        func littleEndian(_ value: Int) -> [UInt8] { (0..<4).map { UInt8(value >> (8 * $0) & 0xFF) } }
+        if format == .wav {
+            bytes.replaceSubrange(4..<8, with: littleEndian(original.count - 8))
+            bytes.replaceSubrange(40..<44, with: littleEndian(original.count - 44))
+            return bytes
+        }
+        // STREAMINFO: 4608-frame blocks, sizes unknown, 48 kHz, stereo, 24 bit.
+        bytes.replaceSubrange(4..<42, with: [0, 0, 0, 34, 0x12, 0, 0x12, 0, 0, 0, 0, 0, 0, 0, 0x0B, 0xB8, 0x03, 0x70]
+            + [UInt8](repeating: 0, count: 20))
+        let copy = FileManager.default.temporaryDirectory.appendingPathComponent("Reference-\(UUID().uuidString).flac")
+        defer { try? FileManager.default.removeItem(at: copy) }
+        try bytes.write(to: copy)
+        let audio = try AVAudioFile(forReading: copy)
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: audio.processingFormat, frameCapacity: 4_608))
+        var frames = 0
+        while (try? audio.read(into: buffer)) != nil, buffer.frameLength > 0 { frames += Int(buffer.frameLength) }
+        bytes.replaceSubrange(22..<26, with: littleEndian(frames).reversed())
+        return bytes
+    }
+}
+
+/// A save folder with interrupted recordings, and the window's model.
+@MainActor
+private struct Folder {
+    let directory: URL
+    let location: MockSaveLocationProviding
+
+    init(_ directory: URL? = nil) throws {
+        self.directory = directory ?? FileManager.default.temporaryDirectory
+            .appendingPathComponent("LongRecovery-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: self.directory, withIntermediateDirectories: true)
+        location = MockSaveLocationProviding(directory: self.directory)
+    }
+
+    func remove() { try? FileManager.default.removeItem(at: directory) }
+
+    func interrupt(_ name: String, buffers: Int = 1_000) throws -> URL {
+        let url = directory.appendingPathComponent(name)
+        let format = try #require(AudioFormat(rawValue: url.pathExtension))
+        try Interrupted.make(format, at: url, buffers: buffers)
+        return url
+    }
+
+    func open(
+        _ repairs: RepairQueue = RepairQueue(), inProgressURL: @escaping @MainActor () -> URL? = { nil }
+    ) -> RecoveryViewModel {
+        let model = RecoveryViewModel(
+            scanner: RecoveryScanner(saveLocation: location), inProgressURL: inProgressURL, repairs: repairs
+        )
+        model.refresh()
+        return model
+    }
+
+    /// Temporary copies, which are hidden.
+    func leftovers() -> [String] {
+        ((try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? [])
+            .filter { $0.hasPrefix(".homerec-repair-") }
+    }
+}
+
+@MainActor
+private func row(_ url: URL, in model: RecoveryViewModel) throws -> RecoverableRecording {
+    try #require(model.recordings.first { $0.displayName == url.lastPathComponent }, "not offered")
+}
+
+private let changedMessage = "This recording changed since it was listed. The list has been refreshed."
+
+// MARK: - On the Mac's own disk
+
+@MainActor
+@Suite(.timeLimit(.minutes(2)))
+struct LongRecoveryTests {
+
+    @Test("A recording repaired in pieces is byte for byte what it was when repaired in memory",
+          arguments: [AudioFormat.flac, .wav], [1_000, 3])
+    func sameResult(_ format: AudioFormat, buffers: Int) async throws {
+        let folder = try Folder()
+        defer { folder.remove() }
+        // Three buffers are less than one FLAC packet, which leaves nothing.
+        let url = try folder.interrupt("recording_a.\(format)", buffers: format == .flac ? max(buffers, 40) : buffers)
+        // A crash can end anywhere, so the last packet or frame is cut.
+        let whole = try Data(contentsOf: url)
+        let original = whole.dropLast(5)
+        try Data(original).write(to: url)
+        chmod(url.path, 0o640)
+        if buffers == 1_000 { try #require(original.count > 3 * RepairJob.pieceBytes) }
+
+        let watch = StepWatch()
+        let model = folder.open(watch.queue)
+        await model.recover(try row(url, in: model))
+
+        #expect(model.errorMessage == nil)
+        #expect(model.recordings.isEmpty)
+        #expect(try Data(contentsOf: url) == Interrupted.repaired(Data(original), format))
+        #expect(folder.leftovers().isEmpty)
+        var info = stat()
+        #expect(lstat(url.path, &info) == 0 && info.st_mode & 0o777 == 0o640, "the permissions changed")
+
+        // Nothing slow on the main thread, and never more than a piece at once.
+        #expect(!watch.steps.isEmpty)
+        #expect(watch.records.allSatisfy { !$0.onMainThread })
+        var copied = 0
+        for case .copied(let bytes) in watch.steps {
+            #expect(bytes - copied <= RepairJob.pieceBytes + 44)
+            copied = bytes
+        }
+        #expect(copied == original.count)
+    }
+
+    @Test("While one recording is recovered its row is busy, and the rest of the window works")
+    func windowStaysUsable() async throws {
+        let folder = try Folder()
+        defer { folder.remove() }
+        let long = try folder.interrupt("recording_long.flac")
+        let other = try folder.interrupt("recording_other.wav", buffers: 3)
+        let before = try Data(contentsOf: long)
+        let watch = StepWatch(holdAt: Moment.copying.matches)
+        defer { watch.release() }
+        let model = folder.open(watch.queue)
+        let busy = try row(long, in: model)
+
+        let recovery = Task { await model.recover(busy) }
+        await waitUntil("the copying to begin") { watch.isHolding }
+        #expect(model.isRecovering(busy))
+        #expect(!model.isRecovering(try row(other, in: model)))
+
+        // Pressed again, or put in the Trash by another way in: neither counts.
+        await model.recover(busy)
+        model.moveToTrash(busy)
+        #expect(try Data(contentsOf: long) == before)
+        #expect(model.errorMessage == nil)
+        // The rest of the list can still change.
+        try FileManager.default.removeItem(at: other)
+        model.refresh()
+        #expect(model.recordings.map(\.url) == [busy.url])
+        #expect(model.isRecovering(busy), "a refresh made the row look idle")
+
+        watch.release()
+        await recovery.value
+        #expect(!model.isRecovering(busy))
+        #expect(model.recordings.isEmpty)
+        #expect(watch.steps.filter { $0 == .began }.count == 1)
+        #expect(try AVAudioFile(forReading: long).length > 0)
+    }
+
+    @Test("Two rows at once are both busy, take turns, and are both recovered")
+    func twoRows() async throws {
+        let folder = try Folder()
+        defer { folder.remove() }
+        let first = try folder.interrupt("recording_a.flac")
+        let second = try folder.interrupt("recording_b.wav")
+        let expected = [
+            try Interrupted.repaired(Data(contentsOf: first), .flac),
+            try Interrupted.repaired(Data(contentsOf: second), .wav)
+        ]
+        let watch = StepWatch(holdAt: Moment.copying.matches)
+        defer { watch.release() }
+        let model = folder.open(watch.queue)
+        let rows = [try row(first, in: model), try row(second, in: model)]
+
+        let one = Task { await model.recover(rows[0]) }
+        await waitUntil("the first copy to begin") { watch.isHolding }
+        let two = Task { await model.recover(rows[1]) }
+        await waitUntil("the second row to be busy") { model.isRecovering(rows[1]) }
+        #expect(model.isRecovering(rows[0]))
+        await settle()
+        #expect(folder.leftovers().count == 1, "two copies at once need twice the room")
+
+        watch.release()
+        await one.value
+        await two.value
+        #expect(model.errorMessage == nil)
+        #expect(model.recordings.isEmpty)
+        #expect(try [Data(contentsOf: first), Data(contentsOf: second)] == expected)
+        #expect(folder.leftovers().isEmpty)
+    }
+
+    // MARK: Giving up
+
+    @Test("Closing the window during a repair leaves the recording as it was, and still offered",
+          arguments: Moment.allCases)
+    private func windowClosed(_ moment: Moment) async throws {
+        let folder = try Folder()
+        defer { folder.remove() }
+        let url = try folder.interrupt("recording_a.flac")
+        let before = try Data(contentsOf: url)
+        let version = try #require(FileVersion(atPath: url.path))
+        let watch = StepWatch(holdAt: moment.matches)
+        defer { watch.release() }
+        let model = folder.open(watch.queue)
+        let target = try row(url, in: model)
+        let controller = RecoveryWindowController(notificationCenter: NotificationCenter())
+        // Never shown: closing it tells its delegate all the same.
+        let window = controller.makeWindow(for: model)
+
+        let recovery = Task { await model.recover(target) }
+        await waitUntil("the repair to get there") { watch.isHolding }
+        window.close()
+        #expect(!model.isRecovering(target))
+
+        // Opened and pressed again at once, before the first one has noticed.
+        let again = Task { await model.recover(target) }
+        await waitUntil("the row to be busy again") { model.isRecovering(target) }
+        #expect(FileVersion(atPath: url.path) == version)
+        #expect(try Data(contentsOf: url) == before)
+        // AppKit tells the delegate only once about a window that never came back.
+        controller.windowWillClose(Notification(name: NSWindow.willCloseNotification))
+        watch.release()
+        await recovery.value
+        await again.value
+
+        #expect(FileVersion(atPath: url.path) == version)
+        #expect(try Data(contentsOf: url) == before)
+        #expect(model.errorMessage == nil, "nobody is there to read it")
+        #expect(folder.leftovers().isEmpty)
+        model.refresh()
+        await model.recover(try row(url, in: model))
+        #expect(try Data(contentsOf: url) == Interrupted.repaired(before, .flac))
+    }
+
+    @Test("Quitting during a repair leaves the recording as it was, and no copy", arguments: Moment.allCases)
+    private func quit(_ moment: Moment) async throws {
+        let folder = try Folder()
+        defer { folder.remove() }
+        let url = try folder.interrupt("recording_a.flac")
+        let version = try #require(FileVersion(atPath: url.path))
+        let watch = StepWatch(holdAt: moment.matches)
+        defer { watch.release() }
+        let model = folder.open(watch.queue)
+        let center = NotificationCenter()
+        let controller = RecoveryWindowController(notificationCenter: center)
+        _ = controller.makeWindow(for: model)
+
+        let recovery = Task { await model.recover(try row(url, in: model)) }
+        await waitUntil("the repair to get there") { watch.isHolding }
+        #expect(folder.leftovers().count == (moment == .waiting ? 0 : 1))
+        center.post(name: NSApplication.willTerminateNotification, object: nil)
+        // Now, not later: the app ends here, and the repair's thread with it.
+        #expect(folder.leftovers().isEmpty)
+        #expect(FileVersion(atPath: url.path) == version)
+
+        // Should that thread live a moment longer, it changes nothing.
+        watch.release()
+        try await recovery.value
+        #expect(folder.leftovers().isEmpty)
+        #expect(FileVersion(atPath: url.path) == version)
+    }
+
+    @Test("Quitting doesn't wait for a drive that never answers")
+    func quitWithDeadDrive() async throws {
+        let folder = try Folder()
+        defer { folder.remove() }
+        let url = try folder.interrupt("recording_a.flac")
+        let watch = StepWatch(holdAt: Moment.copying.matches)
+        defer { watch.release() }
+        let stuck = DispatchSemaphore(value: 0)
+        let model = folder.open(RepairQueue(didReach: { watch.note($0) }, removeFile: { copy in
+            _ = stuck.wait(timeout: .now() + 30)
+            RepairJob.unlink(copy)
+        }))
+        let recovery = Task { await model.recover(try row(url, in: model)) }
+        await waitUntil("the copying to begin") { watch.isHolding }
+
+        let start = ContinuousClock.now
+        model.abandonRepairs(limit: .milliseconds(100))
+        #expect(ContinuousClock.now - start < .seconds(15))
+        for _ in 0..<2 { stuck.signal() }
+        watch.release()
+        try await recovery.value
+    }
+
+    // MARK: The file changes meanwhile
+
+    enum Change: String, CaseIterable, Sendable {
+        case replaced, writtenTo, finished, deleted
+    }
+
+    @Test("A file that changed during its repair is left alone",
+          arguments: Change.allCases, [Moment.waiting, .copying, .ready])
+    private func changedMeanwhile(_ change: Change, at moment: Moment) async throws {
+        let folder = try Folder()
+        defer { folder.remove() }
+        let url = try folder.interrupt("recording_a.wav")
+        let watch = StepWatch(holdAt: moment.matches)
+        defer { watch.release() }
+        let model = folder.open(watch.queue)
+        let target = try row(url, in: model)
+        let recovery = Task { await model.recover(target) }
+        await waitUntil("the repair to get there") { watch.isHolding }
+
+        var expected: Data? = try Data(contentsOf: url)
+        switch change {
+        case .replaced:
+            // Another file with the same bytes.
+            try expected?.write(to: url, options: .atomic)
+        case .writtenTo:
+            let handle = try FileHandle(forWritingTo: url)
+            try handle.seekToEnd()
+            try handle.write(contentsOf: Data(repeating: 7, count: 4_096))
+            try handle.close()
+            expected?.append(Data(repeating: 7, count: 4_096))
+        case .finished:
+            // The same file and the same length, with a header that is right.
+            let finished = try Interrupted.repaired(try #require(expected), .wav)
+            let handle = try FileHandle(forWritingTo: url)
+            try handle.write(contentsOf: finished.prefix(44))
+            try handle.close()
+            expected = finished
+        case .deleted:
+            try FileManager.default.removeItem(at: url)
+            expected = nil
+        }
+        let version = FileVersion(atPath: url.path)
+
+        watch.release()
+        await recovery.value
+        #expect((try? Data(contentsOf: url)) == expected)
+        #expect(FileVersion(atPath: url.path) == version)
+        // Deleted before the copy opened it, or while it had it open.
+        let gone = "The recording couldn't be read. Check that the file still exists and is readable."
+        #expect(model.errorMessage == (change == .deleted && moment == .waiting ? gone : changedMessage))
+        #expect(folder.leftovers().isEmpty)
+        #expect(!model.isRecovering(target))
+    }
+
+    @Test("Another save folder chosen during a repair doesn't stop it")
+    func saveFolderChanged() async throws {
+        let folder = try Folder()
+        let other = try Folder()
+        defer { folder.remove(); other.remove() }
+        let url = try folder.interrupt("recording_a.wav")
+        let expected = try Interrupted.repaired(Data(contentsOf: url), .wav)
+        let watch = StepWatch(holdAt: Moment.copying.matches)
+        defer { watch.release() }
+        let model = folder.open(watch.queue)
+        let recovery = Task { await model.recover(try row(url, in: model)) }
+        await waitUntil("the copying to begin") { watch.isHolding }
+        folder.location.setSaveDirectory(other.directory)
+        watch.release()
+        try await recovery.value
+        #expect(model.errorMessage == nil)
+        #expect(try Data(contentsOf: url) == expected)
+    }
+
+    // MARK: A recording starts meanwhile
+
+    @Test("A recording that claimed the path during a repair keeps its file",
+          arguments: [Moment.copying, .ready])
+    private func pathClaimed(_ moment: Moment) async throws {
+        let folder = try Folder()
+        defer { folder.remove() }
+        let url = try folder.interrupt("recording_a.flac")
+        let version = try #require(FileVersion(atPath: url.path))
+        let watch = StepWatch(holdAt: moment.matches)
+        defer { watch.release() }
+        var active: URL?
+        let model = folder.open(watch.queue) { active }
+        let recovery = Task { await model.recover(try row(url, in: model)) }
+        await waitUntil("the repair to get there") { watch.isHolding }
+
+        // The very same file, so that only the claim can protect it.
+        active = folder.directory.appendingPathComponent("./\(url.lastPathComponent)")
+        watch.release()
+        try await recovery.value
+
+        #expect(FileVersion(atPath: url.path) == version)
+        #expect(model.errorMessage?.hasPrefix("This recording is still in use.") == true)
+        #expect(model.recordings.isEmpty)
+        #expect(folder.leftovers().isEmpty)
+        active = nil
+        model.refresh()
+        #expect(model.recordings.count == 1, "refused is not recovered")
+    }
+
+    @Test("A recording starts, records and stops while another one is recovered")
+    func recordingMeanwhile() async throws {
+        let folder = try Folder()
+        defer { folder.remove() }
+        let url = try folder.interrupt("recording_a.flac")
+        let expected = try Interrupted.repaired(Data(contentsOf: url), .flac)
+        let capture = MockAudioCapturing()
+        let controller = RecordingController(
+            captureManager: capture, audioRecorder: AudioRecorder(),
+            saveLocation: folder.location, audioSource: MockAudioSourceProviding()
+        )
+        func play() {
+            for _ in 0..<40 {
+                capture.simulateAudioBuffer(SampleBufferFixtures.makePCMBuffer(
+                    channels: 2, frames: 1_024, interleaved: false
+                ) { _, frame in Float(sin(Double(frame) * 0.1)) * 0.25 })
+            }
+        }
+        let watch = StepWatch(holdAt: Moment.copying.matches)
+        defer { watch.release() }
+        let model = folder.open(watch.queue) { controller.recordingURL }
+        let target = try row(url, in: model)
+        let recovery = Task { await model.recover(target) }
+        await waitUntil("the copying to begin") { watch.isHolding }
+
+        // The repair stands still, so nothing here can have waited for it.
+        let first = try await controller.startRecording(format: .wav)
+        play()
+        try await controller.stopRecording()
+        #expect(watch.isHolding)
+        #expect(try AVAudioFile(forReading: first).length == 40 * 1_024)
+
+        // And one that is still going when the repair ends.
+        let second = try await controller.startRecording(format: .wav)
+        play()
+        watch.release()
+        await recovery.value
+        #expect(model.errorMessage == nil)
+        #expect(model.recordings.isEmpty, "the recording in progress was offered")
+        #expect(try Data(contentsOf: url) == expected)
+        play()
+        try await controller.stopRecording()
+        #expect(try AVAudioFile(forReading: second).length == 80 * 1_024)
+    }
+
+    // MARK: Nothing to give back
+
+    @Test("A FLAC whose length can't be counted is not reported as recovered")
+    func uncountable() async throws {
+        let folder = try Folder()
+        defer { folder.remove() }
+        let url = try folder.interrupt("recording_a.flac", buffers: 40)
+        // A crash with less than one packet on disk: the header is still blank.
+        var bytes = try Data(contentsOf: url)
+        let comment = Int(bytes[43]) << 16 | Int(bytes[44]) << 8 | Int(bytes[45])
+        bytes.removeSubrange((46 + comment + 1)...)
+        try bytes.write(to: url)
+        try #require(bytes[4..<42].allSatisfy { $0 == 0 })
+        let model = folder.open()
+        let target = try row(url, in: model)
+
+        await model.recover(target)
+
+        #expect(model.errorMessage == "No playable audio was found in this recording. The file has not been changed.")
+        #expect(try Data(contentsOf: url) == bytes)
+        #expect(folder.leftovers().isEmpty)
+        model.refresh()
+        #expect(model.recordings == [target], "it went away as if it had been recovered")
+    }
+}
+
+// MARK: - On other drives
+
+@MainActor
+@Suite(.serialized, .timeLimit(.minutes(3)), .enabled("hdiutil cannot run here, so no test volume can be mounted") {
+    await DiskImage.isAvailable()
+})
+struct LongRecoveryDriveTests {
+
+    @Test("A drive pulled out during a repair: the recording is still there, and can be recovered later",
+          arguments: [DiskImage.FileSystem.exFAT, .fat32, .hfsPlus], [Moment.copying, .counting, .ready])
+    private func pulledOut(_ fileSystem: DiskImage.FileSystem, at moment: Moment) async throws {
+        try await DiskImage.withVolume(fileSystem) { disk in
+            let folder = try Folder(disk.volume)
+            let url = try folder.interrupt("recording_a.flac")
+            let before = try Data(contentsOf: url)
+            // As for a take that was cut short a while ago, not a moment.
+            sync()
+            let watch = StepWatch(holdAt: moment.matches)
+            defer { watch.release() }
+            let model = folder.open(watch.queue)
+            let target = try row(url, in: model)
+            let recovery = Task { await model.recover(target) }
+            await waitUntil("the repair to get there") { watch.isHolding }
+            try await disk.pullOut()
+            watch.release()
+            await recovery.value
+            // Gone while it was copied, or in the instant before the replacement.
+            #expect(model.errorMessage == (moment == .ready ? changedMessage
+                : "The recording couldn't be read. Check that the file still exists and is readable."))
+            #expect(!model.isRecovering(target))
+
+            try await disk.attach()
+            #expect(try Data(contentsOf: url) == before)
+            model.errorMessage = nil
+            model.refresh()
+            await model.recover(try row(url, in: model))
+            #expect(model.errorMessage == nil)
+            #expect(try Data(contentsOf: url) == Interrupted.repaired(before, .flac))
+        }
+    }
+
+    @Test("The copy takes its room before it starts, or is refused",
+          arguments: [DiskImage.FileSystem.exFAT, .fat32, .hfsPlus, .apfs])
+    func room(_ fileSystem: DiskImage.FileSystem) async throws {
+        try await DiskImage.withVolume(fileSystem, megabytes: 160) { disk in
+            let folder = try Folder(disk.volume)
+            let url = try folder.interrupt("recording_a.flac")
+            let before = try Data(contentsOf: url)
+            func free() throws -> Int {
+                var volume = statfs()
+                try #require(statfs(disk.volume.path, &volume) == 0)
+                return Int(volume.f_bavail) * Int(volume.f_bsize)
+            }
+
+            // A recording started now sees how much will really be left.
+            let watch = StepWatch(holdAt: Moment.copying.matches)
+            defer { watch.release() }
+            let model = folder.open(watch.queue)
+            let target = try row(url, in: model)
+            sync()
+            let empty = try free()
+            let recovery = Task { await model.recover(target) }
+            await waitUntil("the copying to begin") { watch.isHolding }
+            #expect(empty - (try free()) >= before.count)
+            // Quitting, on a drive that may not let go of an open file.
+            model.abandonRepairs(limit: .seconds(20))
+            #expect(folder.leftovers().isEmpty)
+            watch.release()
+            await recovery.value
+            #expect(try Data(contentsOf: url) == before)
+
+            let filler = try disk.fill()
+            let full = StepWatch()
+            let refused = folder.open(full.queue)
+            await refused.recover(try row(url, in: refused))
+            #expect(refused.errorMessage
+                == "The recording couldn't be repaired. Check that there is enough free disk space, then try again.")
+            #expect(full.steps == [.began], "it copied before it knew")
+            #expect(folder.leftovers().isEmpty)
+            #expect(try Data(contentsOf: url) == before)
+            try FileManager.default.removeItem(at: filler)
+        }
+    }
+}

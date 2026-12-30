@@ -52,6 +52,7 @@ struct RecoveryView: View {
 
     private var list: some View {
         List(viewModel.recordings) { recording in
+            let isRecovering = viewModel.isRecovering(recording)
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(recording.displayName)
@@ -71,12 +72,14 @@ struct RecoveryView: View {
                     // Neutral rather than accent: repairing a take is not
                     // recording one, and the accent stays reserved.
                     GlassPillButton(
-                        "Recover",
+                        isRecovering ? "Recovering…" : "Recover",
                         emphasis: .primaryNeutral,
-                        size: .small
+                        size: .small,
+                        isLoading: isRecovering
                     ) {
-                        viewModel.recover(recording)
+                        Task { await viewModel.recover(recording) }
                     }
+                    .disabled(isRecovering)
                 }
                 Menu {
                     Button("Reveal in Finder") { viewModel.revealInFinder(recording) }
@@ -86,6 +89,7 @@ struct RecoveryView: View {
                 }
                 .menuStyle(.borderlessButton)
                 .fixedSize()
+                .disabled(isRecovering)
             }
             .padding(.vertical, 4)
         }
@@ -96,10 +100,27 @@ struct RecoveryView: View {
 /// this into, so it owns its window directly — and keeps a single instance so
 /// repeated menu clicks focus the existing window instead of stacking copies.
 @MainActor
-final class RecoveryWindowController {
+final class RecoveryWindowController: NSObject, NSWindowDelegate {
     static let shared = RecoveryWindowController()
     private var window: NSWindow?
     private var viewModel: RecoveryViewModel?
+
+    init(notificationCenter: NotificationCenter = .default) {
+        super.init()
+        notificationCenter.addObserver(
+            self, selector: #selector(appWillTerminate), name: NSApplication.willTerminateNotification, object: nil
+        )
+    }
+
+    /// Nobody is left to see a repair end or fail, so it is given up. The
+    /// recording is as it was, and offered again when the window opens.
+    func windowWillClose(_ notification: Notification) {
+        viewModel?.cancelRepairs()
+    }
+
+    @objc private func appWillTerminate() {
+        viewModel?.abandonRepairs()
+    }
 
     func show(inProgressURL: @escaping @MainActor () -> URL?) {
         NSApp.activate(ignoringOtherApps: true)
@@ -115,16 +136,22 @@ final class RecoveryWindowController {
             inProgressURL: inProgressURL,
             recoveredStore: RecoveredRecordingsStore(defaults: .standard)
         )
-        self.viewModel = viewModel
+        let window = makeWindow(for: viewModel)
+        window.center()
+        window.makeKeyAndOrderFront(nil)
+    }
 
+    /// The window, not yet on the screen.
+    func makeWindow(for viewModel: RecoveryViewModel) -> NSWindow {
+        self.viewModel = viewModel
         let hosting = NSHostingController(rootView: RecoveryView(viewModel: viewModel))
         let window = NSWindow(contentViewController: hosting)
         window.title = "Recover Recordings"
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         window.setContentSize(NSSize(width: 520, height: 320))
         window.isReleasedWhenClosed = false
-        window.center()
-        window.makeKeyAndOrderFront(nil)
+        window.delegate = self
         self.window = window
+        return window
     }
 }
