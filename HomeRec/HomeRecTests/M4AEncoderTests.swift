@@ -194,7 +194,8 @@ struct M4AEncoderTests {
         )
     }
 
-    private nonisolated final class HeldFinish: Sendable {
+    /// Also used by `EmptyTakeTests`.
+    nonisolated final class HeldFinish: Sendable {
         private struct State: Sendable {
             var callback: (@Sendable () -> Void)?
             var released = false

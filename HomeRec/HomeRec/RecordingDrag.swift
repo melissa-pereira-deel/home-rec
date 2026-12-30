@@ -123,10 +123,15 @@ nonisolated struct RecordingDrag: Codable, Equatable, Sendable {
     func fileDidClose() { openTake?.settle() }
 
     /// Only clean up our own unfinished file. Never recursively remove a directory.
-    func discardUnfinishedFile() {
+    /// - Parameter limit: the most bytes the file may have. A larger one is left.
+    /// - Returns: whether the file was removed.
+    @discardableResult
+    func discardUnfinishedFile(ofAtMost limit: Int = .max) -> Bool {
         url.withUnsafeFileSystemRepresentation { path in
-            guard let path, isCertainlyOurs(at: path) else { return }
-            _ = unlink(path)
+            guard let path, isCertainlyOurs(at: path) else { return false }
+            var info = stat()
+            guard lstat(path, &info) == 0, info.st_size <= limit else { return false }
+            return unlink(path) == 0
         }
     }
 

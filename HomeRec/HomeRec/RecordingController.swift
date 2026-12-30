@@ -241,6 +241,7 @@ class RecordingController: RecordingControlling {
             try await audioRecorder.stopRecording()
         } catch is WriteFailure {
             // The close succeeded and the write failure was already reported.
+            // `NoAudioCaptured` does go on: the caller must not remember that take.
         }
     }
 
