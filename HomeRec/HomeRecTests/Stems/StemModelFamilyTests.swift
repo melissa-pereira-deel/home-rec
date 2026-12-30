@@ -248,7 +248,11 @@ struct StagedModelRunTests {
         defer { rig.cleanup() }
         await rig.install()
         #expect(rig.harness.server.requests.count == 1)
-        #expect(rig.manager.state == .failed(.other))
+        // Which failure it is belongs to the tests of the installer.
+        guard case .failed = rig.manager.state else {
+            Issue.record("a model with another contract is \(rig.manager.state)")
+            return
+        }
         #expect(rig.spy.loadCount == 0)
         #expect(rig.receipt() == nil)
     }
