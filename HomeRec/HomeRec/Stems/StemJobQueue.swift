@@ -262,6 +262,8 @@ final class StemJobQueue: ObservableObject {
         var saveDirectory: @MainActor () -> URL
         var fileSystem: StemQueueFileSystem = .live
         var now: @MainActor () -> Date = { Date() }
+        /// For the waits between tries to read `queue.json`.
+        var clock: any PollClock = SystemPollClock()
     }
 
     /// In enqueue order. At most one failed or done entry, and only for the
@@ -479,6 +481,9 @@ final class StemJobQueue: ObservableObject {
 
     // MARK: - Launch
 
+    /// In seconds, between two tries to read `queue.json`.
+    private static let waitsForReadableFile: [TimeInterval] = [0.1, 0.3, 0.6, 1]
+
     /// `readFile()` and `checkJobs()`, one after the other.
     func load() async {
         await readFile()
@@ -494,11 +499,19 @@ final class StemJobQueue: ObservableObject {
     /// a request for access to a folder keeps the rest of the launch waiting.
     ///
     /// With Stems off its unfinished jobs are forgotten here.
+    ///
+    /// A file that can't be read is tried again for about two seconds. After
+    /// that the queue starts empty, and the file stays as it is until there is
+    /// something to write.
     func readFile() async {
         guard !loadStarted else { return }
         loadStarted = true
         let store = store
-        let result = await StemsBackgroundIO.run { store.load() }
+        var result = await StemsBackgroundIO.run { store.load() }
+        for wait in Self.waitsForReadableFile where result == .unreadable {
+            try? await dependencies.clock.sleep(for: wait)
+            result = await StemsBackgroundIO.run { store.load() }
+        }
         adopt(LaunchFile(result: result, wasOff: wasOffBeforeFile))
     }
 

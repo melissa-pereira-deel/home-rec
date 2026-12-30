@@ -244,7 +244,8 @@ final class StemsComponents {
                 sessionURL: { [links] in links.recordingURL() },
                 recoveredPaths: { Self.recoveredPaths(in: defaults) },
                 saveDirectory: { Self.saveDirectory(in: defaults) },
-                fileSystem: environment.fileSystem
+                fileSystem: environment.fileSystem,
+                clock: environment.clock
             )
         )
 
