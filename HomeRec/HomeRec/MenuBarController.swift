@@ -28,8 +28,8 @@ class MenuBarController: NSObject {
     /// Sparkle (BL-034). Owned here because this is where the overflow menu's
     /// closures are wired, and the updater has to answer "is a take open?".
     private let updater: UpdaterController
-    /// What the popover shows of stems. Nil while they are off, and then the
-    /// popover is built once and never touched again.
+    /// What the popover, the menu and the small window show of stems. Nil while
+    /// they are off, and then the popover is built once and never touched again.
     var stems: StemsStatusModel? {
         didSet {
             if stems !== oldValue { fillPopover() }
@@ -172,6 +172,18 @@ class MenuBarController: NSObject {
     /// cache, which only a deliberate Per-App submenu open ever fills. That is
     /// what keeps a plain right-click free of permission prompts.
     private func currentContext() -> OverflowContext {
+        Self.context(for: viewModel, apps: appListCache.apps, updaterIsUsable: updater.isUsable, stems: stems)
+    }
+
+    /// Static so a test can build the context exactly as the menu does, without
+    /// a status item or an updater. The disconnected microphone's name was lost
+    /// *here*, where a hand-made context could not show it (BL-152).
+    static func context(
+        for viewModel: RecorderViewModel,
+        apps: [RunningAppInfo]?,
+        updaterIsUsable: Bool,
+        stems: StemsStatusModel?
+    ) -> OverflowContext {
         let selected = viewModel.audioSource.selectedSource
         var selectedAppName: String?
         if case .app(let bundleID) = selected {
@@ -182,28 +194,49 @@ class MenuBarController: NSObject {
         let devices = viewModel.audioSource.availableInputDevices()
         var selectedMicName: String?
         if case .mic(let uid) = selected {
-            selectedMicName = devices.first { $0.uid == uid }?.name
+            selectedMicName = devices.first { $0.uid == uid }?.name ?? viewModel.audioSource.knownInputDeviceName(forUID: uid)
         }
 
         return OverflowContext(
             selectedSource: selected,
             allowsCaptureSourceChange: viewModel.state.allowsCaptureSourceChange,
             permissionGranted: viewModel.permissionStatus == .granted,
-            apps: appListCache.apps,
+            apps: apps,
             selectedAppName: selectedAppName,
             inputDevices: devices,
             selectedMicName: selectedMicName,
             allowsUpdateInstall: viewModel.allowsProcessTermination,
-            updaterIsUsable: updater.isUsable,
-            installLocation: viewModel.installLocation
+            updaterIsUsable: updaterIsUsable,
+            installLocation: viewModel.installLocation,
+            stems: stems?.menuSnapshot
+        )
+    }
+
+    /// The menu, with its Stems row joined to `stems` and to the small window.
+    ///
+    /// Static like `context(for:…)`, so that a test clicks the rows of the menu
+    /// the app shows. Nothing here has a default: a join left out would still
+    /// compile, and the row would be gone or do nothing.
+    static func makeOverflowMenu(
+        for viewModel: RecorderViewModel,
+        apps: [RunningAppInfo]?,
+        updaterIsUsable: Bool,
+        stems: StemsStatusModel?,
+        showStemsWindow: @escaping @MainActor () -> Void
+    ) -> NSMenu {
+        OverflowMenu.makeNSMenu(
+            context(for: viewModel, apps: apps, updaterIsUsable: updaterIsUsable, stems: stems),
+            onStems: { [weak stems] click in stems?.menuRowChosen(click, showWindow: showStemsWindow) }
         )
     }
 
     /// Build the menu for right now, and attach the delegate that fills the
     /// Per-App submenu lazily when (and only when) it is opened.
     private func makeOverflowMenu() -> NSMenu {
-        let context = currentContext()
-        let menu = OverflowMenu.makeNSMenu(context)
+        let menu = Self.makeOverflowMenu(
+            for: viewModel, apps: appListCache.apps, updaterIsUsable: updater.isUsable, stems: stems,
+            showStemsWindow: { [weak self] in self?.showStemsWindow() }
+        )
 
         let delegate = PerAppMenuDelegate(
             cache: appListCache,

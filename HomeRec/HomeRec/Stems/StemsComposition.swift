@@ -88,6 +88,11 @@ struct StemsEnvironment {
     }
     /// Opens the model's terms, for the user who asked to read them.
     var openURL: @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) }
+    /// Whether Home Rec is the app in front.
+    var isAppActive: @MainActor () -> Bool = { NSApp.isActive }
+    /// Has VoiceOver say something. The only way out for what Stems announces
+    /// with no window open.
+    var announce: @MainActor (String) -> Void = { StemsAnnouncement.say($0) }
     #if DEBUG
     /// Where the developer session writes its progress.
     var devLog: @MainActor (String) -> Void = StemsDevSession.writeToLog
@@ -121,11 +126,16 @@ final class StemsComponents {
             set: { [weak self] in self?.setStemsPreference($0) }
         ),
         canSplitStems: { [weak self] in self?.capability?.tier != nil },
-        openURL: environment.openURL
+        openURL: environment.openURL,
+        isAppActive: environment.isAppActive,
+        announce: environment.announce
     )
 
     private let environment: StemsEnvironment
     private let links: Links
+    /// Where the user's Off or On is kept: `StemsFeature.enabledPreferenceKey`,
+    /// but for an example session, which has a key of its own.
+    private let preferenceKey: String
     /// Whether Stems should be on: the user's preference, or a developer
     /// session. Asked whenever it matters and never kept, so that there is no
     /// second copy of the user's choice to go stale.
@@ -163,16 +173,41 @@ final class StemsComponents {
         devSession = StemsDevSession(defaults: defaults, write: environment.devLog)
         links.isTurnedOnBySession = devSession?.turnsStemsOn == true
         #endif
-        let isStemsWanted: @MainActor () -> Bool = { [links] in
-            links.isTurnedOnBySession || defaults.bool(forKey: StemsFeature.enabledPreferenceKey)
+        var preferenceKey = StemsFeature.enabledPreferenceKey
+        #if DEBUG
+        if let example = devSession?.example {
+            preferenceKey = StemsExampleModel.preferenceKey(for: example.mode)
+        }
+        #endif
+        self.preferenceKey = preferenceKey
+        let isStemsWanted: @MainActor () -> Bool = { [links, preferenceKey] in
+            links.isTurnedOnBySession || defaults.bool(forKey: preferenceKey)
         }
         self.isStemsWanted = isStemsWanted
 
-        let store = ModelStore(root: ModelStore.root(inAppDataFolder: applicationSupportDirectory))
+        var catalog = environment.catalog
+        var dataFolder = applicationSupportDirectory
+        #if DEBUG
+        // The example has a folder of its own, so that the developer's model
+        // and queue are left as they are.
+        if let example = devSession?.example {
+            catalog = StemsExampleModel.catalog(
+                archiveSHA256: example.archive?.expectedSHA256 ?? StemsExampleModel.noArchiveSHA256)
+            dataFolder = StemsExampleModel.dataFolder(inAppDataFolder: applicationSupportDirectory, mode: example.mode)
+        }
+        #endif
+        let store = ModelStore(root: ModelStore.root(inAppDataFolder: dataFolder))
+        var downloader: any ModelDownloading = ModelDownloader(store: store, environment: environment.download)
+        #if DEBUG
+        if let example = devSession?.example {
+            downloader = StemsExampleDownloader(store: store, mode: example.mode,
+                                                archive: example.archive?.url, clock: environment.clock)
+        }
+        #endif
         let models = ModelManager(
             store: store,
-            catalog: environment.catalog,
-            downloader: ModelDownloader(store: store, environment: environment.download),
+            catalog: catalog,
+            downloader: downloader,
             environment: environment.install,
             notificationCenter: environment.notificationCenter,
             wantsModel: isStemsWanted(),
@@ -185,7 +220,7 @@ final class StemsComponents {
         )
         self.models = models
 
-        let stemsDirectory = StemJobStore.directory(inAppDataFolder: applicationSupportDirectory)
+        let stemsDirectory = StemJobStore.directory(inAppDataFolder: dataFolder)
         processLock = StemsProcessLock(directory: stemsDirectory) {
             Log.stems.notice("Another running copy of the app is using Stems; waiting for it to quit")
         }
@@ -193,7 +228,7 @@ final class StemsComponents {
             directory: stemsDirectory,
             isEnabled: isStemsWanted(),
             dependencies: StemJobQueue.Dependencies(
-                isModelInstalled: { [weak models] in models?.isModelInstalled ?? false },
+                isModelInstalledOrOnItsWay: { [weak models] in models?.isModelInstalledOrOnItsWay ?? false },
                 // Whoever turns either of the two true tells the runner.
                 isModelReady: { [links, weak models] in links.hasFolderToItself && models?.isModelReady ?? false },
                 sessionURL: { [links] in links.recordingURL() },
@@ -230,8 +265,9 @@ final class StemsComponents {
     /// the app has one recorder.
     ///
     /// The gates are subscribed before this returns, with the recorder's
-    /// publisher as it is. A `receive(on:)` would move both out of the
-    /// transition that opens a take, and let a model load start beside it.
+    /// publisher as it is. A `receive(on:)` would move them out of the
+    /// transition that opens a take, and let a model load or a download start
+    /// beside it.
     ///
     /// The hook is set in the same turn, before anything is known about this
     /// Mac: the recorder looks for it as a take starts, so one started a moment
@@ -243,8 +279,12 @@ final class StemsComponents {
         isConnected = true
         links.recordingURL = recorder.recordingURLProvider
         models.bind(recordingGate: recorder.allowsProcessTerminationPublisher)
+        models.bind(downloadGate: recorder.allowsProcessTerminationPublisher,
+                    isQuitting: { [weak recorder] in recorder?.isQuitting ?? true })
         runner.bind(recordingGate: recorder.allowsProcessTerminationPublisher)
         recorder.onTakeFinalized = { [weak queue] take in queue?.takeDidFinalize(take) }
+        status.bind(recordingGate: recorder.allowsProcessTerminationPublisher,
+                    isQuitting: { [weak recorder] in recorder?.isQuitting ?? true })
         status.follow(lastRecording: recorder.$lastRecordingURL)
 
         let readHardware = environment.readHardware
@@ -298,8 +338,13 @@ final class StemsComponents {
         models.start()
         runner.start()
         Task(priority: .utility) { [weak self, queue] in
-            await queue.load()
+            await queue.readFile()
             self?.applyModelState()
+            // The preference may just have been taken back, which nothing else
+            // tells Settings in the same turn.
+            self?.status.refresh()
+            // Last, because it may never return: it asks the user's folders.
+            await queue.checkJobs()
         }
     }
 
@@ -333,7 +378,7 @@ final class StemsComponents {
     /// in a developer session too.
     private func setStemsPreference(_ isOn: Bool) {
         links.isTurnedOnBySession = false
-        environment.defaults.set(isOn, forKey: StemsFeature.enabledPreferenceKey)
+        environment.defaults.set(isOn, forKey: preferenceKey)
         stemsPreferenceDidChange()
     }
 
@@ -360,17 +405,17 @@ final class StemsComponents {
     /// that turned up later would start splitting takes unasked. The queue is
     /// on again when a model the user has just turned Stems on for arrives.
     ///
-    /// Only a model that is really gone clears the queue. While one is being
-    /// prepared, or has failed in a way that may pass, the jobs wait. The
+    /// Only a model that is really gone clears the queue. While one is on its
+    /// way, or has failed in a way that may pass, the jobs wait. The
     /// manager is silent until it has read its store, so "not read yet" is
     /// never taken for "gone".
     ///
     /// Nothing is said before the queue has read its own file. Clearing an
     /// empty queue would leave the jobs on disk to be dropped a moment later
     /// for the wrong reason. Nothing is lost meanwhile: an unread queue starts
-    /// no attempt, and refuses takes itself when there is no model.
+    /// no attempt, and refuses takes itself when no model is here or on its way.
     private func applyModelState() {
-        guard queue.isLoaded, models.isStateKnown else { return }
+        guard queue.hasReadFile, models.isStateKnown else { return }
         switch models.state {
         case .notInstalled, .unavailable:
             // The queue first, for the right reason in its log.
@@ -380,15 +425,15 @@ final class StemsComponents {
             if isStemsWanted(), !queue.isEnabled { queue.setEnabled(true) }
             claimFolderIfNeeded()
             runner.jobsDidBecomeRunnable()
-        case .downloading, .preparing, .failed:
+        case .waitingForRecording, .downloading, .preparing, .failed:
             break
         }
     }
 
     /// A developer session's Stems stays on: its model may be about to install.
     private func forgetPreference() {
-        guard environment.defaults.bool(forKey: StemsFeature.enabledPreferenceKey) else { return }
-        environment.defaults.set(false, forKey: StemsFeature.enabledPreferenceKey)
+        guard environment.defaults.bool(forKey: preferenceKey) else { return }
+        environment.defaults.set(false, forKey: preferenceKey)
         models.setWantsModel(isStemsWanted())
     }
 

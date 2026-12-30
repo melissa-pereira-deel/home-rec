@@ -11,6 +11,7 @@ import AppKit
 import Combine
 import CoreML
 import Foundation
+import os
 import Testing
 @testable import HomeRec
 
@@ -103,6 +104,101 @@ struct ModelManagerLifecycleTests {
 
         #expect(log.phases == ["notInstalled"])
         #expect(rig.names() == [ModelStore.acknowledgmentsName])
+    }
+
+    enum BriefDownload: CaseIterable, Sendable { case fails, isCancelled, isCancelledWhileHeld }
+
+    /// A download that ends before it needs Core ML waits for nothing, so its
+    /// own end says nothing about the install before it.
+    @Test(arguments: BriefDownload.allCases)
+    func aRefreshAfterABriefDownloadStillWaitsForTheCancelledInstallBeforeIt(download: BriefDownload) async throws {
+        let rig = try ModelInstallRig()
+        defer { rig.cleanup() }
+        let load = HoldPoint()
+        defer { load.open() }
+        rig.spy.set { $0.beforeLoad = { _ in await load.pass() } }
+        await rig.launch()
+        rig.manager.startDownload(rig.entry)
+        await waitUntil("the warm-up", timeout: ModelInstallRig.coreMLTimeout) { load.arrivals == 1 }
+        rig.manager.cancel()
+
+        let (server, payload) = (rig.harness.server, rig.harness.payload)
+        server.setHandler { _, _ in
+            var reply = StubReply.ok(payload)
+            if download == .fails { reply.failure = .notConnectedToInternet } else { reply.pauseAfter = 1000 }
+            return reply
+        }
+        if download == .isCancelledWhileHeld { rig.downloadGate.send(false) }
+        rig.manager.startDownload(rig.entry)
+        switch download {
+        case .fails: await waitUntil("the failure") { rig.manager.state == .failed(.offline) }
+        case .isCancelled:
+            await waitUntil("the transfer") { server.pauses == 1 }
+            rig.manager.cancel()
+            server.release()
+        case .isCancelledWhileHeld:
+            #expect(rig.manager.state == .waitingForRecording)
+            await settle()
+            rig.manager.cancel()
+            await settle()
+        }
+        // Until the brief one has returned, a refresh waits for that anyway.
+        await waitUntil("its files to go") { rig.names() == [rig.entry.id, ModelStore.acknowledgmentsName] }
+        let ended = rig.manager.state
+        let log = StateLog(rig.manager)
+
+        let refresh = Task { await rig.manager.refresh() }
+        await settle()
+        #expect(rig.manager.state == ended && !rig.manager.isModelInstalled, "the declined model was found")
+        load.open()
+        await refresh.value
+        await waitUntil("the declined model to go", timeout: ModelInstallRig.coreMLTimeout) {
+            rig.names() == [ModelStore.acknowledgmentsName]
+        }
+        await settle()
+        #expect(log.states == [ended])
+        #expect(!rig.manager.isModelInstalled)
+    }
+
+    /// The cancelled install deletes the folder that the last one's model is in.
+    @Test func aDownloadAfterAFailedOneWaitsForTheCancelledInstallBeforeBoth() async throws {
+        let rig = try ModelInstallRig()
+        defer { rig.cleanup() }
+        let load = HoldPoint()
+        defer { load.open() }
+        rig.spy.set { $0.beforeLoad = { _ in await load.pass() } }
+        await rig.launch()
+        rig.manager.startDownload(rig.entry)
+        await waitUntil("the warm-up", timeout: ModelInstallRig.coreMLTimeout) { load.arrivals == 1 }
+        rig.manager.cancel()
+        rig.spy.set { $0.beforeLoad = nil }
+
+        let payload = rig.harness.payload
+        rig.harness.server.setHandler { _, _ in
+            var reply = StubReply()
+            reply.failure = .notConnectedToInternet
+            return reply
+        }
+        rig.manager.startDownload(rig.entry)
+        await waitUntil("the failure") { rig.manager.state == .failed(.offline) }
+        await settle()
+        rig.harness.server.setHandler { _, _ in .ok(payload) }
+        rig.manager.startDownload(rig.entry)
+        // The request and the transfer wait for nothing.
+        await waitUntil("the archive") { rig.manager.state == .preparing }
+        await settle()
+        #expect(rig.spy.compileCount == 1, "two installs prepared at once")
+        // Only if that went wrong: lets it go on to what it does to the user.
+        if rig.spy.compileCount > 1 { await rig.settled() }
+
+        load.open()
+        await rig.settled()
+        await waitUntil("both to have loaded", timeout: ModelInstallRig.coreMLTimeout) {
+            rig.spy.state.withLock { $0.loaded.count } == 2
+        }
+        await settle()
+        #expect(rig.manager.state == .installed(version: "1.0.0"))
+        #expect(rig.receipt() != nil, "the new model was deleted with the declined one")
     }
 
     /// A compile can't be stopped, so a new install may begin under it. It

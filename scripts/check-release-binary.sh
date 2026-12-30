@@ -22,13 +22,16 @@
 
 set -uo pipefail
 
-# The defaults keys that must exist only in Debug builds. One per line.
+# The strings that must exist only in Debug builds: the developer switches'
+# defaults keys and the example model's id. One per line.
 # scripts/check-docs.sh requires every `dev…DefaultsKey` in StemsFeature.swift
 # to be listed here.
 debug_only_keys=(
   HomeRecStemsDevEnabled
   HomeRecStemsDevArchivePath
   HomeRecStemsDevArchiveSHA256
+  HomeRecStemsDevExampleMode
+  home-rec-example-model
 )
 
 app=${1:-}

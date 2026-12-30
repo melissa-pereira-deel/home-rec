@@ -92,6 +92,161 @@ struct StemQueueDriveTests {
         #expect(await queue.nextJobForAttempt()?.takePath == url.path)
     }
 
+    /// By the time the launch scan ends, the drive's event has gone by.
+    @Test("A drive that comes back between the launch scan's look at its take and the scan's end has the take confirmed")
+    func driveReturnsDuringTheLaunchScan() async throws {
+        let h = try StemJobQueueHarness()
+        defer { h.cleanUp() }
+        let stick = try drive(in: h)
+        let seed = await h.makeLoadedQueue()
+        let onStick = try h.makeTakeFile(in: stick)
+        let take = h.take(at: onStick)
+        h.probe.setUnplugged(true, drive: stick)
+        seed.takeDidFinalize(take)
+        await seed.waitUntilSettled()
+        let onMac = try await h.finalizeNewTake(into: seed)
+        #expect(try h.readQueueFile().jobs.map(\.identity) == [nil, FileIdentity(atPath: onMac.path)])
+
+        // The jobs are looked at in order: at the second, the first is done.
+        var dependencies = h.dependencies()
+        let identity = dependencies.fileSystem.identity
+        dependencies.fileSystem.identity = { [probe = h.probe] path in
+            if path == onMac.path { probe.setUnplugged(false, drive: stick) }
+            return identity(path)
+        }
+        let queue = StemJobQueue(directory: h.stemsDirectory, isEnabled: true, dependencies: dependencies)
+        await queue.load()
+        await queue.waitUntilSettled()
+        #expect(queue.jobs.map(\.takePath) == [onStick.path, onMac.path])
+        #expect(queue.jobs.first?.identity == FileIdentity(atPath: onStick.path))
+        #expect(await queue.nextJobForAttempt()?.takePath == onStick.path)
+        #expect(h.probe.mainThreadCallCount == 0)
+    }
+
+    /// The only waiting job is the take's, asked about once more and with no
+    /// answer in time: that says nothing about the take.
+    private func expectStillWaiting(_ take: URL, _ queue: StemJobQueue, _ h: StemJobQueueHarness,
+                                    sourceLocation: SourceLocation = #_sourceLocation) async throws {
+        let job = try #require(queue.jobs.first, "the job was dropped", sourceLocation: sourceLocation)
+        #expect(job.takePath == take.path && job.identity == nil, sourceLocation: sourceLocation)
+        #expect(try h.readQueueFile().jobs.first?.id == job.id, sourceLocation: sourceLocation)
+        #expect(queue.lastOutcome == nil, sourceLocation: sourceLocation)
+
+        // It has answered by the next event.
+        h.probe.release()
+        await queue.drivesDidChange()
+        await queue.waitUntilSettled()
+        #expect(await queue.nextJobForAttempt()?.id == job.id, sourceLocation: sourceLocation)
+    }
+
+    private func expectNoSkip(of job: UUID, _ h: StemJobQueueHarness,
+                              sourceLocation: SourceLocation = #_sourceLocation) throws {
+        let lines = try h.logLines(about: job)
+        #expect(lines.contains { $0.contains("stems.enqueue") }, "the log can't be read", sourceLocation: sourceLocation)
+        #expect(!lines.contains { $0.contains("stems.skip") }, sourceLocation: sourceLocation)
+    }
+
+    @Test("A take whose drive is back but doesn't answer in time waits for the next event")
+    func slowDriveAfterItsEvent() async throws {
+        let h = try StemJobQueueHarness(probe: FileSystemProbe(identityTimeout: 0.5))
+        defer { h.cleanUp() }
+        let stick = try drive(in: h)
+        let queue = await h.makeLoadedQueue()
+        let url = try h.makeTakeFile(in: stick)
+        let take = h.take(at: url)
+        h.probe.setUnplugged(true, drive: stick)
+        queue.takeDidFinalize(take)
+        await queue.waitUntilSettled()
+        let id = try #require(queue.jobs.first?.id)
+
+        h.probe.setUnplugged(false, drive: stick)
+        h.probe.hold()
+        await queue.drivesDidChange()
+        await queue.waitUntilSettled()
+        try expectNoSkip(of: id, h)
+        try await expectStillWaiting(url, queue, h)
+    }
+
+    @Test("A take that is no longer on its drive when that returns is dropped")
+    func driveReturnsWithoutTheTake() async throws {
+        let h = try StemJobQueueHarness()
+        defer { h.cleanUp() }
+        let stick = try drive(in: h)
+        let queue = await h.makeLoadedQueue()
+        let url = try h.makeTakeFile(in: stick)
+        let take = h.take(at: url)
+        h.probe.setUnplugged(true, drive: stick)
+        queue.takeDidFinalize(take)
+        await queue.waitUntilSettled()
+        #expect(queue.jobs.count == 1)
+
+        try FileManager.default.removeItem(at: url)
+        h.probe.setUnplugged(false, drive: stick)
+        await queue.drivesDidChange()
+        await queue.waitUntilSettled()
+        #expect(queue.jobs.isEmpty)
+        #expect(queue.lastOutcome?.outcome == .skipped)
+    }
+
+    @Test("A take whose drive came back during the launch scan but doesn't answer in time waits for the next event")
+    func slowDriveAfterTheLaunchScan() async throws {
+        let h = try StemJobQueueHarness(probe: FileSystemProbe(identityTimeout: 0.5))
+        defer { h.cleanUp() }
+        let stick = try drive(in: h)
+        let seed = await h.makeLoadedQueue()
+        let onStick = try h.makeTakeFile(in: stick)
+        let take = h.take(at: onStick)
+        h.probe.setUnplugged(true, drive: stick)
+        seed.takeDidFinalize(take)
+        await seed.waitUntilSettled()
+        let id = try #require(seed.jobs.first?.id)
+        let onMac = try await h.finalizeNewTake(into: seed)
+
+        // The jobs are looked at in order: at the second, the first is done.
+        var dependencies = h.dependencies()
+        let identity = dependencies.fileSystem.identity
+        dependencies.fileSystem.identity = { [probe = h.probe] path in
+            let found = identity(path)
+            if path == onMac.path {
+                probe.setUnplugged(false, drive: stick)
+                probe.hold()
+            }
+            return found
+        }
+        let queue = StemJobQueue(directory: h.stemsDirectory, isEnabled: true, dependencies: dependencies)
+        let reads = h.probe.identityReadCount
+        await queue.load()
+        await queue.waitUntilSettled()
+        #expect(h.probe.identityReadCount - reads == 3, "the take wasn't asked about again")
+        try expectNoSkip(of: id, h)
+        try await expectStillWaiting(onStick, queue, h)
+    }
+
+    /// From a build that didn't say which file the recorder made: a file made
+    /// after the job can't be its take.
+    @Test("When a drive returns, a job that doesn't say which file is its take's adopts only one that predates it",
+          arguments: [1.0, -1.0])
+    func jobWithoutItsFileWhenTheDriveReturns(enqueuedAfterFile: TimeInterval) async throws {
+        let h = try StemJobQueueHarness()
+        defer { h.cleanUp() }
+        let stick = try drive(in: h)
+        let url = try h.makeTakeFile(in: stick)
+        let created = try #require(FileIdentity(atPath: url.path)?.creationDate)
+        let job = StemJob(id: UUID(), takePath: url.path, identity: nil, formatRawValue: "wav",
+                          enqueuedAt: created.addingTimeInterval(enqueuedAfterFile), attempts: 0, phase: .queued, gain: nil)
+        try h.writeQueueFile(StemQueueFile(jobs: [job]))
+        h.probe.setUnplugged(true, drive: stick)
+        let queue = await h.makeLoadedQueue()
+        await queue.waitUntilSettled()
+        #expect(queue.jobs == [job])
+
+        h.probe.setUnplugged(false, drive: stick)
+        await queue.drivesDidChange()
+        await queue.waitUntilSettled()
+        #expect(queue.jobs.map(\.identity) == (enqueuedAfterFile > 0 ? [FileIdentity(atPath: url.path)] : []))
+        #expect(queue.lastOutcome?.reason == (enqueuedAfterFile > 0 ? nil : "moved"))
+    }
+
     @Test("A launch without the drive forgets nothing that is on it")
     func relaunchWhileAway() async throws {
         let h = try StemJobQueueHarness()

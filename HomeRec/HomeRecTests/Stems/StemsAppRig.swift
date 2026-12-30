@@ -22,6 +22,8 @@ import Testing
 final class StemsAppRig {
     nonisolated static let calm = RuntimeConditions(
         thermalState: .nominal, isLowPowerModeEnabled: false, powerSource: .ac, memoryPressure: .normal)
+    nonisolated static let onBattery = RuntimeConditions(
+        thermalState: .nominal, isLowPowerModeEnabled: false, powerSource: .battery, memoryPressure: .normal)
     nonisolated static let shortOfMemory = RuntimeConditions(
         thermalState: .nominal, isLowPowerModeEnabled: false, powerSource: .ac, memoryPressure: .critical)
     nonisolated static let sixteenGigabytes = HardwareFacts(
@@ -39,6 +41,7 @@ final class StemsAppRig {
     let appDataFolder: URL
     let defaults: UserDefaults
     private let defaultsDomain: String
+    private let lastRecordingFiles: SavedFileCheck?
 
     let spy = InstallSpy()
     let monitor = ScriptedConditionsMonitor([StemsAppRig.calm])
@@ -60,6 +63,10 @@ final class StemsAppRig {
     var offer: DownloadHarness?
     private(set) var devLines: [String] = []
     private(set) var openedURLs: [URL] = []
+    /// What VoiceOver was given to say with no window open, over all launches.
+    private(set) var announced: [String] = []
+    /// False once another app has come forward.
+    var isAppActive = true
 
     // One set per launch.
     private(set) var clock = ManualPollClock()
@@ -72,7 +79,11 @@ final class StemsAppRig {
 
     /// - Parameter saveDirectory: a folder of the test's own, such as a mounted
     ///   volume; by default one beside everything else.
-    init(identityTimeout: TimeInterval = StemsPolicy.identityTimeout, saveDirectory: URL? = nil) throws {
+    /// - Parameter lastRecordingFiles: has the recorder remember its last
+    ///   recording, and says whether its drive is here.
+    init(identityTimeout: TimeInterval = StemsPolicy.identityTimeout, saveDirectory: URL? = nil,
+         lastRecordingFiles: SavedFileCheck? = nil) throws {
+        self.lastRecordingFiles = lastRecordingFiles
         files = FileSystemProbe(usesLiveSweep: true, usesLiveHeaders: true, identityTimeout: identityTimeout)
         root = FileManager.default.temporaryDirectory
             .appendingPathComponent("stems-app-\(UUID().uuidString)", isDirectory: true).standardizedFileURL
@@ -82,13 +93,14 @@ final class StemsAppRig {
         defaultsDomain = "stems-app-\(UUID().uuidString)"
         defaults = try #require(UserDefaults(suiteName: defaultsDomain))
         defaults.set(self.saveDirectory.path, forKey: "saveLocationPath")
-        recorder = Self.makeRecorder(controller, durationClock, defaults)
+        recorder = Self.makeRecorder(controller, durationClock, defaults, lastRecordingFiles)
     }
 
     private static func makeRecorder(_ controller: MockRecordingControlling, _ clock: ManualClock,
-                                     _ defaults: UserDefaults) -> RecorderViewModel {
+                                     _ defaults: UserDefaults, _ files: SavedFileCheck?) -> RecorderViewModel {
         RecorderViewModel(controller: controller, permissions: MockPermissionProviding(.granted), clock: clock,
-                          audioSource: MockAudioSourceProviding(), defaults: defaults)
+                          audioSource: MockAudioSourceProviding(), defaults: defaults,
+                          lastRecordingStore: files.map { LastRecordingStore(defaults: defaults, files: $0) })
     }
 
     var environment: StemsEnvironment {
@@ -117,6 +129,8 @@ final class StemsAppRig {
         environment.predictionCall = predictions?.call
         environment.registerDiagnostics = { [weak self] in self?.diagnostics = $0 }
         environment.openURL = { [weak self] in self?.openedURLs.append($0) }
+        environment.isAppActive = { [weak self] in self?.isAppActive ?? false }
+        environment.announce = { [weak self] in self?.announced.append($0) }
         environment.devLog = { [weak self] in self?.devLines.append($0) }
         return environment
     }
@@ -179,7 +193,7 @@ final class StemsAppRig {
         center = NotificationCenter()
         controller = MockRecordingControlling()
         durationClock = ManualClock()
-        recorder = Self.makeRecorder(controller, durationClock, defaults)
+        recorder = Self.makeRecorder(controller, durationClock, defaults, lastRecordingFiles)
     }
 
     /// Drops everything that lived for the last launch, as its end does.
@@ -221,11 +235,14 @@ final class StemsAppRig {
     }
 
     /// Records the file at `url`: a start and a clean stop in the recorder.
-    func record(_ url: URL, format: AudioFormat = .wav, seconds: Double = 10.5) async {
+    /// - Parameter whileOpen: what the user, or the network, does in between.
+    func record(_ url: URL, format: AudioFormat = .wav, seconds: Double = 10.5,
+                whileOpen: () async -> Void = {}) async {
         recorder.setFormat(format)
         controller.fileURL = url
         await recorder.startRecording()
         #expect(recorder.state == .recording)
+        await whileOpen()
         durationClock.advance(by: seconds)
         await recorder.stopRecording()
         #expect(recorder.state == .idle)
@@ -233,9 +250,10 @@ final class StemsAppRig {
 
     /// Writes and records a take.
     @discardableResult
-    func recordTake(_ format: AudioFormat = .wav, seconds: Double = 10.5) async throws -> URL {
+    func recordTake(_ format: AudioFormat = .wav, seconds: Double = 10.5,
+                    whileOpen: () async -> Void = {}) async throws -> URL {
         let url = try await writeTake(format, seconds: seconds)
-        await record(url, format: format, seconds: seconds)
+        await record(url, format: format, seconds: seconds, whileOpen: whileOpen)
         return url
     }
 

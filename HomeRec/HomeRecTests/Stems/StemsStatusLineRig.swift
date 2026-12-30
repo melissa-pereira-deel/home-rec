@@ -10,6 +10,7 @@
 //
 
 import AppKit
+import Combine
 import SwiftUI
 import Testing
 @testable import HomeRec
@@ -56,8 +57,11 @@ final class StemsStatusLineRig {
             queue: queue,
             preference: StemsStatusModel.Preference(isOn: { true }, set: { _ in }),
             canSplitStems: { true },
-            openURL: { _ in Issue.record("the line opens no page") }
+            openURL: { _ in Issue.record("the line opens no page") },
+            isAppActive: { true },
+            announce: { Issue.record("announced: \($0)") }
         )
+        status.bind(recordingGate: Just(true).eraseToAnyPublisher(), isQuitting: { false })
         status.follow(lastRecording: recorder.$lastRecordingURL)
         await queue.load()
         await settle()
@@ -111,7 +115,7 @@ enum StemsLineCase: String, CaseIterable, Sendable {
 
     var line: StemsLine {
         switch self {
-        case .waiting: .waiting(isBehindAnother: true)
+        case .waiting: .waiting(for: .anotherRecording)
         case .making: .making(StemsPercent(fraction: 0.34))
         case .paused: .paused(.busyOrHot)
         case .battery: .paused(.battery)
@@ -164,7 +168,11 @@ enum StemsSurface: String, CaseIterable, Sendable {
 
     @MainActor
     func view(_ rig: StemsStatusLineRig, stems: StemsStatusModel?) -> AnyView {
-        let recorder: RecorderViewModel = rig.recorder
+        view(of: rig.recorder, stems: stems)
+    }
+
+    @MainActor
+    func view(of recorder: RecorderViewModel, stems: StemsStatusModel?) -> AnyView {
         switch self {
         case .window: return AnyView(RecorderView(stems: stems).environmentObject(recorder))
         case .popover: return AnyView(MenuBarPopoverView(stems: stems).environmentObject(recorder))
@@ -318,12 +326,15 @@ final class UnseenSurface {
         return hasFocus
     }
 
-    func pressSpace() async {
+    func pressSpace() async { await press(" ", keyCode: 49) }
+    func pressReturn() async { await press("\r", keyCode: 36) }
+
+    private func press(_ key: String, keyCode: UInt16) async {
         for type in [NSEvent.EventType.keyDown, .keyUp] {
             if let event = NSEvent.keyEvent(
                 with: type, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                windowNumber: window.windowNumber, context: nil, characters: " ",
-                charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49
+                windowNumber: window.windowNumber, context: nil, characters: key,
+                charactersIgnoringModifiers: key, isARepeat: false, keyCode: keyCode
             ) { send(event) }
         }
         await update()
@@ -336,19 +347,67 @@ final class UnseenSurface {
     /// and without making the app active. The main window's face takes none even
     /// so; the popover's and Settings' do.
     func click(at place: CGPoint) async {
+        await whileOrderedIn {
+            await point(at: place)
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                if let event = NSEvent.mouseEvent(
+                    with: type, location: window.pointer, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+                ) { send(event) }
+            }
+            await update()
+        }
+    }
+
+    private func whileOrderedIn(_ body: @MainActor () async -> Void) async {
         window.alphaValue = 0
         window.ignoresMouseEvents = true
         window.setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
         window.orderBack(nil)
-        defer { window.orderOut(nil) }
-        await point(at: place)
-        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-            if let event = NSEvent.mouseEvent(
-                with: type, location: window.pointer, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
-            ) { send(event) }
-        }
+        await body()
+        window.orderOut(nil)
+    }
+
+    /// Whether a click at a point given from the top left is AppKit's switch's
+    /// own, with nothing over it that takes the click first.
+    func isSwitchClicked(at place: CGPoint) -> Bool {
+        guard let view = switchView, let above = hosting.superview else { return false }
+        let point = NSPoint(x: place.x, y: hosting.bounds.height - place.y)
+        return hosting.hitTest(above.convert(point, from: nil))?.isDescendant(of: view) == true
+    }
+
+    /// What the switch does with a click of its own, by AppKit's own action.
+    ///
+    /// Not by mouse events: the switch waits for the end of the click in a loop
+    /// of its own, which takes it from the app's queue. The queue works out
+    /// anew where in the window an event is, from what the window server knows
+    /// of the window. With the display asleep that was thousands of points off,
+    /// so the click ended outside the switch and did nothing. `click(at:)`
+    /// hands over the events it made, not the queue's.
+    func pressSwitch() async {
+        switchView?.performClick(nil)
         await update()
+    }
+
+    /// Gives the keyboard to the switch, which is a view of AppKit's own.
+    func focusSwitch() async -> Bool {
+        window.becomeKey()
+        window.recalculateKeyViewLoop()
+        await update()
+        guard let view = switchView else { return false }
+        let hasFocus = window.makeFirstResponder(view)
+        await update()
+        return hasFocus
+    }
+
+    var hasSwitchFocus: Bool {
+        guard let view = switchView, let responder = window.firstResponder as? NSView else { return false }
+        return responder === view || responder.isDescendant(of: view)
+    }
+
+    private var switchView: NSSwitch? {
+        func find(_ view: NSView) -> NSSwitch? { view as? NSSwitch ?? view.subviews.lazy.compactMap(find).first }
+        return find(hosting)
     }
 
     /// A press by VoiceOver, which has a place of its own and leaves the
@@ -406,6 +465,8 @@ final class UnseenSurface {
     var cancelButton: LiveSpokenElement? { element(StemsCopy.spokenCancelStems) }
     var tryAgainButton: LiveSpokenElement? { element(StemsCopy.tryAgain) }
     var showInFinder: LiveSpokenElement? { element("Show in Finder") }
+    /// The panel's switch.
+    var toggle: LiveSpokenElement? { elements.first { $0.role == NSAccessibility.Role.checkBox.rawValue } }
 }
 
 /// One element of the accessibility tree, asked anew each time, unlike
@@ -424,6 +485,8 @@ struct LiveSpokenElement {
     var value: String? { Self.read(object, "accessibilityValue") as? String }
     var help: String? { Self.read(object, "accessibilityHelp") as? String }
     var role: String? { Self.read(object, "accessibilityRole") as? String }
+    /// Of a switch.
+    var isOn: Bool? { (Self.read(object, "accessibilityValue") as? NSNumber)?.boolValue }
 
     /// In the surface, from its top left.
     var frame: CGRect {

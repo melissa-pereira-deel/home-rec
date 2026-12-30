@@ -237,7 +237,12 @@ below. A Debug build cannot answer it.
       everything — run them if you doubt it.
 - [ ] Selected app quits mid-recording → partial file plays, banner shown
 - [ ] Mic unplugged mid-recording → partial file plays, banner shown
-- [ ] Mic unplugged while idle → menu shows "(not connected)", checked, disabled
+- [ ] **A real USB microphone, unplugged while idle (BL-152)** — choose it, unplug
+      it, open the menu: its submenu shows its own name and "(not connected)",
+      checked and disabled. Quit, reopen with it still unplugged and check
+      again. Record must refuse and say the microphone isn't connected. Plug it
+      back in: the next menu lists it as connected and Record uses it. None of
+      this may show a microphone prompt before Record is pressed
 - [ ] **The last recording survives a relaunch (BL-143)** — record, stop, ⌘Q,
       reopen. In the window and popover, **Show in Finder** selects that
       file. Hover for the open hand and drag from each surface into a different
@@ -299,6 +304,32 @@ below. A Debug build cannot answer it.
       a chat draft. The copy should play and the original should stay in place.
       The file controls should disappear during a take. Move the completed
       file away and check a replacement at its old path cannot be dragged.
+
+## Keyboard, VoiceOver and a second display (BL-142a)
+
+The suite checks where the button *asks* for its menu and what the input level
+element says. It never opens a real menu, which would take over the screen, and
+it can't hear VoiceOver.
+
+- [ ] **The ••• menu opens under its button** — in the menu bar popover, park the
+      pointer in a far corner. Turn on Keyboard navigation in System Settings,
+      Tab to •••, press Space. The menu opens just below the button with left
+      edges aligned, not at the pointer. ↓ reaches the first row. Click ••• with
+      the mouse: same place
+- [ ] **Esc returns to •••** — after Esc the popover is still open and the focus
+      ring is back on •••; Space opens the menu again. After a mouse click and
+      Esc, no focus ring appears
+- [ ] **VoiceOver** — VO-Space on "More options" opens the menu in the same
+      place, and Esc returns the VoiceOver cursor to it. There is no second,
+      unlabelled stop behind the button
+- [ ] **Second display** — with the popover on one display and the pointer on the
+      other, the menu opens on the popover's display. Near the bottom of a
+      screen macOS may move it; every row must still be reachable
+- [ ] **Input level** — record with VoiceOver on, in the window and the popover.
+      Moving to the waveform reads "Input level" and "Receiving sound"; pause the
+      audio and it reads "No sound" a second or so later. With the VoiceOver
+      cursor anywhere else, nothing is announced as the sound comes and goes.
+      Before and after a take the element isn't there
 
 ## Crash durability — one force-quit per format
 
@@ -596,29 +627,224 @@ drive it — measured).
       the pointer returns to an arrow every time
       *(guards an NSCursor push/pop imbalance in the vendored hover tracker,
       which would leak a pointing-hand cursor system-wide)*
-- [ ] **Stems, in a build that has them:** run the tests that open a real
-      popover, which CI skips, and record the result:
-      `TEST_RUNNER_HR_STEMS_SETTINGS_POPOVER=1 xcodebuild test -project HomeRec/HomeRec.xcodeproj -scheme HomeRec -destination 'platform=macOS' -only-testing:HomeRecTests/StemsSettingsSectionPopoverTests`
-- [ ] **Stems, by hand:** On → **Read the terms** → come back → the gear opens
-      on the question again · a click outside and Escape close it · VoiceOver
-      reads the section and the line · the menu bar popover, open while stems
-      start and finish, does not slide
-- [ ] **Stems on a USB stick, by hand:** record at least a minute to the stick.
-      While its stems are being made, eject it in the Finder: it ejects, without
-      a message that it is in use. Plug it in again: the stems are made, and no
-      hidden `.homerec-stems-…` folder is left beside them. Do it again and
-      **pull the stick out** instead (nothing else on it): no failure is shown,
-      and the stems are made when it returns. Disk images cover the eject in
-      the suite, but not a real stick being pulled
-- [ ] **Stems, by keyboard:** with Keyboard navigation on (System Settings →
-      Keyboard), Tab reaches every button. Pressed with Space, **Download** and
-      **Try again** hand the focus ring to the ✕, the ✕ of the line hands it to
-      **Show in Finder** and the one in Settings to **Off**, and Tab goes on
-      from there. A click on any of them never does that
-      *(tests see who gets the keyboard, but not the ring or a real Tab)*
 - [ ] Drag the window by its body — it moves (there is no title bar to grab)
 - [ ] Sparkle **N-1 → N**, screenshot before and after — the only place the
       reskin is seen arriving the way users will
+
+## Stems (switched off in released builds)
+
+For a build that has Stems. A released build has none of it, and needs only the
+check that nothing of it shows: no "Split into Stems" in the ••• menu, and
+"saving to" in Settings.
+
+### For the owner
+
+You need a Mac on its charger, and something that plays sound. You try Stems with
+an **example model**: a pretend download of 40 seconds that uses no internet. The
+four files it makes are there to be counted, not listened to: they are not really
+separated.
+
+The app to use is **Home Rec Debug**. The three commands below build it and start
+it. Paste one into Terminal, in the folder of the Home Rec project, and press
+Return. The first one takes a few minutes. Before each, finish your recording and
+quit Home Rec Debug; if you forget, the command says so and does nothing. Quit
+your normal Home Rec too, so that there is only one icon to look for.
+
+The **icon** below is the app's icon in the menu bar at the top of the screen.
+macOS may ask for Screen Recording access before the first recording: allow it.
+If Split into Stems is gone from the menu after that, quit Home Rec Debug and use
+the same command again.
+
+**Start A, the normal one.** It always begins from the beginning: it removes the
+example model of an earlier try, and never your recordings.
+
+```bash
+scripts/stems/try-example.sh slow
+```
+
+1. [ ] **Find it.** Click the icon, then **•••**. Close that, and right-click the
+       icon. Both menus have **Split into Stems**, in the same place: after the
+       capture sources, above Show Window.
+2. [ ] **Open the small window.** In one of the menus choose Split into Stems →
+       **New Recordings…**. A small window opens right **under the icon**, not in
+       the middle of the screen. Close it and do the same from the other menu.
+       Then click the underlined license: your browser opens an example page. Come
+       back to Home Rec: the window is still there, and still asks.
+3. [ ] **Say no.** Press **Not now**. The window closes. In the menu, under
+       Split into Stems, the tick is still at **Off**.
+4. [ ] **Say yes.** Open the window again and press **Agree and Download 48 MB**.
+       A switch appears, and it is on. The line under "Split new recordings into
+       stems" changes to "Downloading" with a number that goes up, and doesn't
+       jump to another place. **Now turn the switch off**, before the number is
+       at the end. The download stops, and **Set up…** is back.
+5. [ ] **Say yes while recording.** Play some sound, choose All System Audio in the
+       menu, and start a recording. While it runs, right-click the icon, choose New
+       Recordings… and press Agree and Download 48 MB. The window says
+       **Downloads after this recording**. Record for at least 10 seconds more,
+       and stop. Now it says "Downloading".
+6. [ ] **Look at the result.** Wait until the small window no longer says
+       "Downloading" or "Setting up…". Then click the icon. If there is a small
+       line about stems under **Show in Finder**, wait until it is gone. Press Show
+       in Finder. Beside your recording is a folder with the same name and the word
+       "stems", with four files in it: vocals, drums, bass and other. Play the
+       recording itself: it sounds as your recordings always do, from start to end.
+7. [ ] **Turn it off with recordings waiting.** Unplug the charger (on a Mac
+       without a battery, turn on Low Power Mode in System Settings). Make two
+       recordings of more than 10 seconds each. After the first, the line under
+       Show in Finder says **Stems paused on battery** (or "in Low Power Mode", if
+       that is on). After the second it says **Stems waiting**, because the first
+       one's turn comes before it. Choose Split into Stems → **Off…**. The window
+       says **2 recordings aren't split yet**, and that they can't be split later.
+       Press **Keep on**: the switch is still on. Choose Off… again and press
+       **Turn off**: it is off. Plug the charger in again. Both recordings are
+       still there, and get no stems folder.
+
+**Start B, a download that fails:**
+
+```bash
+scripts/stems/try-example.sh fail
+```
+
+8. [ ] **Read the words.** Choose New Recordings… and agree. After about 10
+       seconds the window says **Download failed**, with **Try again**. Look at
+       the menu too: it says so as well. Would you know what happened, and what
+       to do?
+
+**Start C, a file that is gone:**
+
+```bash
+scripts/stems/try-example.sh missing
+```
+
+9. [ ] **Read the words.** Do the same. The window says at once **Download not
+       available**. There is no Try again. The line under it says what to do:
+       **Check for an update to Home Rec.** Look at the menu too. Would you know
+       what to do?
+
+### For the builder
+
+Not repeated here: what the owner's list covers. How to run an example or a real
+model is in [`stems-dev.md`](stems-dev.md).
+
+1. [ ] **Keyboard navigation on** (System Settings → Keyboard), in Settings and in
+       the small window. Tab reaches every control, in order, with a ring you can
+       see, and Space presses it. The terms open with the ring on the license, the
+       Off question with it on **Keep on**, so that a second Space or a Return
+       agrees to nothing and loses nothing. After a press with Space the ring
+       moves on: Agree and Download → the switch · Not now in Settings → Set up… ·
+       Try again → the switch · Keep on and Turn off → the switch · the ✕ of the
+       line under a recording → Show in Finder. A click never moves it. Escape
+       closes either place
+2. [ ] **VoiceOver, every state.** The panel is one group, "Stems": the switch by
+       its label, every line, the buttons, and progress in steps of ten. In the
+       menu: the tick and the grey rows. Record whether VoiceOver reads the tip
+       of New Recordings, "Adds 4 files…": once at most, and not on the Stems row.
+       The line under a recording, with its ✕ as an action
+3. [ ] **VoiceOver, what it says by itself.** Turn VoiceOver on. Each sentence is
+       heard **once**, unless the step says otherwise. **The three steps marked
+       MUST PASS have to pass before Stems ships**: no test can hear VoiceOver.
+
+       Start with `scripts/stems/try-example.sh slow`:
+
+       - [ ] **MUST PASS. Terms, with the browser in front.** Main window, Settings,
+             Set up…, then the license link. Settings closes. Hear "The stems terms
+             are waiting in Settings, in the Home Rec window.", before or among the
+             browser's own speech. Open Settings again: the terms are there, and
+             nothing is announced
+       - [ ] **Terms, closed by you.** Now close Settings with Escape, without
+             following the link. Hear nothing about waiting terms
+       - [ ] **MUST PASS. Finished.** Set up… again, press Agree and Download, close
+             every window and go to another app. After about 40 seconds hear "Stems
+             setup is finished.", and no percentages before it
+       - [ ] **Launch, with the model installed.** Quit, and start it again with the
+             `open` command that `scripts/stems/try-example.sh --dry-run slow` prints
+             last (without `--dry-run` the script would remove the model). Hear
+             nothing about Stems
+       - [ ] **Off question, from the menu.** On battery, make two recordings of more
+             than 10 seconds and close every window. Choose Split into Stems →
+             Off…. Hear, in this order: "2 recordings aren't split yet. If you turn
+             this off, they can't be split later.", the window "Stems", "Keep on,
+             button". Choose Off… again with the window open: the question is said
+             again, once
+       - [ ] **Off question, in Settings.** Press Keep on, then the switch in
+             Settings: the question, then "Keep on, button". Press Turn off: that
+             Stems is off isn't announced
+
+       Quit, and start `scripts/stems/try-example.sh fail`:
+
+       - [ ] **MUST PASS. Failed.** Agree and download, close every window and go to
+             another app. After about 10 seconds hear "Stems download failed."
+             Choose Try Again in the menu: the same, once more
+       - [ ] **Failed, with Settings open** and the VoiceOver cursor on the status
+             words. Try again. If VoiceOver also reads the changed words by itself,
+             record it
+       - [ ] **Failed during a recording.** Try again, and start recording All System
+             Audio at once, for 20 seconds or more. Hear nothing about Stems until
+             you stop, then "Stems download failed." Play the file: **that sentence
+             is not in it**
+
+       Quit, and start `scripts/stems/try-example.sh missing`:
+
+       - [ ] **Not available.** Agree and download. Hear "Stems download not
+             available. Check for an update to Home Rec."
+
+       No example gives "No internet connection." or "Not enough disk space." after
+       "Stems download failed."; tests cover those words. *Known limit:* a sentence
+       that VoiceOver is already speaking when you press Record can be heard at the
+       start of that recording. The Off question and the waiting terms are said
+       during a recording too, because you have just asked for them
+4. [ ] **Where the window opens:** under the icon on a second display · with the
+       icon hidden by a full menu bar, in the middle of the display with the
+       pointer · with a menu bar that hides itself · over a full-screen app ·
+       all of it once on macOS 15
+5. [ ] **The window as it changes:** its top edge stays still and nothing flickers
+       as the terms come and go. Dragged to the bottom of the display and opened
+       on the terms from the menu, it moves up until Agree and Download is in
+       sight. The close button, ⌘W, Escape and Not now all end the question, and
+       the window never goes blank before it is gone. With only this window open,
+       click the Dock icon, and record what happens to the main window
+6. [ ] **In front, with the keyboard:** choose New Recordings… from the ••• menu
+       with the menu bar popover open, and from the right-click menu with another
+       app in front. The popover closes, and the window is in front and takes
+       Tab at once
+7. [ ] **The menu's looks:** the Stems row lines up with the rows around it, its
+       tick is in the tick column, and grey rows look grey. Resting the pointer on
+       the Stems row shows no tip over its submenu; resting it on New Recordings
+       shows "Adds 4 files: vocals, drums, bass, other." and leaves Off in sight.
+       After a failed download (`scripts/stems/try-example.sh fail`), the tip of
+       New Recordings also leaves **Try Again** readable
+8. [ ] **The switch in a window that isn't in front:** can you still tell On from
+       Off?
+9. [ ] **Tests that open a real popover**, which CI skips. Run them and record the
+       result. They check that every way of closing Settings ends its question,
+       that Settings grows without its panel moving, and that the menu bar popover
+       holds still as the line under a recording comes and goes:
+       `TEST_RUNNER_HR_STEMS_SETTINGS_POPOVER=1 xcodebuild test -project HomeRec/HomeRec.xcodeproj -scheme HomeRec -destination 'platform=macOS' -only-testing:HomeRecTests/StemsSettingsSectionPopoverTests`
+10. [ ] **Sleep and a lost connection during a download.** Close the lid for a few
+        minutes, and separately turn Wi-Fi off. Each ends in a finished download or
+        in words that say what happened, with a Try again that works. *(The
+        example makes no request, so this needs a hosted model. Until there is
+        one, record it as not run.)*
+11. [ ] **Two copies** with the same data folder, Stems on in both. In the second,
+        the menu's rows are grey over "Checking whether a model is on this Mac.",
+        and Settings has no switch. It still records. Quit
+        the first: the second gets its controls by itself. With both running,
+        choose Off in one, and record what the other does: neither tells the other.
+        Then an example copy beside a
+        normal one, both saving to one folder: each finishes its own stems, and
+        neither removes the other's work
+12. [ ] **Withdraw a model.** Install one, let it split a recording, and leave
+        Stems on. Then start a build whose catalog no longer has the entry **and
+        lists its id in `revokedModelIDs`**: the model's files are gone, Stems is
+        off, and the finished stems and the recordings are still there. Leaving the
+        entry out is not enough: an installed model stays in use
+13. [ ] **A USB stick.** Record at least a minute to it. While its stems are being
+        made, eject it in the Finder: it ejects, without a message that it is in
+        use. Plug it in again: the stems are made, and no hidden
+        `.homerec-stems-…` folder is left beside them. Do it again and **pull the
+        stick out** instead (nothing else on it): no failure is shown, and the
+        stems are made when it returns. Disk images cover the eject in the suite,
+        but not a real stick being pulled
 
 ## Recording anything new?
 

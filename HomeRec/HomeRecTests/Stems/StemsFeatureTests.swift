@@ -203,6 +203,59 @@ struct StemsFeatureTests {
         #expect(StemsDiagnostics.snapshotProvider == nil)
     }
 
+    enum Absence: CaseIterable, Sendable { case switchedOff, intel, nothingOffered }
+
+    /// With Stems on in the preference, as if it had been there before.
+    @Test("Where there is no Stems the menu is the one without it, no window is made and nothing is requested",
+          arguments: Absence.allCases)
+    func nothingWhenSwitchedOff(_ absence: Absence) async throws {
+        let rig = try StemsAppRig()
+        defer { Task { await rig.tearDown() } }
+        rig.defaults.set(true, forKey: StemsFeature.enabledPreferenceKey)
+        if absence != .nothingOffered { rig.offer = DownloadHarness() }
+        if absence == .intel { rig.hardware = StemsAppRig.intel }
+        rig.compose(isEnabled: absence != .switchedOff)
+        rig.delegate.connectStems(to: rig.recorder)
+        let components = rig.delegate.stemsComponents
+        switch absence {
+        case .switchedOff: #expect(components == nil)
+        case .intel: await waitUntil("the answer") { components?.capability != nil }
+        case .nothingOffered:
+            await waitUntil("the launch") { components?.queue.isLoaded == true && components?.models.isStateKnown == true }
+        }
+        await settle()
+        let status = components?.status
+
+        func menu(_ stems: StemsStatusModel?) -> OverflowContext {
+            MenuBarController.context(for: rig.recorder, apps: nil, updaterIsUsable: true, stems: stems)
+        }
+        func expectNoTrace(sourceLocation: SourceLocation = #_sourceLocation) {
+            #expect(menu(status) == menu(nil), sourceLocation: sourceLocation)
+            let entries = MenuOutline.everything(OverflowMenu.entries(menu(status)))
+            let without = MenuOutline.everything(OverflowMenu.entries(menu(nil)))
+            #expect(entries == without, sourceLocation: sourceLocation)
+            #expect(!OverflowMenu.actions(menu(status)).contains { $0.id.hasPrefix("stems") }, sourceLocation: sourceLocation)
+        }
+        expectNoTrace()
+        rig.controller.fileURL = try await rig.writeTake(seconds: 2)
+        await rig.recorder.startRecording()
+        #expect(rig.recorder.state == .recording)
+        expectNoTrace()
+        await rig.recorder.stopRecording()
+
+        for click in StemsMenuClick.allCases {
+            status?.menuRowChosen(click) { Issue.record("the window was to be shown") }
+        }
+        let window = StemsWindowController.reusing(nil, for: status) {
+            StemsWindowPlace(icon: nil, displays: [], pointer: .zero)
+        }
+        #expect((window == nil) == (absence == .switchedOff))
+        window?.show()
+        #expect(window?.window == nil && window?.isOpen != true)
+        #expect(rig.offer?.server.requests.isEmpty != false)
+        #expect(rig.announced.isEmpty)
+    }
+
     /// What a support report reads, and that it keeps nothing alive.
     @Test("The support report's provider is registered by the composition")
     func diagnosticsAreRegistered() throws {

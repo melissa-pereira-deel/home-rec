@@ -131,7 +131,7 @@ struct StemsDevSessionTests {
     func lines() {
         let folder = URL(fileURLWithPath: "/secret/take stems")
         let states: [ModelInstallState] = [
-            .unavailable, .downloading(received: 1, total: 2), .preparing, .installed(version: "1"),
+            .unavailable, .waitingForRecording, .downloading(received: 1, total: 2), .preparing, .installed(version: "1"),
             .failed(.integrity), .failed(.noSpace(requiredBytes: 5)), .failed(.offline), .failed(.other),
             .failed(.downloadNotAvailable),
         ]

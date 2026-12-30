@@ -46,6 +46,11 @@ nonisolated enum StemsFeature {
     /// and long enough to search for, for the same reasons.
     static let devArchivePathDefaultsKey = "HomeRecStemsDevArchivePath"
     static let devArchiveSHA256DefaultsKey = "HomeRecStemsDevArchiveSHA256"
+
+    /// `slow`, `fail` or `missing`: offer the example model, whose pretend
+    /// download ends that way (`StemsExampleModel`). The archive arguments then
+    /// name the file a slow one delivers.
+    static let devExampleModeDefaultsKey = "HomeRecStemsDevExampleMode"
     #endif
 
     /// The user's choice, off until they turn Stems on. Read only when the

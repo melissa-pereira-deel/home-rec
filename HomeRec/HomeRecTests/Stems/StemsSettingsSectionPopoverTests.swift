@@ -3,8 +3,9 @@
 //  HomeRecTests
 //
 //  The gear and the popover it opens, which only a window on screen can have.
-//  What only this can show: that every way of closing it closes consent, and
-//  that the popover follows its content without the chips moving.
+//  What only this can show: that every way of closing it ends the question it
+//  asks, and that the popover follows its content without the panel moving. And
+//  that the menu bar popover holds still as the line under a recording goes.
 //
 //  Opt-in, because a test host shows no window (`TestHostLaunchTests`). Both
 //  windows here are transparent and let clicks through, so there is nothing to
@@ -96,10 +97,10 @@ final class LivePopover {
 
     var content: NSView? { popover?.contentViewController?.view }
 
-    /// The Off chip's top left corner on screen.
-    var offChip: CGPoint? {
+    /// The Stems panel's top left corner on screen.
+    var panelCorner: CGPoint? {
         guard let content else { return nil }
-        return SpokenElement(content).descendants.first { $0.isButton && $0.label == StemsCopy.off }
+        return SpokenElement(content).descendants.first { $0.role == .group && $0.label == StemsCopy.spokenLabel }
             .map { CGPoint(x: $0.frame.minX, y: $0.frame.maxY) }
     }
 }
@@ -120,7 +121,7 @@ struct StemsSettingsSectionPopoverTests {
         defer { live.tearDown() }
         try await live.open()
         rig.status.chooseOn(in: .settings)
-        #expect(rig.status.settings(in: .settings).spokenValue?.contains("Download available") == true)
+        #expect(rig.status.entryAskedAbout(in: .settings) != nil)
 
         switch closing {
         case .gear: try await live.pressGear()
@@ -132,7 +133,7 @@ struct StemsSettingsSectionPopoverTests {
         await waitUntil("the popover to close") { live.popover?.isShown != true }
     }
 
-    @Test("The popover follows its content, and the chips stay where they are on screen")
+    @Test("The popover follows its content, and the panel's top stays where it is on screen")
     func followsItsContent() async throws {
         let rig = try await StemsSettingsRig()
         defer { rig.cleanUp() }
@@ -141,7 +142,7 @@ struct StemsSettingsSectionPopoverTests {
         try await live.open()
         // Until it has stopped arriving.
         try await Task.sleep(for: .milliseconds(600))
-        let start = try #require(live.offChip)
+        let start = try #require(live.panelCorner)
         let height = try #require(live.content?.window?.frame.height)
         var moved: [CGFloat] = []
 
@@ -149,17 +150,18 @@ struct StemsSettingsSectionPopoverTests {
             try await change()
             // Real time, because it is AppKit's own animation that is watched.
             for _ in 0..<60 {
-                if let chip = live.offChip { moved.append(max(abs(chip.x - start.x), abs(chip.y - start.y))) }
+                if let now = live.panelCorner { moved.append(max(abs(now.x - start.x), abs(now.y - start.y))) }
                 try await Task.sleep(for: .milliseconds(10))
             }
             return try #require(live.content?.window?.frame.height)
         }
 
         let consent = try await watch { rig.status.chooseOn(in: .settings) }
-        #expect(consent > height + 100)
+        #expect(consent > height + 60)
         let downloading = try await watch { rig.status.confirmDownload() }
-        #expect(downloading == height + 28)
-        let off = try await watch { rig.status.cancelDownload() }
+        // Without Set up… and the 10 points above it.
+        #expect(downloading == height - 38)
+        let off = try await watch { rig.status.chooseOff(in: .settings) }
         #expect(off == height)
         #expect((moved.max() ?? .infinity) < 1)
     }

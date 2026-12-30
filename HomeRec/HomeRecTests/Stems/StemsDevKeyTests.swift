@@ -22,6 +22,8 @@ struct StemsDevKeyTests {
         StemsFeature.devEnabledDefaultsKey,
         StemsFeature.devArchivePathDefaultsKey,
         StemsFeature.devArchiveSHA256DefaultsKey,
+        StemsFeature.devExampleModeDefaultsKey,
+        StemsExampleModel.id,
     ])
     func devKeyIsLongerThanASmallString(key: String) {
         #expect(key.utf8.count > 15)

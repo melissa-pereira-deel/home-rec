@@ -34,7 +34,8 @@ struct CaptureSourceMenuTests {
         apps: [RunningAppInfo]? = nil,
         selectedAppName: String? = nil,
         devices: [InputDeviceInfo] = [],
-        selectedMicName: String? = nil
+        selectedMicName: String? = nil,
+        stems: StemsMenuSnapshot? = nil
     ) -> OverflowContext {
         OverflowContext(
             selectedSource: selected,
@@ -43,7 +44,8 @@ struct CaptureSourceMenuTests {
             apps: apps,
             selectedAppName: selectedAppName,
             inputDevices: devices,
-            selectedMicName: selectedMicName
+            selectedMicName: selectedMicName,
+            stems: stems
         )
     }
 
@@ -84,6 +86,35 @@ struct CaptureSourceMenuTests {
         #expect(shape(none) == shape(many))
     }
 
+    @Test("Every kind of source has a row of its own, checked when that kind is selected")
+    func everyKindHasItsOwnRow() {
+        // Counted against `allCases`, never against a written-out number: a kind
+        // the app can record but the menu doesn't offer is the gap this closes.
+        let selections: [AudioSource] = [
+            .systemAll, .app(bundleID: "com.ableton.live"), .mic(deviceUID: "USB:Scarlett")
+        ]
+        // Fails when a kind is added and this list is not, so the loop below
+        // can't quietly stop covering every kind.
+        #expect(selections.map(\.kind) == AudioSourceKind.allCases)
+
+        var checkedRows: [String] = []
+        for selected in selections {
+            let rows = OverflowMenu.captureSourceEntries(
+                context(selected: selected, apps: apps, devices: devices)
+            ).compactMap { entry -> (id: String, isChecked: Bool)? in
+                switch entry {
+                case .action(let row):  return (row.id, row.isChecked)
+                case .submenu(let row): return (row.id, row.isChecked)
+                case .separator, .sectionHeader, .disabledNotice: return nil
+                }
+            }
+            #expect(rows.count == AudioSourceKind.allCases.count)
+            checkedRows += rows.filter(\.isChecked).map(\.id)
+        }
+        #expect(checkedRows.count == selections.count)
+        #expect(Set(checkedRows).count == selections.count)
+    }
+
     @Test("Section header is passed in sentence case for the system to style")
     func headerIsNotPreUppercased() {
         #expect(headers(OverflowMenu.captureSourceEntries(context())) == ["Capture Source"])
@@ -99,8 +130,11 @@ struct CaptureSourceMenuTests {
     /// That is a hierarchy, not two competing selections; macOS renders nested
     /// pickers exactly this way. What would be a real defect is two checkmarks
     /// *side by side* in one menu.
+    ///
+    /// Over the whole menu, where the Stems row can have a tick of its own that
+    /// is no source.
     private func checkedPerLevel(_ context: OverflowContext) -> (root: Int, submenu: Int) {
-        let entries = OverflowMenu.captureSourceEntries(context)
+        let entries = OverflowMenu.entries(context)
         var root = 0
         var submenu = 0
         for entry in entries {
@@ -108,7 +142,7 @@ struct CaptureSourceMenuTests {
             case .action(let action) where action.isSourceRow && action.isChecked:
                 root += 1
             case .submenu(let child):
-                if child.isChecked { root += 1 }
+                if child.isSourceRow, child.isChecked { root += 1 }
                 submenu += child.entries.filter { entry in
                     if case .action(let a) = entry { return a.isSourceRow && a.isChecked }
                     return false
@@ -126,11 +160,12 @@ struct CaptureSourceMenuTests {
             AudioSource.systemAll,
             .app(bundleID: "com.ableton.live"),
             .app(bundleID: "com.notrunning.app")
-        ]
+        ],
+        [nil, .on(.ready, offAsks: false)] as [StemsMenuSnapshot?]
     )
-    func exactlyOneSourceRowIsCheckedPerLevel(_ selected: AudioSource) {
+    func exactlyOneSourceRowIsCheckedPerLevel(_ selected: AudioSource, stems: StemsMenuSnapshot?) {
         let counts = checkedPerLevel(
-            context(selected: selected, apps: apps, selectedAppName: "Some App")
+            context(selected: selected, apps: apps, selectedAppName: "Some App", stems: stems)
         )
         #expect(counts.root == 1)
         // Zero inside when the selection isn't an app at all; never more than one.
@@ -273,7 +308,7 @@ struct CaptureSourceMenuTests {
     @Test("The NSMenu tree mirrors the builder, recursing into submenus")
     func nsMenuTreeMatchesBuilder() throws {
         let context = context(selected: .app(bundleID: "com.spotify.client"), apps: apps)
-        let menu = OverflowMenu.makeNSMenu(context)
+        let menu = OverflowMenu.makeNSMenu(context, onStems: { _ in })
 
         let perApp = try #require(
             menu.items.first { $0.identifier?.rawValue == OverflowMenu.perAppItemIdentifier }
@@ -294,7 +329,8 @@ struct CaptureSourceMenuTests {
     @Test("Disabled rows carry no action, so AppKit cannot re-enable them")
     func disabledRowsHaveNoAction() throws {
         let menu = OverflowMenu.makeNSMenu(
-            context(selected: .app(bundleID: "com.ableton.live"), apps: [], selectedAppName: "Ableton Live")
+            context(selected: .app(bundleID: "com.ableton.live"), apps: [], selectedAppName: "Ableton Live"),
+            onStems: { _ in }
         )
         let perApp = try #require(
             menu.items.first { $0.identifier?.rawValue == OverflowMenu.perAppItemIdentifier }
@@ -388,6 +424,8 @@ final class CountingAudioSourceProviding: AudioSourceProviding {
     func knownAppName(forBundleID bundleID: String) -> String? {
         knownNames[bundleID]
     }
+
+    func knownInputDeviceName(forUID uid: String) -> String? { nil }
 }
 
 // MARK: - Microphone rows (BL-130)

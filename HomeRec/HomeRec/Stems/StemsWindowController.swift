@@ -70,8 +70,7 @@ final class StemsWindowController: NSObject {
     /// For "Try Again…", where only a read of the disk tells whether the terms
     /// are needed. The window must not open before, or without a question:
     ///
-    ///     await stems.tryDownloadAgain(in: .window)?.value
-    ///     if stems.step?.place == .window { show() }
+    ///     stems.tryDownloadAgain(in: .window) { show() }
     func show() {
         guard stems.settings != .hidden else { return }
         let window = window ?? StemsWindow()
@@ -117,12 +116,13 @@ final class StemsWindowController: NSObject {
         window.makeKeyAndOrderFront(nil)
     }
 
-    /// The section as Settings shows it, at the width that it has there.
+    /// The panel as Settings shows it, at the same width, with some room under
+    /// the title bar.
     static func section(_ stems: StemsStatusModel, notNow: @escaping @MainActor () -> Void) -> AnyView {
         AnyView(
-            StemsSettingsSection(stems: stems, place: .window)
+            StemsSettingsSection(stems: stems, place: .window, notNow: notNow)
                 .padding([.horizontal, .bottom], GlassSpacing.xl)
-                .frame(width: 250, alignment: .leading)
+                .padding(.top, GlassSpacing.s)
         )
     }
 }
@@ -156,7 +156,8 @@ private final class StemsWindow: NSWindow {
         // Deferred: the window server hears of it when it is first shown.
         super.init(contentRect: .zero, styleMask: [.titled, .closable, .fullSizeContentView],
                    backing: .buffered, defer: true)
-        // For VoiceOver and the Window menu. The controls have a heading.
+        // For VoiceOver and the Window menu: it isn't drawn, and the panel under
+        // it has no heading.
         title = StemsCopy.spokenLabel
         titleVisibility = .hidden
         titlebarAppearsTransparent = true
