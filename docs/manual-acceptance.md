@@ -321,6 +321,9 @@ real force-quit is a claim, not a fact.
       Recordings repairs it**, repaired file opens
 - [ ] Recovery never lists the recording currently in progress
 - [ ] Recovery never touches a file that finished normally
+- [ ] **A long FLAC** (half an hour or more): while it is recovered, its row
+      shows a spinner and its buttons are off, and the main window still
+      responds. Close the window midway: the file is offered again
 
 ## Quit durability — one ⌘Q per format (BL-174)
 
