@@ -193,8 +193,10 @@ The stems line is one element named “Stems”. Its value is the state, with
 progress in steps of 10%, and its hint is the tooltip. It always has a “Cancel
 stems for this recording” action, because VoiceOver can't bring out the ✕. Keep
 the tooltip on the text: on the whole line it would replace the hint of Try
-again. “Stems saved” is spoken once, by the window or the popover, whichever is
-on screen. If neither is, it is not spoken later.
+again. The end of a split, “Stems saved” or the failure, is spoken once, by the
+window or the popover, whichever is on screen. If neither is, or if a recording
+is starting or running, it is not spoken, then or later: VoiceOver's voice would
+be in the recording.
 
 ### File details
 
