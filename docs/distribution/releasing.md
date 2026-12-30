@@ -419,7 +419,7 @@ it. The file is on a host, where no test of ours looks.
 
 If there is no choice, such as a legal demand with a deadline, take the file down
 first and go through the steps above at once. Taking it down stops new downloads and
-nothing else: people see "Download not available" and "Check for an update to Home
+nothing else: people see "Model not available" and "Check for an update to Home
 Rec.", and that sentence is true only when the update exists. Models that are already
 installed go on working. A host may take the file down itself, and may leave about
 one business day to act. When a rights holder writes, the owner answers within one
