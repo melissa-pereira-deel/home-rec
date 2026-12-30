@@ -304,6 +304,9 @@ python compare_quality.py --tool <stems-spike> --model <name>=<pkg>@<overlap> ..
 - **`homerec.targetRMSDBFS`** in the package is ours, not upstream's. The network has no normalisation of
   its own and stops separating quiet recordings, so the track is brought to −16 dBFS RMS first and the stems
   are scaled back. The level comes from `compare_quality.py --level-sweep`, on synthetic songs only.
+  With silence around the music, it is the music's level that counts: `THE_RULE` in `loudness.py`, which
+  the app has as `MusicLevel.swift`.
 - **`loudness.py`** measures how that level should be found when there is silence around the music
   (`levels` needs no model, `check` tests its two assumptions, `run` separates). Synthetic songs only.
+  `loudness_make_fixtures.py` writes the numbers `MusicLevelTests` compares the app's rule with.
 - **`compare_quality.py`** finds faults. It cannot say which model sounds better: the "voice" is a synthesiser.

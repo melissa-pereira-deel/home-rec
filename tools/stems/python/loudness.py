@@ -90,6 +90,11 @@ class Recording:
         return self.read(first, last - first), self.start - first
 
 
+def profile(wav: np.ndarray) -> tuple[np.ndarray, np.ndarray, float]:
+    """What a rule is given, for any recording [2, n]."""
+    return Recording(wav, 0, wav.shape[1]).blocks()
+
+
 # --- Rules: (block energies, block frames, peak) -> the RMS that is brought to the target --------------
 
 def whole_track(e, n, peak):
@@ -163,15 +168,17 @@ def unless_close(gate, within_db):
 
 
 GATE = dict(rank=3, above=10, merge=8)
+THE_GATE = top_gate(below=15, **GATE)
+# The rule this script settled on, and the app's (`MusicLevel.swift`).
+THE_RULE = unless_close(THE_GATE, 1.0)
 RULES = {
     "today": whole_track,
     "gain cap 30 dB": gain_cap(30),
     "peak cap +6 dBFS": peak_cap(6),
     "BS.1770 gate": bs1770_gate,
     "top 3 -20": top_gate(below=20, **GATE),
-    "top 3 -15": top_gate(below=15, **GATE),
-    # The rule this script settled on.
-    "top 3 -15, 1 dB": unless_close(top_gate(below=15, **GATE), 1.0),
+    "top 3 -15": THE_GATE,
+    "top 3 -15, 1 dB": THE_RULE,
     "top 3 -12": top_gate(below=12, **GATE),
     "top 3 -10": top_gate(below=10, **GATE),
     "top 3 -8": top_gate(below=8, **GATE),

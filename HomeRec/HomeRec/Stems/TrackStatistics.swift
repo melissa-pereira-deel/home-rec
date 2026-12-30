@@ -10,8 +10,8 @@
 //      outputs `· (std + 1e-8) + mean`. `std` is torch's default, the unbiased
 //      (N − 1) estimator.
 //    · A model with a loudness target instead (`homerec.targetRMSDBFS`): the whole
-//      track is scaled so that its RMS over both channels is the target, and
-//      nothing is subtracted.
+//      track is scaled so that the RMS of its music (`MusicLevel`) over both
+//      channels is the target, and nothing is subtracted.
 //    · Silence (review ruling #16): a take whose **peak** over every channel and
 //      every frame is below −60 dBFS is skipped after pass 1, before any model
 //      loads. The peak is taken per channel, not on the mono mix, so a take whose
@@ -48,19 +48,25 @@ nonisolated struct TrackStatistics: Sendable {
         let peak: Float
         /// RMS over both channels; 0 for an empty track.
         let rootMeanSquare: Double
+        /// RMS of the music alone; nil if there is none, or nobody asked for it
+        /// (`init(findsMusicLevel:)`).
+        let musicRMS: Double?
+
+        /// The RMS that a loudness target is for.
+        var levelRMS: Double { MusicLevel.levelRMS(wholeTrack: rootMeanSquare, music: musicRMS) }
 
         /// `std + 1e-8`: the divisor for normalising and the factor for restoring.
         var scale: Double { standardDeviation + TrackStatistics.epsilon }
 
         /// What a model's input is normalised with, `(x − offset) / scale`, and
         /// its stems restored with: the mean and deviation, or, for a model
-        /// that asks for a loudness, whatever brings the track's RMS to it.
+        /// that asks for a loudness, whatever brings the music's RMS to it.
         ///
         /// A silent track has no level to bring anywhere; it never gets this
         /// far (`isSilent`).
         func level(targetRMSDBFS: Double?) -> (offset: Double, scale: Double) {
             guard let targetRMSDBFS else { return (mean, scale) }
-            return (0, rootMeanSquare / pow(10, targetRMSDBFS / 20))
+            return (0, levelRMS / pow(10, targetRMSDBFS / 20))
         }
 
         /// `20 · log10(peak)`; `-infinity` for digital silence.
@@ -81,8 +87,14 @@ nonisolated struct TrackStatistics: Sendable {
     /// The current, incomplete group of mono samples.
     private var group = [Double](repeating: 0, count: TrackStatistics.groupSize)
     private var groupCount = 0
+    /// Only for a model with a loudness target; the others don't pay for it.
+    private var music: MusicLevel?
 
-    init() {}
+    /// - Parameter findsMusicLevel: Whether the summary will be asked for a level
+    ///   with a loudness target.
+    init(findsMusicLevel: Bool = false) {
+        if findsMusicLevel { music = MusicLevel() }
+    }
 
     /// Adds one block of planar stereo. `left` and `right` must be the same length.
     mutating func accumulate(left: UnsafeBufferPointer<Float>, right: UnsafeBufferPointer<Float>) {
@@ -96,6 +108,7 @@ nonisolated struct TrackStatistics: Sendable {
         vDSP_maxmgv(r, 1, &rightPeak, vDSP_Length(count))
         peak = max(peak, leftPeak, rightPeak)
         frameCount += Int64(count)
+        music?.accumulate(left: l, right: r, count: count)
 
         var index = 0
         while index < count {
@@ -136,7 +149,8 @@ nonisolated struct TrackStatistics: Sendable {
             mean: n > 0 ? copy.foldedMean : 0,
             standardDeviation: n > 1 ? (copy.foldedM2 / (n - 1)).squareRoot() : 0,
             peak: peak,
-            rootMeanSquare: frameCount > 0 ? (squares / Double(2 * frameCount)).squareRoot() : 0
+            rootMeanSquare: frameCount > 0 ? (squares / Double(2 * frameCount)).squareRoot() : 0,
+            musicRMS: music?.rootMeanSquare
         )
     }
 
