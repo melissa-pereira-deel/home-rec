@@ -356,10 +356,51 @@ fi
 # away and every other check passes. The app that came of it would leave the model
 # on people's Macs for good. Only the release's tag still knows.
 #
+# A local checkout may have only some tags. For publication, start from
+# origin's tags in version order, resolving annotated tags to their commits.
+# A known commit on another branch is irrelevant. An unknown one may be the
+# release we need, so do not silently fall back to something older.
+last_published_release() {
+  local refs tags head commit tag
+  if [ "$(git rev-parse --is-shallow-repository)" != false ]; then
+    echo "release history is incomplete; run git fetch --unshallow --tags origin"
+    return 1
+  fi
+  head=$(git rev-parse HEAD) || return 1
+  refs=$(git ls-remote --tags --sort=-version:refname origin 'refs/tags/v*') || {
+    echo "could not read the version tags on origin"; return 1
+  }
+  tags=$(awk '
+    /\^\{\}$/ { sub(/\^\{\}$/, "", $2); peeled[$2] = $1; next }
+    { tags[++n] = $2; direct[$2] = $1 }
+    END {
+      for (i = 1; i <= n; i++) {
+        tag = tags[i]
+        print (tag in peeled ? peeled[tag] : direct[tag]), substr(tag, 11)
+      }
+    }' <<< "$refs") || return 1
+  while read -r commit tag; do
+    [ -n "$commit" ] && [ "$commit" != "$head" ] || continue
+    git merge-base --is-ancestor "$commit" HEAD 2>/dev/null || {
+      [ "$?" -eq 1 ] && continue
+      echo "missing history for $tag; run git fetch --tags origin"; return 1
+    }
+    if [ "$(git rev-parse --verify "refs/tags/$tag^{commit}" 2>/dev/null)" != "$commit" ]; then
+      echo "local $tag is missing or differs from origin; run git fetch --tags origin and check the tag"
+      return 1
+    fi
+    echo "$tag"
+    return 0
+  done <<< "$tags"
+  echo "no earlier version tag on origin"
+  return 1
+}
+
 # last_release: the newest version tag before this commit. The release being made
 # is tagged before --release runs, so a tag on this very commit doesn't count.
 last_release() {
   local tags
+  if [ "$mode" = release ]; then last_published_release; return; fi
   tags=$(git tag --list 'v*' --merged HEAD --no-contains HEAD --sort=-version:refname 2>&1) || { echo "$tags"; return 1; }
   [ -n "$tags" ] || { echo "there is none before this commit; run git fetch --tags"; return 1; }
   head -1 <<< "$tags"
@@ -378,7 +419,7 @@ if [ "$mode" = docs ]; then
   note "The list of shipped models is compared with the last release only for a release"
 elif ! last_tag=$(last_release); then
   bad "Could not read the last release's tag, so what it offered is unknown: $last_tag"
-elif ! shipped_then=$(shipped_in "$last_tag"); then
+elif ! shipped_then=$(shipped_in "refs/tags/$last_tag"); then
   bad "Could not read the list of shipped models in $last_tag: $shipped_then"
 elif ! shipped_now=$(perl scripts/stems/read-catalog.pl --shipped "$stems_shipped" 2>&1); then
   bad "Could not read the list of shipped models: $shipped_now"
