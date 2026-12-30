@@ -38,15 +38,7 @@ nonisolated struct ModelGeometry: Codable, Sendable, Equatable {
         self.kind = kind
         self.segmentFrames = segmentFrames
         self.overlap = overlap
-        let hops = (segmentFrames + Self.hop - 1) / Self.hop
-        switch kind {
-        case .htdemucs:
-            frames = hops
-        case .scformer:
-            // Zero padding of nfft − hop on the left, and an even count for the network's own real FFT.
-            let padded = hops + Self.nfft / Self.hop - 1
-            frames = padded + padded % 2
-        }
+        frames = Self.framing(kind).frameCount(segmentFrames, Self.nfft, Self.hop)
     }
 
     init(_ model: MLModel) throws {
@@ -63,25 +55,20 @@ nonisolated struct ModelGeometry: Codable, Sendable, Equatable {
     var stride: Int { Int((1 - overlap) * Double(segmentFrames)) }
     var normalisesTrack: Bool { kind == .htdemucs }
 
-    func makeSpectrogram() throws -> any SegmentSpectrogram {
+    private static func framing(_ kind: Kind) -> SegmentFraming {
         switch kind {
-        case .htdemucs:
-            var config = SpectrogramConfig.htdemucs
-            config.segmentFrames = segmentFrames
-            return try HTDemucsSpectrogram(config: config)
-        case .scformer:
-            return try SCFormerSpectrogram(segmentFrames: segmentFrames, frames: frames)
+        case .htdemucs: return .htdemucs
+        case .scformer: return .scformer
         }
     }
-}
 
-/// The transform pair around a network, over contiguous CaC tensors.
-nonisolated protocol SegmentSpectrogram: AnyObject {
-    func forward(_ chunk: UnsafeBufferPointer<Float>, length: Int, into cac: UnsafeMutableBufferPointer<Float>)
-    func inverse(_ cac: UnsafeBufferPointer<Float>, stem: Int, length: Int, into output: UnsafeMutableBufferPointer<Float>)
+    func makeSpectrogram() throws -> any SegmentSpectrogram {
+        var config = SpectrogramConfig.htdemucs
+        config.segmentFrames = segmentFrames
+        config.framing = Self.framing(kind)
+        return try config.framing.makeSpectrogram(config)
+    }
 }
-
-nonisolated extension HTDemucsSpectrogram: SegmentSpectrogram {}
 
 enum MLModelCompiler {
     static func compile(_ package: URL) async throws -> URL { try await MLModel.compileModel(at: package) }

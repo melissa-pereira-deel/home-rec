@@ -5,7 +5,7 @@ run it: in a Swift process with the app's concurrency settings, through Core ML,
 quality of service. One command runs every measurement and writes a JSON file and a Markdown report.
 
 It is a SwiftPM package of its own, outside `HomeRec.xcodeproj`, so it never touches the app's targets,
-configurations or CI. It copies (does not import) three DSP files from the app (`Sources/StemsSpike/Copied/`),
+configurations or CI. It copies (does not import) four DSP files from the app (`Sources/StemsSpike/Copied/`),
 and it drives the model directly with Core ML over synthetic, music-like audio. Nothing here is audio or
 weights; the model is passed in on the command line and never belongs in git.
 
@@ -126,8 +126,8 @@ level come from the package's metadata, and `--overlap` and `--target-rms` repla
 - `SegmentModel.swift`: the model, its preallocated buffers and one prediction (the shape of the app's
   `CoreMLSegmentRunner`); `Pipeline.swift`: a whole track through the model; `Measurements.swift`: latency,
   soak, cancellation, determinism, GPU-vs-CPU.
-- `ModelGeometry.swift`: what differs between models, read from the package; `SCFormerSpectrogram.swift`:
-  SC-Former's STFT; `Separate.swift`: the `separate` command.
+- `ModelGeometry.swift`: what differs between models, read from the package; `Separate.swift`: the `separate`
+  command.
 - `Footprint.swift`, `Machine.swift`, `SyntheticMusic.swift`, `Stats.swift`.
-- `Copied/`: `HTDemucsSpectrogram`, `SpectrogramConfig`, `SegmentPlan`, verbatim from the app.
+- `Copied/`: `HTDemucsSpectrogram`, `SCFormerSpectrogram`, `SpectrogramConfig`, `SegmentPlan`, verbatim from the app.
 - `make-kit.sh`: the kit for another Mac.
