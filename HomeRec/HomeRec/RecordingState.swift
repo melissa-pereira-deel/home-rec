@@ -77,6 +77,11 @@ enum RecorderError: Error, Equatable, Sendable {
     /// The encoder refused a buffer mid-take, so the file stopped growing while
     /// the recording still looked healthy (BL-173).
     case writeFailed(String)
+    /// The same, before any sound was in the file.
+    case nothingSaved(String)
+    /// The file could not be finished because its drive went away. What it
+    /// holds is there, not in the save folder.
+    case driveDisconnected(String)
     /// The take reached the largest size a WAV file can hold (BL-170). Unlike
     /// every other case here, **nothing went wrong** — the file is complete.
     case sizeLimitReached
@@ -89,7 +94,7 @@ enum RecorderError: Error, Equatable, Sendable {
     nonisolated var detail: String {
         switch self {
         case .startFailed(let detail), .stopFailed(let detail), .streamFailed(let detail),
-             .writeFailed(let detail):
+             .writeFailed(let detail), .nothingSaved(let detail), .driveDisconnected(let detail):
             return detail
         case .sizeLimitReached:
             return "WAV data chunk reached its 4 GiB maximum"
@@ -138,6 +143,11 @@ enum RecorderError: Error, Equatable, Sendable {
             // full disk from an ejected drive or a revoked folder permission,
             // and guessing wrong sends the user to fix the wrong thing.
             return "Home Rec stopped recording because it couldn't save the audio. What was captured up to that point is still in your save folder."
+        case .nothingSaved:
+            return "Home Rec couldn't save any of the audio, so there is no recording. Check the disk space or choose another save folder."
+        case .driveDisconnected:
+            // "Should": the last seconds may be missing, and nobody can look.
+            return "This recording ended early because its drive was disconnected. What was saved before that should still be on the drive."
         case .sizeLimitReached:
             // Deliberately not phrased as a failure. The recording is complete
             // and valid; it met a limit of the WAV format itself, and the other
@@ -171,7 +181,7 @@ enum RecorderError: Error, Equatable, Sendable {
             return .chooseFolder
         case .stopFailed, .incompleteTake, .noAudioCaptured, .diskFull, .sizeLimitReached:
             return nil
-        case .writeFailed:
+        case .writeFailed, .nothingSaved, .driveDisconnected:
             // No `.tryAgain`: whatever stopped the write — a full disk, a
             // disconnected volume — is still true a second later, so retrying
             // fails identically. Same reasoning as `.sourceUnavailable`.

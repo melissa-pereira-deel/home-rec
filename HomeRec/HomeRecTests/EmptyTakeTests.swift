@@ -168,6 +168,23 @@ struct EmptyTakeTests {
         #expect(Self.nothingCaptured == "\(flac.errorDescription ?? ""). \(flac.recoverySuggestion ?? "").")
     }
 
+    /// The take is just as empty, so that is still the news.
+    @Test("Stop with no sound says so also when ending the capture fails", arguments: AudioFormat.available)
+    func captureCannotStop(format: AudioFormat) async throws {
+        struct CannotStop: Error {}
+        let app = try App()
+        defer { app.remove() }
+        let earlier = try await app.earlierTake()
+        _ = try await app.start(format)
+        app.capture.stopCaptureError = CannotStop()
+        await app.viewModel.stopRecording()
+        #expect(app.messages == [Self.nothingCaptured])
+        #expect(app.viewModel.state == .error(.noAudioCaptured))
+        #expect(app.controller.recordingURL == nil)
+        #expect(try app.files() == [earlier.url.lastPathComponent])
+        app.expectLastRecording(earlier)
+    }
+
     /// The M4A encoder passes over a buffer it cannot convert, without an error.
     /// A count of what was offered to it would call this a recording.
     @Test("Buffers the encoder passed over are not sound")
@@ -235,7 +252,7 @@ struct EmptyTakeTests {
         }
         await app.teardownEnds()
 
-        #expect(app.messages == [RecorderError.writeFailed("").message])
+        #expect(app.messages == [RecorderError.nothingSaved("").message])
         #expect(FileManager.default.fileExists(atPath: url.path))
         app.expectLastRecording(earlier)
     }

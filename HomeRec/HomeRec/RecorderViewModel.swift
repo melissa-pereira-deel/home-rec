@@ -793,7 +793,11 @@ class RecorderViewModel: ObservableObject {
             rememberClosedTake(file, mayDrag: outcome == .idle)
         }
         closeDidEnd()
-        transition(to: outcome)
+        if case .error(let error) = outcome {
+            transition(to: .error(whereItIs(error, isEmpty: isEmpty, file)))
+        } else {
+            transition(to: outcome)
+        }
     }
 
     /// Toggle recording state
@@ -1235,19 +1239,19 @@ class RecorderViewModel: ObservableObject {
         watchClose()
         failureTeardown = Task { [weak self] in
             guard let self else { return }
-            let outcome: RecorderError
+            var outcome = failure
             var isEmpty = false
             do {
                 try await controller.finalizeAfterFailure()
-                outcome = failure
             } catch is NoAudioCaptured {
                 // Why the take ended is the news, not that it was empty.
                 isEmpty = true
-                outcome = failure
             } catch {
                 Log.recorder.error("Could not finalize the failed take: \(error.localizedDescription, privacy: .public)")
                 outcome = Self.recordingCloseError(error)
             }
+            let couldNotClose = outcome != failure
+            outcome = whereItIs(outcome, isEmpty: isEmpty, file)
             if isEmpty {
                 returnToPreviousRecording()
             } else {
@@ -1259,7 +1263,7 @@ class RecorderViewModel: ObservableObject {
             if case .error = state {
                 if outcome != failure { state = .error(outcome) }
                 presentError(outcome.message, recovery: outcome.recovery)
-            } else if outcome != failure {
+            } else if couldNotClose {
                 // The retry chose to move on from the failure, but not from a
                 // file that could not be closed: that is news about the
                 // previous recording, so say it without a recovery action.
@@ -1287,6 +1291,20 @@ class RecorderViewModel: ObservableObject {
         closeWatch?.cancel()
         closeWatch = nil
         isStillSaving = false
+    }
+
+    /// "Still in your save folder" is not true of a file on a drive that was
+    /// pulled out, nor of a take that saved nothing.
+    private func whereItIs(_ error: RecorderError, isEmpty: Bool, _ file: RecordingDrag?) -> RecorderError {
+        switch error {
+        case .writeFailed(let detail) where isEmpty:
+            return .nothingSaved(detail)
+        case .writeFailed, .stopFailed, .incompleteTake:
+            guard !isEmpty, let file, savedFiles.isUnplugged(file.url.path) else { return error }
+            return .driveDisconnected(error.detail)
+        default:
+            return error
+        }
     }
 
     private static func recordingCloseError(_ error: any Error) -> RecorderError {
