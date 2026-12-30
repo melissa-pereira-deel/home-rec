@@ -344,6 +344,16 @@ nonisolated extension StemsRecordingStatus {
         case .done(let folder): self = .saved(folder: folder)
         }
     }
+
+    /// What VoiceOver says as a split ends like this: for a failure the words
+    /// of the line itself.
+    var endWords: String? {
+        switch self {
+        case .saved: StemsCopy.spokenSaved
+        case .line(let line): line.text
+        case .nothing: nil
+        }
+    }
 }
 
 // MARK: - The question
@@ -427,8 +437,9 @@ final class StemsStatusModel {
     /// What the strip at the bottom of the window and the popover says, if there
     /// is one: whether a surface has room for it is for the surface.
     private(set) var strip: StemsModelStrip?
-    /// Goes up when the stems of the recording on show are finished, while this
-    /// app watched. The moment to call `claimEndAnnouncement()`.
+    /// Goes up when the stems of the recording on show are finished, or have
+    /// failed, while this app watched. The moment to call
+    /// `claimEndAnnouncement()`.
     private(set) var endCount = 0
 
     /// Whether the menu-bar popover is open, once it has opened all the way. Its
@@ -501,7 +512,8 @@ final class StemsStatusModel {
     @ObservationIgnored private var lastMoment = StemsAnnouncement.Moment()
     /// The job of the recording on show was last seen waiting or running.
     @ObservationIgnored private var isUnderWay = false
-    @ObservationIgnored private var isSavedUnclaimed = false
+    /// How its split ended, for VoiceOver, until a surface has said it.
+    @ObservationIgnored private var unclaimedWords: String?
     @ObservationIgnored private var isActing = false
     @ObservationIgnored private var isRefreshScheduled = false
     @ObservationIgnored private var subscriptions: Set<AnyCancellable> = []
@@ -591,7 +603,7 @@ final class StemsStatusModel {
         if url != take {
             take = url
             isUnderWay = false
-            isSavedUnclaimed = false
+            unclaimedWords = nil
         }
         refresh()
     }
@@ -669,17 +681,23 @@ final class StemsStatusModel {
         let new = StemsRecordingStatus(job: job, model: models.state, canSplitStems: canSplitStems())
         if new != recording { recording = new }
 
-        // Only stems seen being made are news. A finished job is remembered
-        // for the next launch, which has nothing to announce.
+        // Only stems seen being made are news. A finished or failed job is
+        // remembered for the next launch, which has nothing to announce.
         switch job {
         case .queued, .running, .paused:
             isUnderWay = true
-        case .done where isUnderWay:
+            unclaimedWords = nil
+        case .none:
             isUnderWay = false
-            isSavedUnclaimed = true
+            unclaimedWords = nil
+        case .done, .failed:
+            guard isUnderWay else { return }
+            isUnderWay = false
+            // None for a split that failed with its model, which has no line
+            // either: how the model's setup ended is announced by itself.
+            guard let words = new.endWords else { return }
+            unclaimedWords = words
             endCount += 1
-        case .none, .failed, .done:
-            isUnderWay = false
         }
     }
 
@@ -943,12 +961,11 @@ final class StemsStatusModel {
         act { queue.retry(mix: take) }
     }
 
-    /// What VoiceOver should say now that the stems are finished: once for each
+    /// What VoiceOver should say now that the split has ended: once for each
     /// `endCount`, whichever surface asks first, and nil after that. Call it
     /// when `endCount` changes, and only from a surface that is on screen.
     func claimEndAnnouncement() -> String? {
-        guard isSavedUnclaimed else { return nil }
-        isSavedUnclaimed = false
-        return StemsCopy.spokenSaved
+        defer { unclaimedWords = nil }
+        return unclaimedWords
     }
 }

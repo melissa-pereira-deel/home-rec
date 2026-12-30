@@ -127,11 +127,11 @@ private struct StemsStatusRow: View {
     }
 }
 
-// MARK: - Saying that they are finished
+// MARK: - Saying how a split ended
 
-/// Has VoiceOver say that the stems are saved, once, if this surface is on
-/// screen when they are. The line is gone by then, which is why this is not
-/// part of it.
+/// Has VoiceOver say that the stems are saved, or that they failed, once, if
+/// this surface is on screen when it happens. The line of saved stems is gone by
+/// then, which is why this is not part of it.
 struct StemsEndAnnouncer: NSViewRepresentable {
     let stems: StemsStatusModel
 
@@ -143,8 +143,8 @@ struct StemsEndAnnouncer: NSViewRepresentable {
 /// can see this surface.
 ///
 /// It follows the model by itself. SwiftUI may leave a closed popover's views
-/// alone until it is opened again, and `onChange` would then announce stems
-/// that were finished long before.
+/// alone until it is opened again, and `onChange` would then announce a split
+/// that ended long before.
 final class StemsEndAnnouncerView: NSView {
     var announce: (String) -> Void = { AccessibilityNotification.Announcement($0).post() }
 
