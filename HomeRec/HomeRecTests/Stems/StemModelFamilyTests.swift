@@ -22,9 +22,9 @@ struct StemModelFamilyContractTests {
         return try StemModelContract(metadata: metadata, families: [.htdemucs, StagedStandIn.family])
     }
 
-    @Test func theAppShipsOneFamily() {
-        #expect(StemModelFamily.shipped == [.htdemucs])
-        #expect(StemModelContract.supportedIDs == ["cac-stft-htdemucs-v1"])
+    @Test func theAppRunsTheseFamiliesAndNoOther() {
+        #expect(StemModelFamily.shipped.map(\.id) == ["cac-stft-htdemucs-v1", "cac-stft-scformer-v1"])
+        #expect(StemModelContract.supportedIDs == Set(StemModelFamily.shipped.map(\.id)))
         #expect(throws: StemModelContract.Violation.unsupportedContract(StagedStandIn.id)) {
             try StemModelContract(metadata: StagedStandIn.metadata)
         }
