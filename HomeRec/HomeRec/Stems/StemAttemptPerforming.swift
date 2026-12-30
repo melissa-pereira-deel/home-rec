@@ -130,6 +130,9 @@ nonisolated struct StemAttemptOutput: Sendable, Equatable {
     let outputGain: Float
     /// Samples clamped in the final pass, for the `stems.done` log line.
     let clampedSamples: Int
+    /// How often the engine went through the recording: 2 if the first time
+    /// was too loud, and 1 otherwise.
+    let engineRuns: Int
 }
 
 /// The writer-side failures a performer reports. Engine failures are thrown

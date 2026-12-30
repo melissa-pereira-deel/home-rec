@@ -124,6 +124,22 @@ struct StemPipelineIntegrationTests {
         print("[w2-metric] wall \(format.rawValue) = \(ContinuousClock.now - started)")
     }
 
+    /// The `identity` stand-in gives every stem about twice the take, which
+    /// peaks near half of `level`.
+    @Test("The log says how often the recording was split: once, or twice when a stem was too loud",
+          arguments: [(Float(0.5), 1), (1.5, 2)])
+    func theLogSaysHowManyRuns(level: Float, runs: Int) async throws {
+        let rig = try await StemPipelineRig(standIn: "identity")
+        defer { Task { await rig.tearDown() } }
+        try await rig.enqueueTake(.wav, level: level)
+        let job = try #require(rig.queue.jobs.first?.id)
+        await rig.waitForOutcome("the job to be done")
+        #expect(rig.queue.lastOutcome?.outcome == .done)
+        #expect(rig.models.loads == runs)
+        let line = try #require(try rig.files.logLines(about: job).first { $0.hasPrefix("stems.done ") })
+        #expect(line.split(separator: " ").contains("runs=\(runs)"), "\(line)")
+    }
+
     // MARK: The take always wins
 
     /// The `identity` stand-in gives every stem about twice the take, so this

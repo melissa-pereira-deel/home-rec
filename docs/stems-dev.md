@@ -141,8 +141,9 @@ log stream --predicate 'subsystem == "com.mdebritto.homerec" AND category == "st
 
 Lines starting with `dev session:` say in plain words what the model and each
 job are doing. The others (`model.install`, `stems.start`, `stems.done` …) are
-the feature's own events; `stems.done` carries the time taken and its ratio to
-the take's length, and `reason=` on a `fail` line says what went wrong. No line
+the feature's own events; `stems.done` carries the time taken, its ratio to
+the take's length and `runs=`, which is 2 when the take was too loud and had to
+be split again, and `reason=` on a `fail` line says what went wrong. No line
 names a file.
 
 A job starts 10 s after launch or 5 s after a take at the earliest, and waits

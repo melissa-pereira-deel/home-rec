@@ -1038,10 +1038,11 @@ final class StemJobRunner: StemJobRunning {
                 let job = StemsLogEvent.id(attempt.jobID)
                 let secs = String(format: "%.1f", seconds)
                 let rtf = String(format: "%.3f", mixDuration > 0 ? seconds / mixDuration : 0)
+                let runs = String(output.engineRuns)
                 if output.clampedSamples > 0 {
-                    StemsLogEvent.done.log(["job": job, "secs": secs, "rtf": rtf, "clamped": String(output.clampedSamples)])
+                    StemsLogEvent.done.log(["job": job, "secs": secs, "rtf": rtf, "runs": runs, "clamped": String(output.clampedSamples)])
                 } else {
-                    StemsLogEvent.done.log(["job": job, "secs": secs, "rtf": rtf])
+                    StemsLogEvent.done.log(["job": job, "secs": secs, "rtf": rtf, "runs": runs])
                 }
             } catch {
                 discard(prepared.temporaryDirectory)

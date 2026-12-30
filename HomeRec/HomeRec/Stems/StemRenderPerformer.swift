@@ -77,7 +77,8 @@ nonisolated struct StemRenderPerformer: StemAttemptPerforming {
         return StemAttemptOutput(
             prepared: result.prepared,
             outputGain: result.outputGain,
-            clampedSamples: result.clampedSamples
+            clampedSamples: result.clampedSamples,
+            engineRuns: result.engineRuns
         )
     }
 

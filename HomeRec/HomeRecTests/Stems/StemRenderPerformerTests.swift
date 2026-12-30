@@ -258,6 +258,18 @@ struct StemRenderPerformerTests {
         #expect(output.clampedSamples > 0)
     }
 
+    /// For the `stems.done runs=` field.
+    @Test("The runner learns how often the engine went through the recording", arguments: [(false, 1), (true, 2)])
+    func engineRunsReachTheOutput(clips: Bool, runs: Int) async throws {
+        let directory = try StemLayoutFixtures.makeDirectory("perform-runs")
+        defer { StemLayoutFixtures.remove(directory) }
+        let engine = clips ? FakeSeparationEngine(script: Self.clippingScript) : FakeSeparationEngine()
+        let work = try Self.work(in: directory, engine: engine)
+        let output = try await StemRenderPerformer(availableBytes: StemRenderFixtures.plentyOfSpace).perform(work) { _ in }
+        #expect(engine.runsStarted == runs)
+        #expect(output.engineRuns == runs)
+    }
+
     // MARK: Dither seed
 
     /// The dither is seeded by the job: the same job writes the same bytes on
