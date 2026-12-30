@@ -31,6 +31,7 @@ struct EmptyTakeTests {
         let defaults: UserDefaults
         let capture = MockAudioCapturing()
         let pollClock = ManualPollClock()
+        let recorder: AudioRecorder
         let controller: RecordingController
         let viewModel: RecorderViewModel
         private(set) var messages: [String] = []
@@ -44,8 +45,9 @@ struct EmptyTakeTests {
             defaults = try #require(UserDefaults(suiteName: domain))
             let location = MockSaveLocationProviding(directory: folder)
             let source = MockAudioSourceProviding()
+            recorder = AudioRecorder(encoderFactory: encoder)
             controller = RecordingController(
-                captureManager: capture, audioRecorder: AudioRecorder(encoderFactory: encoder),
+                captureManager: capture, audioRecorder: recorder,
                 saveLocation: location, audioSource: source
             )
             viewModel = RecorderViewModel(
@@ -230,6 +232,22 @@ struct EmptyTakeTests {
         app.expectLastRecording(earlier)
     }
 
+    /// The view model usually hears of a failed write by itself first. When it
+    /// does not, this is all it has to tell the two apart.
+    @Test("A take whose only write failed is reported as empty, with the reason", arguments: AudioFormat.available)
+    func reasonIsCarried(format: AudioFormat) async throws {
+        let app = try App()
+        defer { app.remove() }
+        let url = app.folder.appendingPathComponent("take.\(format)")
+        try app.recorder.startRecording(to: url, format: format)
+        app.recorder.processAudioSample(SampleBufferFixtures.makePCMBuffer(
+            channels: 2, frames: 64, sampleRate: 44_100, interleaved: false
+        ) { _, _ in 0.25 })
+        let error = await #expect(throws: NoAudioCaptured.self) { try await app.recorder.stopRecording() }
+        #expect(error?.writeFailure != nil)
+        #expect(FileManager.default.fileExists(atPath: url.path))
+    }
+
     @Test("A write that fails after some sound keeps the file and shows it", arguments: AudioFormat.available)
     func laterWriteFails(format: AudioFormat) async throws {
         let app = try App()
@@ -402,8 +420,12 @@ struct EmptyTakeTests {
         let url = try await app.start(.m4a)
         let stop = Task { await app.viewModel.stopRecording() }
         await waitUntil("the writer to reach its held finish") { hold.isHeld && app.pollClock.pendingWaits == 1 }
+        // Answers once the encoder has given up waiting: from here on, only the
+        // writer's own callback says that the file has closed.
+        #expect(app.recorder.recording)
         app.pollClock.advance(by: RecorderViewModel.stillSavingDelay)
         await waitUntil("the user to be told") { app.viewModel.isStillSaving }
+        await settle()
         #expect(app.viewModel.statusText == "Still saving…")
         #expect(app.controller.recordingURL == url)
         #expect(!app.viewModel.allowsProcessTermination)
