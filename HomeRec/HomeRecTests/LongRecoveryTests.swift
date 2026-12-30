@@ -582,7 +582,8 @@ struct LongRecoveryTests {
         let comment = Int(bytes[43]) << 16 | Int(bytes[44]) << 8 | Int(bytes[45])
         bytes.removeSubrange((46 + comment + 1)...)
         try bytes.write(to: url)
-        try #require(bytes[4..<42].allSatisfy { $0 == 0 })
+        let isBlank = bytes[4..<42].allSatisfy { $0 == 0 }
+        try #require(isBlank)
         let model = folder.open()
         let target = try row(url, in: model)
 
