@@ -953,17 +953,23 @@ if [ -n "$VERSION" ]; then
 
   # CI splits with a stand-in model on a virtual Mac, so with Stems shipping the
   # entry must say on which real Macs it was tried. The capitals are the template's.
-  runlog_stems=$(grep -E '^- Stems: (full|short),.*[^[:space:]]' <<< "$runlog")
+  runlog_stems=$(grep '^[-] Stems:' <<< "$runlog")
+  # Match the hardware template, including names like "iMac" and "MacBook Air".
+  machine='[^()]*\([^()]*Mac[^()]*, macOS [0-9]+(\.[0-9]+)*\)'
+  full_run="^- Stems: full, $machine and $machine[[:space:]]*$"
+  short_run="^- Stems: short, $machine[[:space:]]*$"
   if [ "$stems_flag" = false ]; then
     note "Stems is dark: the run log needs no Stems line yet"
   elif [ "$stems_flag" != true ]; then
     note "Stems flag unreadable: the run log's Stems line is not checked"
   elif [ "$catalog_pinned" = 0 ] && [ "$catalog_withdrawn" -gt 0 ]; then
     note "This release only withdraws a model, so the run log needs no Stems line: nothing is split any more"
-  elif [ -z "$runlog_stems" ]; then
+  elif ! grep -qE '^- Stems: (full|short),.*[^[:space:]]' <<< "$runlog_stems"; then
     bad "Stems ships, but the newest run-log entry has no line that begins \"- Stems: full,\" or \"- Stems: short,\" and names the Macs; see \"Stems on real hardware\" in docs/manual-acceptance.md"
   elif grep -qwE 'MODEL|VERSION' <<< "$runlog_stems"; then
     bad "The Stems line of the newest run-log entry still has the template's words MODEL or VERSION; name the Macs and their macOS"
+  elif [[ "$runlog_stems" = *$'\n'* ]] || ! [[ "$runlog_stems" =~ $full_run || "$runlog_stems" =~ $short_run ]]; then
+    bad "Use one Stems line with each Mac and its macOS version, two Macs for full or one for short. See docs/manual-acceptance.md"
   else
     ok "The newest run-log entry says on which Macs Stems was tried"
   fi

@@ -28,6 +28,7 @@ cat > "$work/bin/top" <<'STUB'
 echo "$*" >> "$WORK/top-calls"
 line=$(sed -n 1p "$WORK/samples"); sed 1d "$WORK/samples" > "$WORK/rest"; mv "$WORK/rest" "$WORK/samples"
 printf 'Processes: 1 total\n\n%%CPU MEM\n0.0  1M\nProcesses: 1 total\n\n%%CPU MEM\n'
+[ "$line" != error ] || exit 1
 [ -z "$line" ] || echo "$line"
 STUB
 cat > "$work/bin/sysctl" <<'STUB'
@@ -88,6 +89,14 @@ says "Swap growth unknown"; check "swap that can't be read is unknown, not 0" $?
 unset COMMAS
 SWAP=none PRESSURE=none run "$ten"
 says "Swap growth unknown" && says "Highest memory pressure unknown"; check "no answer about swap and pressure is unknown, not 0" $?
+
+for bad in "n/a 1M" "1.0 --" "1.0 1X" "1.0 1-2M" "1.0" error; do
+  run $'1.0 1M\n'"$bad"
+  [ "$status" -eq 1 ] && says "Could not read CPU and memory" && ! says "Highest memory"
+  check "a bad second sample ($bad) cannot produce a clean summary" $?
+done
+run $'0.0 512B\n12.4 1.5G+\n'
+says "Highest memory 1536 MB" && says "Average CPU 6.2 %"; check "decimal and byte measurements are valid" $?
 
 # Swap that rises and falls again: 400 MB in the middle, back to where it was.
 SWAPS="100 500 100" run $'1.0 1M\n1.0 1M\n1.0 1M\n'

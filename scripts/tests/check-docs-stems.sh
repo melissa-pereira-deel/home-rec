@@ -448,6 +448,19 @@ expect "the template's line has to be filled in" 1 "$runlog_unfilled"
 runlog_says runlog-half-filled "- Stems: full, 8 GB M1 (MacBook Air, macOS 15.7) and 16 GB (Mac mini, macOS VERSION)"
 expect "all of it" 1 "$runlog_unfilled"
 
+runlog_incomplete="✗ Use one Stems line with each Mac and its macOS version"
+runlog_says runlog-pending "- Stems: full, pending"
+expect "a promise to test is not evidence" 1 "$runlog_incomplete"
+runlog_says runlog-one-mac "- Stems: full, 8 GB M1 (MacBook Air, macOS 15.7)"
+expect "the full list needs both machines" 1 "$runlog_incomplete"
+runlog_says runlog-unnamed "- Stems: short, 16 GB (, macOS 26.6)"
+expect "the model must be named" 1 "$runlog_incomplete"
+runlog_says runlog-no-version "- Stems: short, 16 GB (iMac, macOS future)"
+expect "the version must be numeric" 1 "$runlog_incomplete"
+runlog_says runlog-double "$runlog_line
+- Stems: short, 16 GB (iMac, macOS 26.6)"
+expect "conflicting lines stop the release" 1 "$runlog_incomplete"
+
 fresh_copy runlog-withdrawal
 flip_on
 replace "$catalog" "$pinned_catalog" "$withdrawn_catalog"

@@ -71,13 +71,16 @@ say() {
 # answer has no CPU use yet, so the second one counts.
 sample() {
   top -l 2 -s 1 -stats cpu,mem -pid "$pid" 2>/dev/null | awk '
-    /^%CPU/ { answer++; next }
-    answer == 2 && NF >= 2 {
-      memory = $2; gsub(/[+-]/, "", memory)
+    /^Processes:/ { answer++; columns = 0; next }
+    $1 == "%CPU" && $2 == "MEM" { columns = 1; next }
+    answer == 2 && columns && NF {
+      if (NF != 2 || $1 !~ /^[0-9]+([.][0-9]+)?$/ || $2 !~ /^[0-9]+([.][0-9]+)?[BKMG][+-]?$/) exit 1
+      memory = $2; sub(/[+-]$/, "", memory)
       unit = substr(memory, length(memory)); size = memory + 0
       if (unit == "K") size /= 1024; else if (unit == "G") size *= 1024; else if (unit == "B") size /= 1048576
       printf "%s %.0f\n", $1, size
-    }'
+    }
+    END { if (answer != 2) exit 1 }'
 }
 swap_used() { sysctl -n vm.swapusage | sed -n 's/.*used = \([0-9.]*\)M.*/\1/p' | cut -d. -f1; }
 
@@ -93,7 +96,12 @@ rows=
 count=0
 while [ -z "$stopped" ]; do
   now=$(date +%H:%M:%S)
-  read -r cpu memory <<< "$(sample)"
+  if ! reading=$(sample); then
+    [ -z "$stopped" ] || break
+    say "Could not read CPU and memory from top. This run is incomplete."
+    exit 1
+  fi
+  read -r cpu memory <<< "$reading"
   [ -n "${memory:-}" ] && [ -z "$stopped" ] || break
   swap=$(swap_used)
   pressure=$(sysctl -n kern.memorystatus_vm_pressure_level)

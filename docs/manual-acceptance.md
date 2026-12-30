@@ -1198,8 +1198,10 @@ When a release changes none of what the first paragraph names, one Mac is enough
 the WAV part of E's first row, the control and one recording of D, and the quit row of
 F. The first line then begins `- Stems: short,`.
 
-While Stems ships, `scripts/check-docs.sh` fails without that first line, or while it
-still has the capitals in it. A release that only withdraws a model needs no such line.
+While Stems ships, `scripts/check-docs.sh` requires exactly one Stems line. Use
+the format above with the Mac name and numeric macOS version for each machine,
+for example `- Stems: short, 16 GB (Mac mini, macOS 26.6)`.
+A release that only withdraws a model needs no such line.
 
 ## Recording anything new?
 
