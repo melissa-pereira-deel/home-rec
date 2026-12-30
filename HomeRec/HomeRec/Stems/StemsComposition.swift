@@ -80,6 +80,8 @@ struct StemsEnvironment {
     /// Free space, for the check before each attempt.
     var availableBytes: @Sendable (URL) -> Int64? = { DiskSpace.availableBytes(at: $0) }
     var fileSystem: StemQueueFileSystem = .live
+    /// Keeps the Mac from falling asleep by itself; returns the matching end.
+    var blockIdleSleep: @MainActor () -> (@MainActor () -> Void) = { StemJobRunner.beginIdleSleepBlock() }
     var watchEjects: StemsDriveWatcher.WatchEjects = { DriveEjectApproval(prepare: $0) }
     /// The engine's prediction. Nil calls Core ML directly, as the app does.
     var predictionCall: CoreMLSeparationEngine.PredictionCall?
@@ -249,6 +251,7 @@ final class StemsComponents {
         dependencies.clock = environment.clock
         dependencies.uptime = environment.uptime
         dependencies.notificationCenter = environment.notificationCenter
+        dependencies.blockIdleSleep = environment.blockIdleSleep
         dependencies.resumeDelay = { policy.resumeDelay(at: $0) }
         runner = StemJobRunner(queue: queue, dependencies: dependencies)
         links.runner = runner
@@ -315,7 +318,8 @@ final class StemsComponents {
             apply: { [weak runner, weak models] reasons in
                 runner?.setMachinePauseReasons(reasons)
                 models?.setMachinePauseReasons(reasons)
-            }
+            },
+            applyPowerSource: { [weak runner] in runner?.setPowerSource($0) }
         )
         self.machinePolicy = machinePolicy
         machinePolicy.start()

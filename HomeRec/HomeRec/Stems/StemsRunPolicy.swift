@@ -77,6 +77,16 @@ nonisolated struct StemsRunPolicy: Sendable, Equatable {
         }
     }
 
+    /// Whether an attempt keeps the Mac from falling asleep by itself. On mains
+    /// power alone: a UPS is a battery for a power cut, and a Mac that can't
+    /// say may be on one.
+    static func keepsMacAwake(on source: RuntimeConditions.PowerSource) -> Bool {
+        switch source {
+        case .ac: true
+        case .battery, .ups, .unknown: false
+        }
+    }
+
     /// The machine reasons in force under `conditions`.
     ///
     /// What pauses is `CapabilityProbe.decision`'s answer, unchanged. This
@@ -132,6 +142,7 @@ final class StemsMachineStatePolicy {
     private let uptime: @MainActor () -> TimeInterval
     private let workspaceCenter: NotificationCenter
     private let apply: @MainActor (Set<StemsPauseReason>) -> Void
+    private let applyPowerSource: @MainActor (RuntimeConditions.PowerSource) -> Void
 
     /// Reasons whose condition holds right now.
     private var active: Set<StemsPauseReason> = []
@@ -158,6 +169,8 @@ final class StemsMachineStatePolicy {
     ///     `NotificationCenter.default`, which never carries them.
     ///   - apply: normally the runner's `setMachinePauseReasons(_:)`. Called
     ///     only when the set changes, synchronously with the change.
+    ///   - applyPowerSource: normally the runner's `setPowerSource(_:)`. Called
+    ///     with every snapshot, before `apply`.
     init(
         policy: StemsRunPolicy = StemsRunPolicy(),
         tier: StemsTier,
@@ -165,7 +178,8 @@ final class StemsMachineStatePolicy {
         clock: any PollClock = SystemPollClock(),
         uptime: @escaping @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
         workspaceCenter: NotificationCenter = NSWorkspace.shared.notificationCenter,
-        apply: @escaping @MainActor (Set<StemsPauseReason>) -> Void
+        apply: @escaping @MainActor (Set<StemsPauseReason>) -> Void,
+        applyPowerSource: @escaping @MainActor (RuntimeConditions.PowerSource) -> Void = { _ in }
     ) {
         self.policy = policy
         self.tier = tier
@@ -174,6 +188,7 @@ final class StemsMachineStatePolicy {
         self.uptime = uptime
         self.workspaceCenter = workspaceCenter
         self.apply = apply
+        self.applyPowerSource = applyPowerSource
     }
 
     isolated deinit {
@@ -219,6 +234,7 @@ final class StemsMachineStatePolicy {
     // MARK: Events
 
     private func conditionsChanged(_ conditions: RuntimeConditions) {
+        applyPowerSource(conditions.powerSource)
         var now = StemsRunPolicy.machineReasons(tier: tier, conditions: conditions, paused: pauseReasons)
         // Not the monitor's to know: kept across its snapshots.
         if active.contains(.sleep) { now.insert(.sleep) }
