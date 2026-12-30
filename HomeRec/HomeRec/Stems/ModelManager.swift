@@ -373,6 +373,8 @@ final class ModelManager: ObservableObject, ModelInstalling {
         // take that starts next doesn't hold it.
         let waits = !mayStartDownload
         begin(.install, showing: waits ? .waitingForRecording : atStart) { id, previous in
+            // Off can arrive in the same turn as Download, before this task starts.
+            guard self.isCurrent(id), !Task.isCancelled else { return }
             let permit: ModelDownloadPermit
             do throws(ModelInstallError) {
                 permit = try await installer.permit(for: entry, in: catalog, supported: supported)
@@ -385,8 +387,12 @@ final class ModelManager: ObservableObject, ModelInstalling {
             // Asked for a download that didn't wait as well: Quit may have come
             // while the agreement was written down, and `willTerminate` cancels
             // only what is in flight. The state stays as it is, and Off works.
-            guard !self.isQuitting(), !self.isTerminating else { return }
-            if waits { self.publish(atStart) }
+            guard self.isCurrent(id), !Task.isCancelled, !self.isQuitting(), !self.isTerminating else { return }
+            if waits {
+                self.publish(atStart)
+                // Publishing can synchronously trigger Off.
+                guard self.isCurrent(id), !Task.isCancelled else { return }
+            }
             let archive: DownloadedModelArchive
             do throws(ModelDownloadError) {
                 archive = try await downloader.download(permit) { [weak self] progress in

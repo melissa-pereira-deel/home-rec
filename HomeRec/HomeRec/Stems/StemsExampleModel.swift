@@ -153,19 +153,31 @@ nonisolated final class StemsExampleDownloader: ModelDownloading {
     private func deliver(_ entry: ModelEntry) async throws(ModelDownloadError) -> DownloadedModelArchive {
         guard let archive else { throw .other(.file) }
         let store = store
-        let staging: URL? = await StemsBackgroundIO.run {
-            guard let staging = try? store.makeStaging() else { return nil }
-            do {
-                // Read and written, so that a link delivers the file it names.
-                try Data(contentsOf: archive, options: .mappedIfSafe)
-                    .write(to: staging.appending(path: ModelDownloader.archiveName))
-                return staging
-            } catch {
-                try? FileManager.default.removeItem(at: staging)
-                return nil
+        // GCD work cannot see the caller's cancellation through Task.isCancelled.
+        let cancelled = OSAllocatedUnfairLock(initialState: false)
+        let staging: URL? = await withTaskCancellationHandler {
+            await StemsBackgroundIO.run {
+                // Follow a link to the named file, but never wait on a pipe.
+                let fd = Darwin.open(archive.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+                guard fd >= 0 else { return nil }
+                let source = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+                defer { try? source.close() }
+                var info = stat()
+                guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+                      info.st_size <= LocalModelArchive.maxArchiveBytes,
+                      let staging = try? store.makeStaging() else { return nil }
+                do {
+                    try ModelInstaller.copyArchive(from: source, into: staging) { !cancelled.withLock { $0 } }
+                    return staging
+                } catch {
+                    try? FileManager.default.removeItem(at: staging)
+                    return nil
+                }
             }
+        } onCancel: {
+            cancelled.withLock { $0 = true }
         }
-        guard let staging else { throw .other(.file) }
+        guard let staging else { throw Task.isCancelled ? .cancelled : .other(.file) }
         if Task.isCancelled {
             await StemsBackgroundIO.run { try? FileManager.default.removeItem(at: staging) }
             throw .cancelled

@@ -143,6 +143,23 @@ struct StemsExampleModelTests {
         #expect(rig.stagingDirectories == [archive.staging.lastPathComponent])
     }
 
+    @Test("An oversized example archive is refused before copying it")
+    func oversized() async throws {
+        let rig = try Rig(.slow)
+        defer { rig.temporary.cleanup() }
+        let file = try FileHandle(forWritingTo: rig.named)
+        try file.truncate(atOffset: UInt64(LocalModelArchive.maxArchiveBytes) + 1)
+        try file.close()
+
+        let reports = Reports()
+        let task = start(rig, reports)
+        await pass(StemsExampleModel.slowSteps, rig, reports)
+        await task.value
+        #expect(reports.error == .other(.file))
+        #expect(reports.archive == nil)
+        #expect(rig.stagingDirectories.isEmpty)
+    }
+
     @Test("A slow download ends at once when its task or the downloader is cancelled", arguments: [false, true])
     func cancelled(byDownloader: Bool) async throws {
         let rig = try Rig(.slow)
@@ -208,10 +225,12 @@ struct StemsExampleModelTests {
 
     /// Moves time on until the download is over.
     private func passDownload(_ rig: StemsAppRig) async {
-        for _ in 0..<(StemsExampleModel.slowSteps * 3) {
-            guard case .downloading = rig.models.state else { return }
-            rig.clock.advance(by: StemsExampleModel.stepInterval)
-            await settle()
+        // The permit and the copy run on other queues. Advance only real
+        // waits so a busy Mac cannot use up the ticks before the first step.
+        await waitUntil("the example download to finish") {
+            guard case .downloading = rig.models.state else { return true }
+            if rig.clock.sleeperCount > 0 { rig.clock.advance(by: StemsExampleModel.stepInterval) }
+            return false
         }
     }
 
