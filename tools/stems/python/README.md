@@ -89,8 +89,9 @@ the only generator for that folder (00-review.md ruling #9).
 - **The real model's interface.** Inputs `mix` `[1,2,L]` then `spec` `[1,4,F,T]`; outputs
   `spec_out` `[1,S,4,F,T]` then `wave_out` `[1,S,2,L]`; the same `homerec.*` string metadata
   (`cac-stft-htdemucs-v1`, sources `drums,bass,other,vocals`). Only the segment differs: 0.5 s
-  (`L` = 22 050, `T` = 22) instead of 7.8 s. The exception is `standin-staged`, a second kind of
-  model that only the tests register: `spec` in, `spec_out` out, no waveform.
+  (`L` = 22 050, `T` = 22) instead of 7.8 s. Two are of other kinds, `spec` in and `spec_out` out, no
+  waveform: `standin-scformer`, whose contract the app has, and `standin-staged`, which only the tests
+  register.
 - **`.aar` only.** A `.mlpackage` anywhere under `HomeRec/` would be compiled into a target by
   Xcode's synchronized groups, so packages never leave the script's temporary folder.
 - **Checked before writing.** Every model is run through Core ML (CPU) and compared with the
@@ -99,7 +100,7 @@ the only generator for that folder (00-review.md ruling #9).
 - **Deterministic.** Two runs give byte-identical files (sorted canonical protobuf, fixed
   `Manifest.json` identifiers, a self-written archive with no owners or times, stored blocks).
   `--check` regenerates into a temporary folder and compares against `MANIFEST.sha256`.
-- **Budget:** at most 1.6 MB a file and 4 MB for the folder (about 70 KB today).
+- **Budget:** at most 1.6 MB a file and 4 MB for the folder (about 75 KB today).
 
 ```sh
 <venv>/bin/python -I tools/stems/python/make_fixtures.py          # regenerate (from the repo root)
@@ -119,6 +120,7 @@ manifest disagree.
 | `standin-nan.aar` | NaN whenever `mean(mix) > 0.5`, identity otherwise |
 | `standin-shapeMismatch.aar` | `mix` is `L + 1` long while the metadata says `L` |
 | `standin-staged.aar` | another family of model: three stages in one pipeline, its own framing, 50 % overlap, a loudness target |
+| `standin-scformer.aar` | the interface of a converted SC-Former (`cac-stft-scformer-v1`): three stages, per-source gains, sum 1, 25 % overlap, −16 dBFS |
 | `standin-corrupt.aar` | `model.mlmodel` overwritten: compiling fails |
 | `standin-traversal.aar` | identity plus an entry `../escape.txt`: an extractor must refuse it |
 

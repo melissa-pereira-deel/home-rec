@@ -33,7 +33,7 @@ struct StemFixtureManifestTests {
 
     @Test func everyFixtureMatchesItsManifestHash() throws {
         let entries = try manifest()
-        #expect(entries.count == 9)
+        #expect(entries.count == 10)
         for (name, digest) in entries.sorted(by: { $0.key < $1.key }) {
             #expect(try sha256(StemFixtures.url(of: name)) == digest, "\(name)")
         }

@@ -7,7 +7,7 @@ Demucs weights, nothing trained, nothing derived from a real model. They exist s
 the real Core ML path (compile, contract check, load, async prediction, output backings) on
 `.cpuOnly` without the research-only weights.
 
-All but one have exactly the real converted model's interface (`cac-stft-htdemucs-v1`):
+All but two have exactly the real converted model's interface (`cac-stft-htdemucs-v1`):
 
     inputs   mix       Float32 [1, 2, L]            (in this order, like the real model)
              spec      Float32 [1, 4, F, T]         CaC channels L.re, L.im, R.re, R.im
@@ -36,6 +36,9 @@ The set (ruling #9):
                            `standin-staged-v1`, spec in and spec_out out with no waveform, its own
                            framing, FFT size and frame count, 50 % overlap, a loudness target, and
                            three stages in one Core ML pipeline; spec_out[k] = G[k] spec, sum(G) = 1
+    standin-scformer       the interface of `cac-stft-scformer-v1` (converted by `scformer_real.py`):
+                           spec in and spec_out out, 26 frames of the real FFT size, a loudness
+                           target, three stages; spec_out[k] = H[k] spec, sum(H) = 1
 
 `reference(name, mix, spec)` below is the analytic definition each Swift oracle mirrors; the
 generator checks every model against it through Core ML (CPU only) before writing anything.
@@ -104,6 +107,12 @@ STAGED_OVERLAP = 0.5
 STAGED_TARGET_RMS_DBFS = -20
 STAGED_CUTS = "1,2"               # three stages: cut before the second and the third step
 
+# standin-scformer: the numbers `scformer_real.py` writes, but a 0.5 s segment.
+SCFORMER_CONTRACT_ID = "cac-stft-scformer-v1"
+SCFORMER_FRAMING = "scformer"
+SCFORMER_SPEC_FRAMES = 26         # 22 hops + 3, made even: see SCFormerSpectrogram.swift
+SCFORMER_TARGET_RMS_DBFS = -16
+
 PACKAGE_DIR = "model.mlpackage"   # the single top-level directory inside every .aar
 FIXTURE_DIR = Path("HomeRec/HomeRecTests/Fixtures/Stems")
 FILE_BUDGET = 1_600_000
@@ -137,6 +146,11 @@ def staged_metadata() -> dict[str, str]:
         "homerec.targetRMSDBFS": str(STAGED_TARGET_RMS_DBFS),
         "homerec.stages": STAGED_CUTS,
     }
+
+
+def scformer_metadata() -> dict[str, str]:
+    return {**metadata(), "homerec.io": SCFORMER_CONTRACT_ID, "homerec.framing": SCFORMER_FRAMING,
+            "homerec.targetRMSDBFS": str(SCFORMER_TARGET_RMS_DBFS), "homerec.stages": STAGED_CUTS}
 
 
 # --- Analytic constants (mirrored in HomeRecTests/Stems/StemFixtures.swift) -------------------
@@ -174,6 +188,8 @@ def mixer_v() -> np.ndarray:
 
 # staged: eighths, so exact; their sum is 1, so the stems add up to the mix.
 STAGED_GAIN = np.array([0.25, 0.375, 0.125, 0.25], dtype=np.float32)
+# scformer: sixteenths, all different, so two sources that change places show.
+SCFORMER_GAIN = np.array([0.0625, 0.125, 0.3125, 0.5], dtype=np.float32)
 
 EPS = 1e-5        # HTDemucs's in-graph epsilon
 NAN_THRESHOLD = 0.5
@@ -294,9 +310,17 @@ def convert(name: str):
     return model, segment_frames
 
 
-def convert_staged():
+# The two spectrogram-only stand-ins: bins, frames, gain per source, metadata.
+STAGED_MODELS = {
+    "staged": (STAGED_BINS, STAGED_SPEC_FRAMES, STAGED_GAIN, staged_metadata),
+    "scformer": (FREQ_BINS, SCFORMER_SPEC_FRAMES, SCFORMER_GAIN, scformer_metadata),
+}
+
+
+def convert_staged(name: str):
     """spec -> 2 spec -> G[k] (2 spec) -> half of it, each arrow a model of its own in one pipeline."""
-    spec_shape = (1, CAC, STAGED_BINS, STAGED_SPEC_FRAMES)
+    bins, frames, gain, values = STAGED_MODELS[name]
+    spec_shape = (1, CAC, bins, frames)
     per_source = (1, K) + spec_shape[1:]
 
     @mb.program(input_specs=[mb.TensorSpec(shape=spec_shape)], opset_version=ct.target.macOS15)
@@ -305,7 +329,7 @@ def convert_staged():
 
     @mb.program(input_specs=[mb.TensorSpec(shape=spec_shape)], opset_version=ct.target.macOS15)
     def second(x0):
-        return mb.mul(x=_per_source(x0, 4), y=STAGED_GAIN.reshape(1, K, 1, 1, 1), name="x1")
+        return mb.mul(x=_per_source(x0, 4), y=gain.reshape(1, K, 1, 1, 1), name="x1")
 
     @mb.program(input_specs=[mb.TensorSpec(shape=per_source)], opset_version=ct.target.macOS15)
     def third(x1):
@@ -320,19 +344,20 @@ def convert_staged():
             stage.save(f"{folder}/{k}.mlpackage")
             stages.append(ct.models.MLModel(f"{folder}/{k}.mlpackage", compute_units=ct.ComputeUnit.CPU_ONLY))
         model = ct.utils.make_pipeline(*stages, compute_units=ct.ComputeUnit.CPU_ONLY)
-    describe(model, "staged", staged_metadata())
+    describe(model, name, values())
     return model
 
 
-def self_check_staged(model) -> str:
+def self_check_staged(name: str, model) -> str:
+    bins, frames, gain, _ = STAGED_MODELS[name]
     rng = np.random.default_rng(1891)
-    spec = rng.standard_normal((1, CAC, STAGED_BINS, STAGED_SPEC_FRAMES)).astype(np.float32)
+    spec = rng.standard_normal((1, CAC, bins, frames)).astype(np.float32)
     out = model.predict({INPUT_SPEC: spec})
     assert sorted(out) == [OUTPUT_SPEC], sorted(out)
-    ref = spec.astype(np.float64)[:, None] * STAGED_GAIN.astype(np.float64)[None, :, None, None, None]
+    ref = spec.astype(np.float64)[:, None] * gain.astype(np.float64)[None, :, None, None, None]
     assert out[OUTPUT_SPEC].shape == ref.shape
     snr = snr_db(ref, out[OUTPUT_SPEC])
-    assert snr > 100, f"staged: Core ML vs reference {snr:.1f} dB"
+    assert snr > 100, f"{name}: Core ML vs reference {snr:.1f} dB"
     return f"spec_out {snr:.1f} dB"
 
 
@@ -443,14 +468,15 @@ def generate(out_dir: Path, verbose: bool = True) -> dict[str, str]:
             if verbose:
                 print(f"standin-{name}.aar: Core ML (CPU) vs reference: {check}")
 
-        model = convert_staged()
-        check = self_check_staged(model)
-        package = tmp / "staged.mlpackage"
-        model.save(str(package))
-        canonicalise(package)
-        write_aar(package_entries(package), out_dir / "standin-staged.aar")
-        if verbose:
-            print(f"standin-staged.aar: Core ML (CPU) vs reference: {check}")
+        for name in STAGED_MODELS:
+            model = convert_staged(name)
+            check = self_check_staged(name, model)
+            package = tmp / f"{name}.mlpackage"
+            model.save(str(package))
+            canonicalise(package)
+            write_aar(package_entries(package), out_dir / f"standin-{name}.aar")
+            if verbose:
+                print(f"standin-{name}.aar: Core ML (CPU) vs reference: {check}")
 
         # corrupt: identity with the spec bytes overwritten (same length), so compile fails.
         entries = package_entries(packages["identity"])
