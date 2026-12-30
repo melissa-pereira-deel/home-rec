@@ -14,9 +14,9 @@ import Testing
 @MainActor
 struct StemMemoryPauseTests {
 
-    /// Runs the waiting job up to its third unit.
+    /// Runs the waiting job up to the unit it is parked before.
     private func startAttempt(_ number: Int, on rig: StemRunnerRig) async {
-        await waitUntil("attempt \(number) to reach unit 3") { rig.engine.isParked && rig.runner.currentAttempt != nil }
+        await waitUntil("attempt \(number) to be parked") { rig.engine.isParked && rig.runner.currentAttempt != nil }
     }
 
     private func waitUntilDone(_ take: URL, on rig: StemRunnerRig) async {
@@ -95,17 +95,20 @@ struct StemMemoryPauseTests {
         case recording, sleep, thermal, lowPowerMode, battery, eject, quit
     }
 
-    @Test("After twenty interruptions of any other kind a job is still split", arguments: Interruption.allCases)
+    @Test("After more interruptions of any other kind than a job has attempts it is still split", arguments: Interruption.allCases)
     func otherInterruptionsNeverCount(_ interruption: Interruption) async throws {
         let rig = try await StemRunnerRig()
         defer { Task { await rig.tearDown() } }
-        rig.engine.park(beforeBlock: 2)
+        // At its first unit: each unit is real work for a processor that a busy
+        // Mac gives this priority late, and none of it matters here.
+        rig.engine.park(beforeBlock: 0)
         let take = try await rig.files.finalizeNewTake(into: rig.queue)
 
-        for number in 1...20 {
+        let interruptions = StemsPolicy.maximumAttempts + 2
+        for number in 1...interruptions {
             await startAttempt(number, on: rig)
             #expect(rig.queue.jobs.first?.attempts == 1)
-            if number < 20 { rig.engine.park(beforeBlock: 2) }
+            if number < interruptions { rig.engine.park(beforeBlock: 0) }
             switch interruption {
             case .recording:
                 // Too short to be split, so that this job stays the only one.
@@ -127,7 +130,7 @@ struct StemMemoryPauseTests {
             }
         }
         await waitUntilDone(take, on: rig)
-        #expect(rig.performer.performs == 21)
+        #expect(rig.performer.performs == interruptions + 1)
     }
 
     /// What else happens before an attempt that is being stopped has returned.
