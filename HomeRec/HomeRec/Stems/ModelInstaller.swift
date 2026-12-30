@@ -429,18 +429,7 @@ actor ModelInstaller {
 
                 let directory = try staging ?? store.makeStaging()
                 staging = directory
-                let copy = directory.appending(path: ModelDownloader.archiveName)
-                guard FileManager.default.createFile(atPath: copy.path, contents: nil) else {
-                    throw CocoaError(.fileWriteUnknown)
-                }
-                let sink = try FileHandle(forWritingTo: copy)
-                defer { try? sink.close() }
-                var copied: Int64 = 0
-                try Self.readChunks(of: source, while: proceed) { chunk in
-                    copied += Int64(chunk.count)
-                    guard copied <= LocalModelArchive.maxArchiveBytes else { throw ModelInstallError.integrity(.size) }
-                    try sink.write(contentsOf: chunk)
-                }
+                try Self.copyArchive(from: source, into: directory, while: proceed)
                 return directory
             }
             return directory
@@ -849,6 +838,22 @@ actor ModelInstaller {
             } catch StemArchiveExtractor.Failure.interrupted {
                 continue
             }
+        }
+    }
+
+    /// The source may grow after its size was checked. Bound the copy as well.
+    static func copyArchive(from source: FileHandle, into directory: URL, while proceed: () -> Bool) throws {
+        let copy = directory.appending(path: ModelDownloader.archiveName)
+        guard FileManager.default.createFile(atPath: copy.path, contents: nil) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        let sink = try FileHandle(forWritingTo: copy)
+        defer { try? sink.close() }
+        var copied: Int64 = 0
+        try Self.readChunks(of: source, while: proceed) { chunk in
+            copied += Int64(chunk.count)
+            guard copied <= LocalModelArchive.maxArchiveBytes else { throw ModelInstallError.integrity(.size) }
+            try sink.write(contentsOf: chunk)
         }
     }
 
