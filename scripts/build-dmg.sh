@@ -159,7 +159,7 @@ for name in LICENSE NOTICE; do
   fi
 done
 SPARKLE_LICENSE="$DERIVED_DIR/SourcePackages/checkouts/Sparkle/LICENSE"
-if [[ ! -s "$SPARKLE_LICENSE" || "$(<NOTICE)" != *"$(<"$SPARKLE_LICENSE")"* ]]; then
+if ! grep -q Copyright "$SPARKLE_LICENSE" || [[ "$(<NOTICE)" != *"$(<"$SPARKLE_LICENSE")"* ]]; then
   echo "error: NOTICE does not contain the licence of the Sparkle in this build." >&2
   exit 1
 fi

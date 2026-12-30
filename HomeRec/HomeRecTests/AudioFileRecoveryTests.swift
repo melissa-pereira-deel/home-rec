@@ -170,6 +170,59 @@ struct AudioFileRecoveryTests {
         #expect(try Data(contentsOf: pair.crashed) == before)
     }
 
+    /// Zero is a legal length: programs that stream a FLAC write it. The repair
+    /// stamps this app's own rate and depth, which would ruin such a file.
+    @Test("A FLAC with no length is offered only when it is one of ours",
+          arguments: [
+            ("ours", 0, [UInt8]()),
+            ("44.1 kHz, 16-bit", 18, [0x0A, 0xC4, 0x42, 0xF0]),
+            ("48 kHz, 16-bit", 18, [0x0B, 0xB8, 0x02, 0xF0]),
+            ("mono", 18, [0x0B, 0xB8, 0x01, 0x70]),
+            ("4096-frame blocks", 8, [0x10, 0x00, 0x10, 0x00])
+          ])
+    func lengthlessFLAC(_ kind: String, offset: Int, bytes: [UInt8]) async throws {
+        let dir = tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = try await makePair(.flac, in: dir).finalized
+        let length = try AVAudioFile(forReading: url).length
+
+        var data = try Data(contentsOf: url)
+        data.replaceSubrange(offset..<offset + bytes.count, with: bytes)
+        data[21] &= 0xF0
+        data.replaceSubrange(22..<26, with: [0, 0, 0, 0])
+        try data.write(to: url)
+
+        #expect(try FLACEncoder.isUnfinalized(at: url) == bytes.isEmpty)
+        if bytes.isEmpty {
+            try FLACEncoder.repair(at: url)
+            #expect(try AVAudioFile(forReading: url).length == length)
+            #expect(try FLACEncoder.isUnfinalized(at: url) == false)
+        }
+    }
+
+    @Test("A full drive that left only part of the first FLAC frame cannot yield a successful repair")
+    func incompleteFirstFLACFrame() async throws {
+        let dir = tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = try await makePair(.flac, in: dir).finalized
+        var data = try Data(contentsOf: url)
+        data[21] &= 0xF0
+        data.replaceSubrange(22..<26, with: [0, 0, 0, 0])
+        // Leave one byte after the VORBIS_COMMENT block.
+        let commentBytes = (Int(data[43]) << 16) | (Int(data[44]) << 8) | Int(data[45])
+        data.removeSubrange((46 + commentBytes + 1)...)
+        try data.write(to: url)
+
+        let model = RecoveryViewModel(scanner: RecoveryScanner(saveLocation: MockSaveLocationProviding(directory: dir)))
+        model.refresh()
+        let target = try #require(model.recordings.first { $0.url.lastPathComponent == url.lastPathComponent })
+        model.recover(target)
+        #expect(model.errorMessage != nil)
+        #expect(try Data(contentsOf: url) == data)
+        model.refresh()
+        #expect(model.recordings.contains { $0.identity == target.identity })
+    }
+
     // MARK: - Not-repairable edge
 
     /// Measured: `AVAudioFile` buffers the FLAC **header** as well as the audio, so
