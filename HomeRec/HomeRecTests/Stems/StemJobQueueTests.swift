@@ -500,6 +500,29 @@ struct StemJobQueueTests {
         #expect(refused.jobs.isEmpty)
     }
 
+    @Test("A second launch rejects a different older file after adopting a provisional job")
+    func adoptedIdentitySurvivesRelaunch() async throws {
+        let h = try StemJobQueueHarness()
+        defer { h.cleanUp() }
+        let other = try h.makeTakeFile()
+        let url = try h.makeTakeFile()
+        let identity = try #require(FileIdentity(atPath: url.path))
+        let job = StemJob(id: UUID(), takePath: url.path, identity: nil, formatRawValue: "wav",
+                          enqueuedAt: h.now, attempts: 0, phase: .queued, gain: nil)
+        try h.writeQueueFile(StemQueueFile(jobs: [job]))
+
+        let first = await h.makeLoadedQueue()
+        await first.waitUntilSettled()
+        #expect(try h.readQueueFile().jobs.first?.identity == identity)
+
+        try FileManager.default.moveItem(at: url, to: h.root.appendingPathComponent("elsewhere.wav"))
+        try FileManager.default.moveItem(at: other, to: url)
+        let second = await h.makeLoadedQueue()
+        await second.waitUntilSettled()
+        #expect(second.jobs.isEmpty)
+        #expect(second.lastOutcome?.reason == "moved")
+    }
+
     /// The quit comes before the identity read has answered. What is at the
     /// path at the next launch is the take, or a file older than the job, which
     /// its date alone would let through.
