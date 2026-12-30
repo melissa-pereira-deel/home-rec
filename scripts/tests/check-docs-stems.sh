@@ -361,6 +361,20 @@ replace HomeRec/HomeRec/MenuBarController.swift "$can_check" "// $can_check"
 run_check "$checkdocs"
 expect "so does one that never has it" 1 "$updates_wrong"
 
+follows_popover='stems?.follow(popover)'
+follow_wrong="✗ HomeRec/HomeRec/MenuBarController.swift must have the line \`$follows_popover\`"
+
+fresh_copy popover-not-followed
+replace HomeRec/HomeRec/MenuBarController.swift "            $follows_popover
+" ""
+run_check "$checkdocs"
+expect "a status model that isn't told of the popover fails" 1 "$follow_wrong"
+
+fresh_copy popover-commented-out
+replace HomeRec/HomeRec/MenuBarController.swift "$follows_popover" "// $follows_popover"
+run_check "$checkdocs"
+expect "nor does a comment tell it" 1 "$follow_wrong"
+
 # recorder_names NAME FILE OLD NEW: seeds a stems term where recording or quitting
 # would come to depend on it, and runs the check.
 recorder_names() {

@@ -756,6 +756,18 @@ else
   printf '%s\n' "$update_lines" | sed 's/^/      /'
 fi
 
+# And for the popover opening and closing: without this line the strip comes and
+# goes there without its fade, and the popover shrinks and grows back within
+# moments.
+follow_line='stems?.follow(popover)'
+follow_uses=$(grep -nF '.follow(popover' "$window_file" 2>/dev/null | grep -vE '^[0-9]+:[[:space:]]*//')
+if [ "$(sed -E 's/^[0-9]+:[[:space:]]*//' <<< "$follow_uses")" = "$follow_line" ]; then
+  ok "$window_file tells the Stems status of its popover"
+else
+  bad "$window_file must have the line \`$follow_line\`, once:"
+  printf '%s\n' "${follow_uses:-(no follow line)}" | sed 's/^/      /'
+fi
+
 # 9b. The recorder never knows about stems. It says that a take is finished to
 # whoever asked to be told, and lets `isQuitting` be read; stems do the rest from
 # their own folder. So outside that folder only the surfaces and the wiring may
