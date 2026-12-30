@@ -59,20 +59,30 @@ class ScreenCaptureAudioManager: NSObject, AudioCapturing {
     private var isCapturing = false
 
     /// The queue ScreenCaptureKit delivers `.audio` and `.microphone` buffers
-    /// on, for the manager's lifetime rather than one per session. Internal so
-    /// a test can run the sample handler on the queue it really runs on.
+    /// on, for the manager's lifetime rather than one per session. Every
+    /// recording's `CaptureReceiver` is confined to it. Internal so a test can
+    /// run the sample handler on the queue it really runs on.
     ///
     /// ⚠️ `.audio` and `.microphone` deliberately SHARE it: they feed the same
-    /// `AudioFormatNormalizer`, whose `AVAudioConverter` is declared Sendable
-    /// but is not safe to drive from two queues, and the compiler will not
-    /// warn about it. Giving the mic its own queue would be a silent data race.
+    /// receiver's `AudioFormatNormalizer`, whose `AVAudioConverter` is declared
+    /// Sendable but is not safe to drive from two queues, and the compiler will
+    /// not warn about it. Giving the mic its own queue would be a silent data race.
     nonisolated let audioQueue = DispatchQueue(
         label: "com.mdebritto.homerec.audio.capture",
         qos: .userInitiated
     )
 
-    /// Receives the sound; one for the manager's lifetime.
-    private let receiver = CaptureReceiver()
+    /// The current recording's receiver, from `prepareSession` to `cleanup`.
+    ///
+    /// ⚠️ **`SCStream` holds its outputs weakly** (measured 2026-12-30 on macOS
+    /// 26: one that nobody else held was released at once). With nothing holding
+    /// it, the receiver would be gone before the first buffer, and the take would
+    /// be empty with no error anywhere. `connect` ties it to the stream as well.
+    private var receiver: CaptureReceiver?
+
+    /// The key `connect` ties a receiver to its stream under; only its address
+    /// is used. `nonisolated(unsafe)` because it is never read or written.
+    nonisolated(unsafe) private static var receiverKey: UInt8 = 0
 
     /// Called when the stream stops unexpectedly. See `AudioCapturing`.
     var onStreamError: (@MainActor (String) -> Void)?
@@ -163,23 +173,36 @@ class ScreenCaptureAudioManager: NSObject, AudioCapturing {
         Log.capture.debug("Capture stream configured (screen + audio handlers added)")
     }
 
-    /// The state a session's sample handler reads, set before any stream exists.
+    /// Begins a session: a receiver of its own for its sound, made before any
+    /// stream exists.
     ///
     /// Split out of `setupCapture` so a test can begin a session without
     /// `SCShareableContent`, which needs Screen Recording permission and can
     /// raise the system prompt.
     ///
-    /// Written on `audioQueue`, which the handler owns. A buffer still arriving
-    /// from the previous take either runs before this and goes to the old
-    /// callback, or after it and goes to the new one; never half of each.
+    /// An earlier receiver that `cleanup` never closed is closed first, on
+    /// `audioQueue`, which its handler owns. A buffer still arriving from the
+    /// previous take either runs before that and goes to the previous take, or
+    /// after it and goes nowhere. It cannot reach this one: its stream only
+    /// knows the old receiver (BL-186c). Nothing compares streams for that, since
+    /// a comparison that was ever wrong would silence a whole recording.
     func prepareSession(audioCallback: @escaping (AVAudioPCMBuffer) -> Void) -> CaptureReceiver {
-        audioQueue.sync { receiver.begin(audioCallback) }
+        closeReceiver()
+        let receiver = CaptureReceiver(audioCallback: audioCallback)
+        self.receiver = receiver
         return receiver
     }
 
-    /// Connects `receiver` to `stream` for what `source` needs. Takes the stream
-    /// so that a test can pass one that never captures.
+    /// Connects this recording's receiver to its stream, for what `source` needs.
+    /// Takes the stream so that a test can pass one that never captures.
+    ///
+    /// The stream holds its outputs only weakly (see `receiver`), so the receiver
+    /// is also attached to it and lives as long as it does: a call that comes
+    /// after `cleanup` finds a closed receiver, never a missing one. That makes no
+    /// cycle, because a receiver refers to neither the stream nor this manager.
     func connect(_ receiver: CaptureReceiver, to stream: SCStream, source: AudioSource) throws {
+        objc_setAssociatedObject(stream, &Self.receiverKey, receiver, .OBJC_ASSOCIATION_RETAIN)
+
         // Add screen output (required even though we only want audio)
         try stream.addStreamOutput(
             receiver,
@@ -222,14 +245,22 @@ class ScreenCaptureAudioManager: NSObject, AudioCapturing {
 
     /// Clean up resources
     ///
-    /// The callback is dropped on `audioQueue`, so once this returns no buffer
-    /// can reach it. The wait is at most one buffer's conversion: the handler
-    /// hands each buffer on with `processingQueue.async` and never waits on the
-    /// main actor, so this `sync` cannot deadlock.
+    /// The receiver is closed on `audioQueue`, so once this returns no buffer
+    /// can reach its callback. The wait is at most one buffer's conversion: the
+    /// handler hands each buffer on with `processingQueue.async` and never waits
+    /// on the main actor, so this `sync` cannot deadlock.
     func cleanup() async {
         try? await stopCapture()
         stream = nil
+        closeReceiver()
+    }
+
+    /// Closes the current receiver, if there is one, and lets go of it. It lives
+    /// on for as long as its stream does.
+    private func closeReceiver() {
+        guard let receiver else { return }
         audioQueue.sync { receiver.close() }
+        self.receiver = nil
     }
 
     var capturing: Bool {
@@ -270,25 +301,50 @@ extension ScreenCaptureAudioManager: SCStreamDelegate {
 
 // MARK: - CaptureReceiver
 
+/// Receives the sound of exactly one recording (BL-186c).
+///
+/// `ScreenCaptureAudioManager` makes one per recording and closes it at the end.
+/// The manager outlives a recording, and while it was the receiver itself, a late
+/// buffer from one recording would have gone into the next. Now it can only reach
+/// the closed receiver of the recording it belongs to.
+///
+/// ⚠️ **Confined to the manager's `audioQueue`.** The sample handler reads and
+/// writes everything here on it; the main actor only makes a receiver, before
+/// anything else can see it, and closes it inside `audioQueue.sync`. `@unchecked
+/// Sendable` because the compiler cannot express queue confinement, not because
+/// the access is unordered. Dropping the callback directly from the main actor
+/// races the handler — the Thread Sanitizer tests in
+/// `ScreenCaptureAudioManagerTests` report exactly that.
+///
+/// `nonisolated` because the app target defaults to `MainActor`, and
+/// ScreenCaptureKit calls this on queues of its own.
 nonisolated final class CaptureReceiver: NSObject, SCStreamOutput, @unchecked Sendable {
 
-    /// Where each normalised buffer goes.
+    /// Where each normalised buffer goes; nil once closed.
     private var audioCallback: ((AVAudioPCMBuffer) -> Void)?
 
     /// Forces every captured buffer to the canonical 48 kHz stereo format the
-    /// encoders are told to expect (BL-112).
-    private var audioNormalizer = AudioFormatNormalizer()
+    /// encoders are told to expect (BL-112). One per recording: a converter
+    /// carrying the previous take's resampler state would start the next one
+    /// mid-phase.
+    ///
+    /// ⚠️ It holds a stateful `AVAudioConverter`, which is declared Sendable but
+    /// is not safe to drive from two queues. `.audio` and `.microphone` may share
+    /// it only because they share `audioQueue`.
+    private let audioNormalizer = AudioFormatNormalizer()
 
-    /// One-shot latches so a rejected buffer is reported once per session rather
-    /// than per buffer — this is the capture hot path (BL-150).
+    /// One-shot latches so a rejected buffer is reported once per recording
+    /// rather than per buffer — this is the capture hot path (BL-150). Readable
+    /// so a test can check that each recording has its own.
     private(set) var hasLoggedConversionFailure = false
     private(set) var hasLoggedNormalizeFailure = false
 
-    func begin(_ callback: @escaping (AVAudioPCMBuffer) -> Void) {
-        audioCallback = callback
-        audioNormalizer = AudioFormatNormalizer()
+    init(audioCallback: @escaping (AVAudioPCMBuffer) -> Void) {
+        self.audioCallback = audioCallback
     }
 
+    /// Drops the callback, so nothing that arrives later goes anywhere. Call it
+    /// on `audioQueue` only.
     func close() {
         audioCallback = nil
     }
@@ -304,10 +360,9 @@ nonisolated final class CaptureReceiver: NSObject, SCStreamOutput, @unchecked Se
         processSample(sampleBuffer, of: type)
     }
 
-    /// The handler's work, without the `SCStream` argument, which a test cannot
-    /// build: constructing one needs a display from `SCShareableContent`.
-    /// Production reaches it only through the delegate method above.
-    func processSample(_ sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
+    /// The handler's work. It has no use for the `SCStream`: this receiver only
+    /// ever belongs to one.
+    private func processSample(_ sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
         // Ignore video samples (we only need audio). No logging here: this
         // fires per audio buffer on the capture queue — the hot path.
         //
@@ -326,7 +381,7 @@ nonisolated final class CaptureReceiver: NSObject, SCStreamOutput, @unchecked Se
         // to be one `else { return }`, so when a Scarlett 2i2's integer-format
         // microphone buffers were rejected, every one vanished without a trace
         // and the only symptom was "No audio was captured for this recording"
-        // at the end. The format is logged once per session — this is the hot
+        // at the end. The format is logged once per recording — this is the hot
         // path, so it must not log per buffer.
         guard let pcmBuffer = AudioSampleConverter.makePCMBuffer(from: sampleBuffer) else {
             if !hasLoggedConversionFailure {
