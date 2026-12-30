@@ -667,6 +667,9 @@ struct StemsStatusModelWiringTests {
         rig.delegate.connectStems(to: rig.recorder)
         await waitUntil("Settings to know") { rig.status.settings.isOn == true }
         #expect(!rig.queue.isLoaded)
+        func report() -> [String] { rig.diagnostics.map { StemsDiagnostics.lines(for: $0()) } ?? [] }
+        #expect(report().contains("Queue: 2 jobs"))
+        #expect(report().contains("On hold: checking the waiting recordings"))
         rig.status.chooseOff(in: .settings)
         #expect(rig.status.step == StemsStep(place: .settings, kind: .offQuestion))
         #expect(rig.status.unfinishedCount == 2)
@@ -676,6 +679,7 @@ struct StemsStatusModelWiringTests {
 
         rig.files.release()
         await waitUntil("the answers") { rig.queue.isLoaded }
+        #expect(report().contains("On hold: no"))
         await rig.queue.waitUntilSettled()
         #expect(rig.queue.jobs.isEmpty && rig.status.unfinishedCount == 0)
         #expect(try rig.readQueueFile().jobs.isEmpty)

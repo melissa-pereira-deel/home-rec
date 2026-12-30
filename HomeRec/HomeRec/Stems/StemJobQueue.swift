@@ -290,6 +290,8 @@ final class StemJobQueue: ObservableObject {
     /// request for access to a folder that nobody answers, takes as long as it
     /// takes.
     private(set) var isLoaded = false
+    /// The launch's look at all that is under way.
+    var isCheckingJobs: Bool { loadStarted && !isLoaded }
     /// Jobs from the file whose takes are still to be looked at.
     private var uncheckedJobIDs: Set<UUID> = []
     /// `queue.json` came from a newer version. This process then behaves as

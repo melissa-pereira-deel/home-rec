@@ -175,6 +175,13 @@ struct StemsDiagnosticsTests {
             Row(snapshot: held(by: [.battery]), line: "On hold: battery"),
             Row(snapshot: held(by: Set(StemsPauseReason.allCases)),
                 line: "On hold: a recording, sleep, heat, memory pressure, low power mode, battery"),
+            Row(snapshot: with { $0.queue = .init(length: 1, isAttemptRunning: false, isLockedByNewerVersion: false, isCheckingJobs: true) },
+                line: "On hold: checking the waiting recordings"),
+            Row(snapshot: with {
+                $0.queue = .init(length: 1, isAttemptRunning: false, isLockedByNewerVersion: false,
+                                 pauseReasons: [.battery], isCheckingJobs: true)
+                $0.isFolderInUseElsewhere = true
+            }, line: "On hold: battery, checking the waiting recordings, another copy of the app has the folder"),
             Row(snapshot: with { _ in }, line: "Last job: none"),
             Row(snapshot: with { $0.lastOutcome = StemLastOutcome(.done, date: date) }, line: "Last job: done at 2026-12-11T14:40:00Z"),
             Row(snapshot: with { $0.lastOutcome = StemLastOutcome(.cancelled, reason: "moved", date: date) }, line: "Last job: cancelled (moved) at 2026-12-11T14:40:00Z"),
@@ -259,7 +266,7 @@ struct StemsDiagnosticsTests {
             installState: .failed(.noSpace(requiredBytes: .max)),
             lastInstallFailure: .noSpace(requiredBytes: .max),
             queue: .init(length: .max, isAttemptRunning: true, isLockedByNewerVersion: true,
-                         pauseReasons: Set(StemsPauseReason.allCases)),
+                         pauseReasons: Set(StemsPauseReason.allCases), isCheckingJobs: true),
             isFolderInUseElsewhere: true,
             lastOutcome: StemLastOutcome(.cancelled, reason: "ineligible", date: Self.outcomeDate)
         )

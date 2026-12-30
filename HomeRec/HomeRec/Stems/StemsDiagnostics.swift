@@ -44,6 +44,10 @@ nonisolated struct StemsDiagnosticsSnapshot: Equatable, Sendable {
         /// Why nothing runs, or why the next job won't: all of it, where the
         /// line under a recording shows one reason at most.
         var pauseReasons: Set<StemsPauseReason> = []
+        /// The jobs that `queue.json` had at launch, and the user's folders, are
+        /// still being looked at. That can take for ever: a share that hangs, or
+        /// a request for access to a folder that nobody answers.
+        var isCheckingJobs = false
     }
 
     /// `StemsFeature.isShipping`. False in a report that has the section
@@ -77,6 +81,7 @@ extension StemsDiagnosticsSnapshot.Queue {
         isAttemptRunning = queue.currentAttempt != nil
         isLockedByNewerVersion = queue.isLockedByNewerVersion
         pauseReasons = queue.pauseReasons
+        isCheckingJobs = queue.isCheckingJobs
     }
 }
 
@@ -235,12 +240,17 @@ nonisolated enum StemsDiagnostics {
         return parts.joined(separator: ", ")
     }
 
-    /// Everything that keeps the queue from starting its next job, but for a
-    /// drive that is away or a retry that is due later, which are one job's own.
+    /// What keeps the whole queue waiting. Not here: Stems off, a newer
+    /// version's queue and a model that isn't ready, which have lines of their
+    /// own; the delays of a minute at most between jobs; and a volume that
+    /// doesn't answer when the next job is looked at, which only the queue's
+    /// next look can tell from one that does.
     private static func holdText(_ snapshot: StemsDiagnosticsSnapshot) -> String {
-        var holds = snapshot.queue.map { queue in
-            StemsPauseReason.allCases.filter(queue.pauseReasons.contains).map(describe)
-        } ?? []
+        var holds: [String] = []
+        if let queue = snapshot.queue {
+            holds = StemsPauseReason.allCases.filter(queue.pauseReasons.contains).map(describe)
+            if queue.isCheckingJobs { holds.append("checking the waiting recordings") }
+        }
         if snapshot.isFolderInUseElsewhere { holds.append("another copy of the app has the folder") }
         if holds.isEmpty { return snapshot.queue == nil ? "unknown" : "no" }
         return holds.joined(separator: ", ")
