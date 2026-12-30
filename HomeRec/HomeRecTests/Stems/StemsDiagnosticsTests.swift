@@ -23,21 +23,25 @@ struct StemsDiagnosticsTests {
 
     private static let full = StemsDiagnosticsSnapshot(
         isShipping: true,
+        isTurnedOn: true,
         capability: .supported(.standard),
         modelReference: "htdemucs-4s@1.0.0",
         installState: .installed(version: "1.0.0"),
         lastInstallFailure: .noSpace(requiredBytes: 356_515_840),
-        queue: .init(length: 3, isAttemptRunning: true, isLockedByNewerVersion: false),
+        queue: .init(length: 3, isAttemptRunning: false, isLockedByNewerVersion: false, pauseReasons: [.battery, .thermal]),
+        isFolderInUseElsewhere: true,
         lastOutcome: StemLastOutcome(.failed, reason: "space", date: outcomeDate)
     )
 
     private static let fullLines = [
         "Stems:",
         "Shipping: yes",
+        "Turned on: yes",
         "Capability: supported (standard)",
         "Model: htdemucs-4s@1.0.0, installed 1.0.0",
         "Last install failure: no space, needs 356515840 bytes",
-        "Queue: 3 jobs, 1 running",
+        "Queue: 3 jobs",
+        "On hold: heat, battery, another copy of the app has the folder",
         "Last job: failed (space) at 2026-12-11T14:40:00Z"
     ]
 
@@ -109,7 +113,7 @@ struct StemsDiagnosticsTests {
 
     // MARK: - Every field
 
-    @Test("Every field is rendered: shipping, capability, model and install state, install failure, queue, last job")
+    @Test("Every field is rendered: shipping, on or off, capability, model and install state, install failure, queue, what holds it, last job")
     func everyFieldRendered() {
         #expect(StemsDiagnostics.lines(for: Self.full) == Self.fullLines)
     }
@@ -126,9 +130,15 @@ struct StemsDiagnosticsTests {
             change(&snapshot)
             return snapshot
         }
+        func held(by reasons: Set<StemsPauseReason>) -> StemsDiagnosticsSnapshot {
+            with { $0.queue = .init(length: 1, isAttemptRunning: false, isLockedByNewerVersion: false, pauseReasons: reasons) }
+        }
         let date = Date(timeIntervalSince1970: 1_797_000_000)
         return [
             Row(snapshot: with { $0.isShipping = false }, line: "Shipping: no (developer switch on)"),
+            Row(snapshot: with { _ in }, line: "Turned on: unknown"),
+            Row(snapshot: with { $0.isTurnedOn = true }, line: "Turned on: yes"),
+            Row(snapshot: with { $0.isTurnedOn = false }, line: "Turned on: no"),
             Row(snapshot: with { _ in }, line: "Capability: unknown"),
             Row(snapshot: with { $0.capability = .supported(.constrained) }, line: "Capability: supported (constrained)"),
             Row(snapshot: with { $0.capability = .unsupported(.rosetta) }, line: "Capability: unsupported (rosetta)"),
@@ -147,11 +157,24 @@ struct StemsDiagnosticsTests {
             Row(snapshot: with { $0.installState = .failed(.downloadNotAvailable) }, line: "Model: none, failed (download not available)"),
             Row(snapshot: with { _ in }, line: "Last install failure: none"),
             Row(snapshot: with { $0.lastInstallFailure = .other }, line: "Last install failure: other"),
-            // Which one it was is in the log.
-            Row(snapshot: with { $0.installState = .failed(.notWorking) }, line: "Model: none, failed (other)"),
+            // Why is in the log.
+            Row(snapshot: with { $0.installState = .failed(.notWorking) }, line: "Model: none, failed (not working)"),
+            Row(snapshot: with { $0.lastInstallFailure = .notWorking }, line: "Last install failure: not working"),
             Row(snapshot: with { _ in }, line: "Queue: unknown"),
             Row(snapshot: with { $0.queue = .init(length: 0, isAttemptRunning: false, isLockedByNewerVersion: false) }, line: "Queue: 0 jobs"),
             Row(snapshot: with { $0.queue = .init(length: 1, isAttemptRunning: false, isLockedByNewerVersion: true) }, line: "Queue: 1 job, locked by a newer version"),
+            Row(snapshot: with { $0.queue = .init(length: 3, isAttemptRunning: true, isLockedByNewerVersion: false) }, line: "Queue: 3 jobs, 1 running"),
+            Row(snapshot: with { _ in }, line: "On hold: unknown"),
+            Row(snapshot: with { $0.isFolderInUseElsewhere = true }, line: "On hold: another copy of the app has the folder"),
+            Row(snapshot: held(by: []), line: "On hold: no"),
+            Row(snapshot: held(by: [.recording]), line: "On hold: a recording"),
+            Row(snapshot: held(by: [.sleep]), line: "On hold: sleep"),
+            Row(snapshot: held(by: [.thermal]), line: "On hold: heat"),
+            Row(snapshot: held(by: [.memoryPressure]), line: "On hold: memory pressure"),
+            Row(snapshot: held(by: [.lowPowerMode]), line: "On hold: low power mode"),
+            Row(snapshot: held(by: [.battery]), line: "On hold: battery"),
+            Row(snapshot: held(by: Set(StemsPauseReason.allCases)),
+                line: "On hold: a recording, sleep, heat, memory pressure, low power mode, battery"),
             Row(snapshot: with { _ in }, line: "Last job: none"),
             Row(snapshot: with { $0.lastOutcome = StemLastOutcome(.done, date: date) }, line: "Last job: done at 2026-12-11T14:40:00Z"),
             Row(snapshot: with { $0.lastOutcome = StemLastOutcome(.cancelled, reason: "moved", date: date) }, line: "Last job: cancelled (moved) at 2026-12-11T14:40:00Z"),
@@ -235,7 +258,9 @@ struct StemsDiagnosticsTests {
             modelReference: String(repeating: "a", count: 64) + "@" + String(repeating: "9", count: 64),
             installState: .failed(.noSpace(requiredBytes: .max)),
             lastInstallFailure: .noSpace(requiredBytes: .max),
-            queue: .init(length: .max, isAttemptRunning: true, isLockedByNewerVersion: true),
+            queue: .init(length: .max, isAttemptRunning: true, isLockedByNewerVersion: true,
+                         pauseReasons: Set(StemsPauseReason.allCases)),
+            isFolderInUseElsewhere: true,
             lastOutcome: StemLastOutcome(.cancelled, reason: "ineligible", date: Self.outcomeDate)
         )
         let logs = (1...400).map { "[recorder] entry \($0) with some detail to take up room" }
@@ -262,6 +287,10 @@ struct StemsDiagnosticsTests {
         let first = try #require(queue.beginAttempt(jobID: queue.jobs[0].id))
 
         #expect(StemsDiagnosticsSnapshot.Queue(queue) == .init(length: 2, isAttemptRunning: true, isLockedByNewerVersion: false))
+
+        queue.setPauseReasons([.battery, .thermal])
+        #expect(StemsDiagnosticsSnapshot.Queue(queue).pauseReasons == [.battery, .thermal])
+        queue.setPauseReasons([])
 
         queue.finishAttempt(first, with: .done(folder: h.saveDirectory))
         let second = try #require(queue.beginAttempt(jobID: queue.jobs[0].id))
@@ -347,8 +376,8 @@ struct StemsLastOutcomePersistenceTests {
         #expect(next.lastOutcome == earlier.lastOutcome)
 
         let snapshot = StemsDiagnosticsSnapshot.current(
-            capability: .supported(.standard), modelReference: nil, installState: nil,
-            lastInstallFailure: nil, queue: next
+            isTurnedOn: true, capability: .supported(.standard), modelReference: nil, installState: nil,
+            lastInstallFailure: nil, queue: next, isFolderInUseElsewhere: false
         )
         let lines = StemsDiagnostics.lines(for: snapshot)
         #expect(lines.contains("Last job: failed (space) at 2026-12-11T14:40:00Z"))

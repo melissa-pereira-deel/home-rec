@@ -147,6 +147,10 @@ final class StemsComponents {
     private let processLock: StemsProcessLock
     /// `processLock` was asked for. Once: it is then kept until the process ends.
     private var hasAskedForFolder = false
+    /// Another copy of the app had the folder when `processLock` was asked for.
+    /// Set on some other thread, and only ever to true: once this copy has the
+    /// folder, `Links.hasFolderToItself` says so.
+    private let wasFolderTaken: OSAllocatedUnfairLock<Bool>
     private var modelStates: AnyCancellable?
     private var activationObserver: (any NSObjectProtocol)?
     #if DEBUG
@@ -224,7 +228,10 @@ final class StemsComponents {
         self.models = models
 
         let stemsDirectory = StemJobStore.directory(inAppDataFolder: dataFolder)
+        let wasFolderTaken = OSAllocatedUnfairLock(initialState: false)
+        self.wasFolderTaken = wasFolderTaken
         processLock = StemsProcessLock(directory: stemsDirectory) {
+            wasFolderTaken.withLock { $0 = true }
             Log.stems.notice("Another running copy of the app is using Stems; waiting for it to quit")
         }
         queue = StemJobQueue(
@@ -478,11 +485,13 @@ final class StemsComponents {
 
     private var diagnostics: StemsDiagnosticsSnapshot {
         .current(
+            isTurnedOn: isStemsWanted(),
             capability: capability,
             modelReference: models.modelReference,
             installState: models.isStateKnown ? models.state : nil,
             lastInstallFailure: models.lastInstallFailure,
-            queue: queue
+            queue: queue,
+            isFolderInUseElsewhere: wasFolderTaken.withLock { $0 } && !links.hasFolderToItself
         )
     }
 

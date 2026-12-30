@@ -91,6 +91,7 @@ struct StemsWiringTests {
         #expect(!rig.models.isStateKnown && !rig.queue.isLoaded)
         #expect(rig.diagnostics?().capability == .unsupported(.intel))
         #expect(rig.diagnostics?().installState == nil)
+        #expect(rig.diagnostics?().isFolderInUseElsewhere == false)
     }
 
     // MARK: - The machine
@@ -103,8 +104,10 @@ struct StemsWiringTests {
         await rig.launch()
         #expect(rig.models.mayStartWork)
 
+        #expect(rig.diagnostics?().queue?.pauseReasons == [])
         rig.monitor.send(StemsAppRig.shortOfMemory)
         await waitUntil("the pause") { rig.components.machinePolicy?.pauseReasons == [.memoryPressure] }
+        #expect(rig.diagnostics?().queue?.pauseReasons == [.memoryPressure])
         #expect(rig.runner.machinePauseReasons == [.memoryPressure])
         #expect(!rig.models.mayStartWork)
 
@@ -483,9 +486,14 @@ struct StemsModelWiringTests {
         await settle()
         #expect(rig.queue.jobs.map(\.takePath) == [take.path])
         #expect(rig.runner.attemptsStarted == 0, "both copies may be splitting")
+        let report = try #require(rig.diagnostics?())
+        #expect(report.isTurnedOn == true)
+        #expect(report.isFolderInUseElsewhere)
+        #expect(StemsDiagnostics.lines(for: report).contains("On hold: another copy of the app has the folder"))
 
         other.crash()
         await waitUntil("the job to start") { rig.runner.attemptsStarted == 1 }
+        #expect(rig.diagnostics?().isFolderInUseElsewhere == false)
     }
 
     /// The recorder asks whether anyone wants its takes as each one starts.
