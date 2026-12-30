@@ -58,8 +58,9 @@ final class StemsAppRig {
     var isUnplugged: (@Sendable (String) -> Bool)?
     /// Compile and load as the app does, on the GPU, instead of through `spy`.
     var usesTheAppsCoreML = false
-    /// A server with a model to download, and the catalog that offers it.
-    /// None, as shipped, by default.
+    /// A server with a model to download, and the catalog that offers it. None
+    /// by default, and then nothing is offered, whatever this build has pinned:
+    /// a rig without a server has the app's own downloader.
     var offer: DownloadHarness?
     /// What the next launch's build has compiled in instead, whatever is on the
     /// server.
@@ -121,11 +122,8 @@ final class StemsAppRig {
         }
         environment.conditions = monitor
         environment.install = usesTheAppsCoreML ? .live : spy.environment
-        if let offer {
-            environment.catalog = offer.catalog
-            environment.download = offer.environment()
-        }
-        if let catalog { environment.catalog = catalog }
+        environment.catalog = catalog ?? offer?.catalog ?? ModelCatalog(entries: [])
+        if let offer { environment.download = offer.environment() }
         environment.performer = performer
         environment.availableBytes = StemRenderFixtures.plentyOfSpace
         environment.fileSystem = files.seam()
