@@ -10,8 +10,8 @@
 //      TEST_RUNNER_HR_STEMS_MODEL_ARCHIVE=/path/to/model.aar xcodebuild test … \
 //          -only-testing:HomeRecTests/StemsRealModelTests
 //
-//  It asserts what must hold for any model and prints what is worth comparing
-//  between two. The path is never printed.
+//  It asserts what must hold for any model that separates this song, each stem
+//  under its own name included, and prints what is worth comparing between two. The path is never printed.
 //
 
 #if DEBUG
@@ -28,9 +28,15 @@ struct StemsRealModelTests {
         ProcessInfo.processInfo.environment["HR_STEMS_MODEL_ARCHIVE"].flatMap { $0.isEmpty ? nil : $0 }
     }
 
+    /// The stem each part of `band` belongs in, by the name its file ends with.
+    /// Written out rather than taken from `StemKind` or `StemLayout`, which
+    /// would follow a mistake in the names.
+    private static let partNames = ["vocals", "drums", "bass", "other"]
+
     /// Four parts that a separator could tell apart: a kick and a hat, a bass
-    /// line, chords, and a voice-like tone with vibrato over them.
-    private static func band(sampleRate: Double, frames: Int) -> (Int, Int) -> Float {
+    /// line, chords, and a voice-like tone with vibrato over them. In the order
+    /// of `partNames`; the song is their sum.
+    private static func band(sampleRate: Double, frames: Int) -> (Int, Int) -> SIMD4<Double> {
         var rng = StemFixtures.SplitMix64(state: 0x64)
         let noise = (0..<65_536).map { _ in Double(rng.nextSigned()) }
         let roots = [55.0, 43.65, 65.41, 49.0]
@@ -46,7 +52,7 @@ struct StemsRealModelTests {
             let phase = 2 * .pi * 440 * t + 1.2 * sin(2 * .pi * 5.5 * t)
             let voice = 0.10 * (0.5 + 0.5 * sin(2 * .pi * 0.3 * t)) * (sin(phase) + 0.5 * sin(2 * phase) + 0.3 * sin(3 * phase))
             let fade = min(1, Double(min(frame, frames - 1 - frame)) / 4096)
-            return Float(fade * (kick + hat + bass + chord + voice))
+            return fade * SIMD4(voice, kick + hat, bass, chord)
         }
     }
 
@@ -71,7 +77,8 @@ struct StemsRealModelTests {
         let installing = (time: ContinuousClock.now - started, peak: peak, kernel: EngineFixtures.peakPhysicalFootprint())
 
         let seconds = 60.0
-        let take = try await rig.writeTake(seconds: seconds, signal: Self.band(sampleRate: 48_000, frames: 48_000 * 60))
+        let band = Self.band(sampleRate: 48_000, frames: 48_000 * 60)
+        let take = try await rig.writeTake(seconds: seconds, signal: { Float(band($0, $1).sum()) })
         await rig.record(take, seconds: seconds)
         let before = EngineFixtures.physicalFootprint()
         started = .now
@@ -107,6 +114,20 @@ struct StemsRealModelTests {
         #expect(sum > 10, "\(sum) dB")
         #expect(rig.temporaryFolders.isEmpty)
 
+        // Whether each stem is the part its file is named after. The sum and
+        // the count above are the same with two of them swapped.
+        let base = take.deletingPathExtension().lastPathComponent
+        var likenesses: [String] = []
+        for (own, name) in Self.partNames.enumerated() {
+            let file = rig.stemsFolder(of: take).appendingPathComponent("\(base) - \(name).wav")
+            let likeness = Self.likeness(of: try StemRenderFixtures.read(file), to: band)
+            likenesses.append("\(name) " + zip(Self.partNames, 0..<4).map { "\($0) \(String(format: "%.3f", likeness[$1]))" }.joined(separator: " "))
+            #expect(likeness[own] >= Self.ownPart, "\(name) is not its own part: \(likeness)")
+            for other in 0..<4 where other != own {
+                #expect(abs(likeness[other]) <= Self.anotherPart, "\(name) holds \(Self.partNames[other]): \(likeness)")
+            }
+        }
+
         func megabytes(_ bytes: Int64) -> Int64 { bytes / 1_048_576 }
         print("""
             [g4-real] model \(rig.models.modelReference ?? "-")
@@ -115,7 +136,31 @@ struct StemsRealModelTests {
             [g4-real] split \(splitting.time) for \(Int(seconds)) s, footprint \(megabytes(before)) MB before, \(megabytes(splitting.peak)) MB peak
             [g4-real] \(report.outputCopies) outputs copied in \(report.predictions) predictions
             [g4-real] sum-back \(String(format: "%.1f", sum)) dB at gain \(gain); \(levels.joined(separator: ", "))
+            [g4-real] likeness to each part: \(likenesses.joined(separator: "; "))
             """)
+    }
+
+    /// Measured with SC-Former and with HTDemucs: 0.96 or more for a stem's own
+    /// part, 0.09 or less for any other. Far from both, so that another model
+    /// that separates this song passes, and one stem under another's name can't.
+    private static let ownPart = 0.8
+    private static let anotherPart = 0.4
+
+    /// How much `stem` is like each part, from -1 to 1: the cosine between the
+    /// two signals, over both channels. Level doesn't matter to it.
+    private static func likeness(of stem: [[Float]], to band: (Int, Int) -> SIMD4<Double>) -> SIMD4<Double> {
+        var products = SIMD4<Double>()
+        var parts = SIMD4<Double>()
+        var energy = 0.0
+        for (channel, samples) in stem.enumerated() {
+            for (frame, sample) in samples.enumerated() {
+                let part = band(channel, frame)
+                products += part * Double(sample)
+                parts += part * part
+                energy += Double(sample) * Double(sample)
+            }
+        }
+        return products / (parts * max(energy, 1e-12)).squareRoot()
     }
 }
 #endif
