@@ -98,6 +98,23 @@ log="$build/try-example.log"
 # The app reads a copy, or macOS would ask for access to the checkout's folder.
 model="$build/example-model.aar"
 
+# A previous run may have left outputs here. Neither the log redirection
+# nor the copy should write through a link to a file outside this folder.
+check_output() {
+  [ ! -L "$1" ] || fail "$1 is a link to another place."
+  [ -e "$1" ] || return 0
+  [ -f "$1" ] || fail "$1 is not a regular file."
+  [ "$(find "$1" -links 1 -print)" = "$1" ] || fail "$1 has another name or cannot be checked."
+}
+
+check_build() {
+  [ ! -L "$build" ] || fail "$build is a link to another place."
+  [ ! -e "$build" ] || { [ -d "$build" ] && [ -O "$build" ]; } || fail "$build is not your build folder."
+  check_output "$log"
+  if [ "$mode" = slow ]; then check_output "$model"; fi
+}
+check_build
+
 build_command=(arch -arm64 xcodebuild build -quiet -project "$project" -scheme HomeRec -configuration Debug
   -destination "platform=macOS,arch=arm64" -onlyUsePackageVersionsFromResolvedFile
   -derivedDataPath "$build")
@@ -127,14 +144,17 @@ fi
 # --- Doing it -------------------------------------------------------------------
 
 echo "Building Home Rec Debug. The first time this takes a few minutes."
-[ ! -L "$build" ] || fail "$build is a link to another place, so nothing was started."
 mkdir -p "$build"
+check_build
 if ! "${build_command[@]}" > "$log" 2>&1; then
   fail "The app could not be built, so nothing was removed or started. The reason is in $log"
 fi
 [ "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = "$id" ] \
   || fail "The build made another app than Home Rec Debug, so nothing was removed or started."
-if [ "$mode" = slow ]; then cp "$archive" "$model"; fi
+if [ "$mode" = slow ]; then
+  check_build
+  cp "$archive" "$model"
+fi
 
 # A build is long enough for someone to have started it.
 stop_if_running

@@ -119,13 +119,30 @@ struct StemsStepTests {
         #expect(rig.openedURLs.count == 3)
     }
 
+    @Test("Settings can close during the call that opens the browser")
+    func browserClosesSettingsSynchronously() async throws {
+        let rig = try await StemsSettingsRig()
+        defer { rig.cleanUp() }
+        rig.onOpenURL = { [weak rig] in rig?.status.placeDidClose(.settings) }
+        rig.status.chooseOn(in: .settings)
+        rig.status.openTerms()
+        #expect(rig.openedURLs == [Self.entry.licence.url])
+        #expect(rig.status.entryAskedAbout(in: .settings) == Self.entry)
+        rig.status.placeDidClose(.settings)
+        #expect(rig.status.step == nil)
+        #expect(!rig.isOn && rig.downloader.started == 0)
+    }
+
     @Test("Only a web address with https is opened", arguments: [
         ("https://example.com/terms", true), ("HTTPS://example.com/terms", true),
+        ("https:terms", false), ("https:///terms", false),
         ("http://example.com/terms", false), ("file:///etc/hosts", false), ("terms.html", false),
     ])
     func onlyHttpsOpens(address: String, opens: Bool) async throws {
         let url = try #require(URL(string: address))
-        let rig = try await StemsSettingsRig(offering: StemsSettingsRig.entry(terms: "Terms.", at: url))
+        let entry = StemsSettingsRig.entry(at: url)
+        #expect(ModelCatalog(entries: [entry]).problems().isEmpty == opens)
+        let rig = try await StemsSettingsRig(offering: entry)
         defer { rig.cleanUp() }
         rig.status.chooseOn(in: .settings)
         rig.status.openTerms()
