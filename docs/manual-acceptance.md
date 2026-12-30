@@ -233,7 +233,9 @@ below. A Debug build cannot answer it.
       the window and the menu bar popover say "Home Rec can't start recording
       right now", the record button is off, and VoiceOver reads it once. Answer
       the request: no recording begins, Home Rec says it couldn't start, and the
-      next press records. If there is a hang to try it on, put the Mac to sleep
+      next press records. Once more, but quit while the message shows: the save
+      folder has no new file, or one that plays, and **Recover Recordings** has
+      nothing new. If there is a hang to try it on, put the Mac to sleep
       for a few minutes within the 30 seconds: the message doesn't show at once
       on waking.
       *Why by hand:* the suite holds the start itself, with a clock of its own.
