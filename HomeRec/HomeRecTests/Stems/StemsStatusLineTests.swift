@@ -167,7 +167,7 @@ struct StemsStatusLineTests {
         #expect(await shown.focus(controlAt: button))
         #expect(shown.cancelButton != nil)
         await shown.pressSpace()
-        #expect(rig.status.line == .waiting(isBehindAnother: false))
+        #expect(rig.status.line == .waiting(for: .itsTurn))
     }
 
     private enum Way: CaseIterable { case click, voiceOver }

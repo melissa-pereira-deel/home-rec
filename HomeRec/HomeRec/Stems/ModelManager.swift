@@ -256,12 +256,15 @@ final class ModelManager: ObservableObject, ModelInstalling {
     /// False beside `.installed` only while Stems is off and the model cold.
     var isModelReady: Bool { readyModel != nil }
 
-    /// Whether a usable model is on this Mac, for the queue's
-    /// `isModelInstalled`. Also true while that model is being warmed after an
-    /// OS update or a replacement for it is being prepared: it is not ready
-    /// then, but it will be, so a take that finishes meanwhile is worth
-    /// queueing. False for a model that would not load in this launch.
+    /// Whether a usable model is on this Mac. Also true while that model is
+    /// being warmed after an OS update or a replacement for it is being
+    /// prepared: it is not ready then, but it will be. False for a model that
+    /// would not load in this launch.
     var isModelInstalled: Bool { usable != nil }
+
+    /// Whether a recording that ends now is worth queueing: a model is here,
+    /// or on its way. An in-memory read, made as a recording stops.
+    var isModelInstalledOrOnItsWay: Bool { isModelInstalled || state.isOnItsWay }
 
     /// For the support report: the installed model, or the one offered when
     /// none is.

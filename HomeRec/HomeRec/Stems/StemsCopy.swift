@@ -33,13 +33,29 @@ nonisolated enum StemsCopy {
     static let downloadNotAvailable = "Download not available"
     static let tryAgain = "Try again"
 
+    static let keepOn = "Keep on"
+    static let turnOff = "Turn off"
+
+    /// The Off question, in two sentences.
+    static func notSplitYet(_ count: Int) -> String {
+        count == 1 ? "1 recording isn't split yet." : "\(count) recordings aren't split yet."
+    }
+    static func lostByTurningOff(_ count: Int) -> String {
+        "If you turn this off, \(count == 1 ? "it" : "they") can't be split later."
+    }
+
+    static func spokenTurnOffHint(_ count: Int) -> String {
+        "\(count == 1 ? "1 recording" : "\(count) recordings") won't be split, now or later."
+    }
+
     static func download(bytes: Int64) -> String { "Download \(size(bytes))" }
     static func downloading(_ percent: StemsPercent) -> String { "downloading \(percent.value)%" }
 
     // MARK: The line under a recording
 
     static let waiting = "Stems waiting"
-    static let waitingTooltip = "Another recording's stems are being made first."
+    static let waitingTooltip = "Splitting another recording first."
+    static let waitingForSetupTooltip = "Stems start when setup is finished."
     static let pausedOnBattery = "Stems paused on battery"
     static let pausedOnBatteryTooltip = "Stems start again when your Mac is plugged in."
     static let pausedInLowPowerMode = "Stems paused in Low Power Mode"

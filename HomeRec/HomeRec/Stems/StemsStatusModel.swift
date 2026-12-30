@@ -33,8 +33,9 @@ nonisolated enum StemsSettingsStatus: Equatable, Sendable {
     /// No section, and no gap where it would be: this Mac can't split stems, or
     /// it has not said yet, or there is no model to offer.
     case hidden
-    /// Whether a model is installed can't be told yet, normally because another
-    /// running copy of the app has the stems folder. Neither chip is lit.
+    /// Whether a model is installed, or with Stems on which recordings wait for
+    /// it, can't be told yet, normally because another running copy of the app
+    /// has the stems folder. Neither chip is lit.
     case notKnownYet
     case off
     /// On was clicked, and there is a model to download first. Off is still lit.
@@ -131,7 +132,7 @@ nonisolated extension StemsSettingsStatus {
     struct Facts: Equatable, Sendable {
         /// False too while this Mac has not been asked.
         var canSplitStems: Bool
-        /// Nil until the store has been read.
+        /// Nil until the store has been read, and with Stems on the queue too.
         var model: ModelInstallState?
         var isWanted: Bool
         var isDownloadOffered: Bool
@@ -191,8 +192,7 @@ nonisolated enum StemsRecordingStatus: Equatable, Sendable {
 
 /// The line under Show in Finder. It always offers a ✕.
 nonisolated enum StemsLine: Equatable, Sendable {
-    /// Behind another recording, or next and about to start.
-    case waiting(isBehindAnother: Bool)
+    case waiting(for: StemsWait)
     case making(StemsPercent)
     case paused(StemsLinePause)
     case failed
@@ -212,8 +212,9 @@ nonisolated enum StemsLine: Equatable, Sendable {
 
     var tooltip: String? {
         switch self {
-        case .waiting(let isBehindAnother): isBehindAnother ? StemsCopy.waitingTooltip : nil
-        case .making, .failed: nil
+        case .waiting(for: .setup): StemsCopy.waitingForSetupTooltip
+        case .waiting(for: .anotherRecording): StemsCopy.waitingTooltip
+        case .waiting(for: .itsTurn), .making, .failed: nil
         case .paused(.battery): StemsCopy.pausedOnBatteryTooltip
         case .paused(.lowPowerMode): StemsCopy.pausedInLowPowerModeTooltip
         case .paused(.busyOrHot): StemsCopy.pausedTooltip
@@ -242,6 +243,21 @@ nonisolated enum StemsLine: Equatable, Sendable {
     }
 }
 
+/// What a recording that says "waiting" is waiting for.
+nonisolated enum StemsWait: Equatable, Sendable {
+    /// The model isn't ready, or its setup failed.
+    case setup
+    case anotherRecording
+    /// Nothing: it is next, and about to start.
+    case itsTurn
+
+    /// The model first: until it is ready, no recording is being split that
+    /// this one could be behind.
+    init(model: ModelInstallState, isBehindAnother: Bool) {
+        self = model.isSetupUnfinished ? .setup : isBehindAnother ? .anotherRecording : .itsTurn
+    }
+}
+
 /// Why the line says paused. Only what the user can end has a name.
 nonisolated enum StemsLinePause: Equatable, Sendable {
     case battery, lowPowerMode, busyOrHot
@@ -250,15 +266,17 @@ nonisolated enum StemsLinePause: Equatable, Sendable {
 nonisolated extension StemsRecordingStatus {
     /// - Parameters:
     ///   - job: the queue's status for the recording on show, and no other.
-    ///   - isBehindAnother: whether another recording's job comes before it.
-    init(job: StemJobStatus, isBehindAnother: Bool, canSplitStems: Bool) {
+    ///   - wait: what it waits for, if it is waiting. The setup comes before a
+    ///     pause, whose end would start nothing yet.
+    init(job: StemJobStatus, waitingFor wait: StemsWait, canSplitStems: Bool) {
         guard canSplitStems else { self = .nothing; return }
         switch job {
         case .none: self = .nothing
-        case .queued: self = .line(.waiting(isBehindAnother: isBehindAnother))
+        case .queued: self = .line(.waiting(for: wait))
         case .running(let fraction): self = .line(.making(StemsPercent(fraction: fraction)))
         // Record is on screen then, and nothing else should be.
         case .paused(.recording): self = .nothing
+        case .paused where wait == .setup: self = .line(.waiting(for: .setup))
         case .paused(.battery): self = .line(.paused(.battery))
         case .paused(.lowPowerMode): self = .line(.paused(.lowPowerMode))
         case .paused(.sleep), .paused(.thermal), .paused(.memoryPressure): self = .line(.paused(.busyOrHot))
@@ -289,19 +307,21 @@ nonisolated struct StemsStep: Equatable, Sendable {
         /// agreed to is what is downloaded.
         case terms(ModelEntry)
         /// Whether to turn Stems off although recordings are waiting for it.
+        /// How many is `StemsStatusModel.unfinishedCount`, which goes on
+        /// changing while this is asked.
         case offQuestion
 
-        /// Whether there is still something to ask, with the model like this.
-        /// Nil is "not known yet".
-        func hasReason(with model: ModelInstallState?) -> Bool {
+        /// Whether there is still something to ask, with the model like this
+        /// and this many recordings waiting for it. A nil model is "not known
+        /// yet".
+        func hasReason(with model: ModelInstallState?, unfinishedJobs: Int) -> Bool {
             switch self {
             case .terms:
                 switch model {
                 case .notInstalled, .failed: true
                 case .unavailable, .downloading, .preparing, .installed, nil: false
                 }
-            // The reason for this one is in the queue.
-            case .offQuestion: true
+            case .offQuestion: unfinishedJobs > 0
             }
         }
     }
@@ -333,9 +353,12 @@ final class StemsStatusModel {
     /// it; `settings(in:)` is what a place shows.
     private(set) var settings = StemsSettingsStatus.hidden
     /// The open question, if there is one. Set only here: a place opens one with
-    /// `chooseOn(in:)` or `tryDownloadAgain(in:)`, and ends it with
-    /// `dismissStep(in:)` or by closing, `placeDidClose(_:)`.
+    /// `chooseOn(in:)`, `tryDownloadAgain(in:)` or `chooseOff(in:)`, and ends it
+    /// with an answer, `dismissStep(in:)` or by closing, `placeDidClose(_:)`.
     private(set) var step: StemsStep?
+    /// How many recordings Off would take the stems of: what the Off question
+    /// says. The one being recorded isn't among them.
+    private(set) var unfinishedCount = 0
     private(set) var recording = StemsRecordingStatus.nothing
     /// Goes up when the stems of the recording on show are finished, while this
     /// app watched. The moment to call `claimSavedAnnouncement()`.
@@ -435,13 +458,19 @@ final class StemsStatusModel {
     }
 
     private func refreshSettings() {
-        let state = models.isStateKnown ? models.state : nil
+        let isWanted = preference.isOn()
+        // While Stems is on, not before the queue has read its jobs either: Off
+        // would drop them without a word. Only the file: looking at the takes
+        // themselves can take for ever.
+        let state = models.isStateKnown && (!isWanted || queue.hasReadFile) ? models.state : nil
+        let count = queue.unfinishedJobs.count
+        if count != unfinishedCount { unfinishedCount = count }
         // Nothing left to ask, and the question must not come back later.
-        if let step, !step.kind.hasReason(with: state) { self.step = nil }
+        if let step, !step.kind.hasReason(with: state, unfinishedJobs: unfinishedCount) { self.step = nil }
         let new = StemsSettingsStatus(.init(
             canSplitStems: canSplitStems(),
             model: state,
-            isWanted: preference.isOn(),
+            isWanted: isWanted,
             isDownloadOffered: models.offeredEntry != nil
         ))
         if new != settings { settings = new }
@@ -449,7 +478,8 @@ final class StemsStatusModel {
 
     private func refreshRecording() {
         let job = take.map(queue.status) ?? .none
-        let new = StemsRecordingStatus(job: job, isBehindAnother: isTakeBehindAnother, canSplitStems: canSplitStems())
+        let wait = StemsWait(model: models.state, isBehindAnother: isTakeBehindAnother)
+        let new = StemsRecordingStatus(job: job, waitingFor: wait, canSplitStems: canSplitStems())
         if new != recording { recording = new }
 
         // Only stems seen being made are news. A finished job is remembered
@@ -492,16 +522,17 @@ final class StemsStatusModel {
         return .consent(StemsConsent(entry))
     }
 
-    /// Asks in `place`, and no longer anywhere else. Asking again where it is
-    /// asked already changes nothing.
+    /// Asks in `place`, and no longer anywhere else: the last question asked
+    /// wins, over one of the other kind too. Asking again where it is asked
+    /// already changes nothing.
     private func ask(_ kind: StemsStep.Kind, in place: StemsPlace) {
         placeAwaitingAnswer = nil
         guard step?.place != place || step?.kind != kind else { return }
         step = StemsStep(place: place, kind: kind)
     }
 
-    /// Not now, or Escape: ends the question asked in `place`. It is no answer,
-    /// so nothing is stored.
+    /// Not now, Keep on, or Escape: ends the question asked in `place`. Nothing
+    /// is stored by it, and nothing stops.
     func dismissStep(in place: StemsPlace) {
         guard step?.place == place else { return }
         step = nil
@@ -535,19 +566,42 @@ final class StemsStatusModel {
         }
     }
 
-    /// The Off chip. Ends the question, stops a download or the setting up, and
-    /// drops every job. The model and finished stems stay.
-    func chooseOff() {
+    /// The Off chip in `place`. Turns Stems off at once if no recording loses
+    /// its stems by it, and otherwise asks there first.
+    ///
+    /// Nothing before it is known what is on and what is waiting. Nor where Off
+    /// is in force already, unless that place is asking for the terms, or about
+    /// to: a click in one place must not end the other's question.
+    func chooseOff(in place: StemsPlace) {
+        guard let isOn = settings.isOn else { return }
+        guard isOn || step?.place == place || placeAwaitingAnswer == place else { return }
         act {
-            placeAwaitingAnswer = nil
-            step = nil
-            // First, so that the queue is cleared because of the user's choice
-            // and not because the cancelled model went away.
-            preference.set(false)
-            // With a model installed, what may be in progress is its warm-up,
-            // which the preference has just dealt with.
-            if !models.isModelInstalled { models.cancel() }
+            // The queue is asked, not `unfinishedCount`, which is a turn behind.
+            if isOn, !queue.unfinishedJobs.isEmpty {
+                ask(.offQuestion, in: place)
+            } else {
+                turnOff()
+            }
         }
+    }
+
+    /// Turn off, under the Off question.
+    func confirmOff() {
+        guard step?.kind == .offQuestion else { return }
+        act { turnOff() }
+    }
+
+    /// Ends the question, stops a download or the setting up, and drops every
+    /// unfinished job. The model and finished stems stay.
+    private func turnOff() {
+        placeAwaitingAnswer = nil
+        step = nil
+        // First, so that the queue is cleared because of the user's choice and
+        // not because the cancelled model went away.
+        preference.set(false)
+        // With a model installed, what may be in progress is its warm-up, which
+        // the preference has just dealt with.
+        if !models.isModelInstalled { models.cancel() }
     }
 
     /// The Download button under the terms, for exactly the model they are of.
@@ -558,10 +612,11 @@ final class StemsStatusModel {
         act { startDownload(of: entry) }
     }
 
-    /// The ✕ beside the download. The same as Off: nothing would be on.
-    func cancelDownload() {
+    /// The ✕ beside the download in `place`. The same as Off: nothing would be
+    /// on.
+    func cancelDownload(in place: StemsPlace) {
         guard settings.offersCancel else { return }
-        chooseOff()
+        chooseOff(in: place)
     }
 
     /// Try again after a failed download, pressed in `place`.
@@ -588,7 +643,7 @@ final class StemsStatusModel {
             placeAwaitingAnswer = nil
             guard let entry = models.offeredEntry else { return }
             let terms = StemsStep.Kind.terms(entry)
-            if terms.hasReason(with: models.state) { ask(terms, in: place) }
+            if terms.hasReason(with: models.state, unfinishedJobs: unfinishedCount) { ask(terms, in: place) }
         }
     }
 

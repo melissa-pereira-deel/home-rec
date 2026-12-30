@@ -29,7 +29,9 @@ struct StemsFocusTests {
         case .cancelStems: .showInFinder
         case .cancelDownload: .off
         case .download, .tryDownloadAgain: .cancelDownload
-        case .showInFinder, .off: nil
+        case .keepOn: .on
+        case .turnOff: .off
+        case .showInFinder, .off, .on: nil
         }
         for event in [NSEvent.EventType.keyDown, .keyUp, .mouseMoved, nil] {
             #expect(StemsFocus.destination(afterPressing: pressed, hadKeyboard: true, during: event) == expected)
@@ -145,6 +147,52 @@ struct StemsFocusTests {
         #expect(shown.focusedButton == StemsCopy.off)
     }
 
+    /// What asks before Stems goes off with a recording waiting.
+    nonisolated static let waysOff = [StemsCopy.off, StemsCopy.spokenCancelDownload]
+
+    @Test("The Off question has the keyboard on Keep on, and from there it goes to On, or after Turn off to Off", arguments: waysOff)
+    func offQuestion(_ button: String) async throws {
+        let rig = try await StemsSettingsRig.showing(.downloading)
+        defer { rig.cleanUp() }
+        try await rig.finishTakes()
+        let shown = await settings(rig.status, rig)
+        defer { shown.close() }
+        #expect(await shown.focus(controlAt: try #require(shown.element(button)).frame))
+        await shown.pressSpace()
+        #expect(rig.status.step?.kind == .offQuestion)
+        // What Space presses is what has the keyboard.
+        await shown.pressSpace()
+        #expect(rig.status.step == nil && rig.isOn, "Keep on didn't have the keyboard")
+        #expect(shown.focusedButton == StemsCopy.on)
+
+        rig.status.chooseOff(in: .settings)
+        await shown.update()
+        #expect(await shown.focus(controlAt: try #require(shown.element(StemsCopy.turnOff)).frame))
+        await shown.pressSpace()
+        #expect(!rig.isOn)
+        #expect(shown.focusedButton == StemsCopy.off)
+    }
+
+    @Test("When the last waiting recording is done, the Off question goes and the keyboard with it to On; elsewhere it stays",
+          arguments: [StemsCopy.keepOn, StemsCopy.turnOff, "M4A"])
+    func offQuestionEndsByItself(_ button: String) async throws {
+        let rig = try await StemsSettingsRig.showing(.on)
+        defer { rig.cleanUp() }
+        let job = try await rig.finishTakes()[0]
+        let shown = await settings(rig.status, rig)
+        defer { shown.close() }
+        rig.status.chooseOff(in: .settings)
+        await shown.update()
+        #expect(await shown.focus(controlAt: try #require(shown.element(button)).frame))
+        #expect(shown.focusedButton == button)
+
+        try await rig.finish(job, with: .done(folder: rig.harness.saveDirectory))
+        await shown.update()
+        #expect(rig.status.step == nil && rig.isOn)
+        #expect(shown.element(StemsCopy.keepOn) == nil)
+        #expect(shown.focusedButton == (button == "M4A" ? "M4A" : StemsCopy.on))
+    }
+
     nonisolated static let presses = starts + [(StemsSettingsRig.Scene.downloading, StemsCopy.spokenCancelDownload)]
 
     @Test("In Settings, a press by mouse or VoiceOver leaves the keyboard where it is", arguments: presses, [true, false])
@@ -171,12 +219,7 @@ struct StemsFocusTests {
     func tryAgainWithoutADownload() async throws {
         let rig = try await StemsSettingsRig.showing(.noConnection)
         defer { rig.cleanUp() }
-        let harness = try StemJobQueueHarness()
-        defer { harness.cleanUp() }
-        let status = StemsStatusModel(
-            models: rig.models, queue: harness.makeQueue(), preference: .init(isOn: { true }, set: { _ in }),
-            canSplitStems: { true }, openURL: { _ in })
-        status.refresh()
+        let status = rig.statusOfTheNextLaunch()
         let shown = await settings(status, rig)
         defer { shown.close() }
         #expect(await shown.focus(controlAt: try #require(shown.element(StemsCopy.tryAgain)).frame))

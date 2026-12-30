@@ -21,7 +21,7 @@ nonisolated enum StemsFocus {
         // The line, and the button above it.
         case showInFinder, cancelStems
         // Settings.
-        case off, download, tryDownloadAgain, cancelDownload
+        case off, on, download, tryDownloadAgain, cancelDownload, keepOn, turnOff
     }
 
     /// The control to give the keyboard to, or nil to leave it where it is.
@@ -38,8 +38,10 @@ nonisolated enum StemsFocus {
         case .cancelStems: .showInFinder
         case .download, .tryDownloadAgain: .cancelDownload
         case .cancelDownload: .off
+        case .keepOn: .on
+        case .turnOff: .off
         // These stay where they are.
-        case .showInFinder, .off: nil
+        case .showInFinder, .off, .on: nil
         }
     }
 }

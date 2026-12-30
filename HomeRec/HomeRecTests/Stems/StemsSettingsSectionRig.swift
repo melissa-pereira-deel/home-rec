@@ -134,13 +134,15 @@ final class StemsSettingsRig {
 
     let status: StemsStatusModel
     let models: ModelManager
+    /// On and off with the preference, as in the app. Nothing runs its jobs.
+    let queue: StemJobQueue
     let downloader = ScriptedModelDownloader()
     let recorder: RecorderViewModel
     let mayInstall = CurrentValueSubject<Bool, Never>(true)
     let store = TemporaryModelStore()
     /// On the Desktop, by default.
     let saveLocation = MockSaveLocationProviding(directory: URL(fileURLWithPath: "/Users/me/Desktop", isDirectory: true))
-    private let harness: StemJobQueueHarness
+    let harness: StemJobQueueHarness
     private let answers: Answers
     private let defaultsDomain = "stems-settings-\(UUID().uuidString)"
 
@@ -156,8 +158,8 @@ final class StemsSettingsRig {
     /// Everything stored as the user's choice, in order.
     var preferenceWrites: [Bool] { answers.preferenceWrites }
 
-    /// - Parameter launches: false leaves the store unread, as while another
-    ///   copy of the app has it.
+    /// - Parameter launches: false leaves the store and the queue unread, as
+    ///   while another copy of the app has them.
     init(canSplitStems: Bool = true, isInstalled: Bool = false, launches: Bool = true,
          offering entry: ModelEntry = StemsSettingsRig.entry) async throws {
         harness = try StemJobQueueHarness()
@@ -171,7 +173,8 @@ final class StemsSettingsRig {
                               notificationCenter: NotificationCenter(), wantsModel: false,
                               policy: StemsRunPolicy(delayAtLaunch: 0, delayAfterTake: 0), clock: ManualPollClock())
         models.bind(recordingGate: mayInstall.eraseToAnyPublisher())
-        status = Self.makeStatus(models, harness, answers)
+        queue = harness.makeQueue(isEnabled: false)
+        status = Self.makeStatus(models, queue, answers)
         let defaults = try #require(UserDefaults(suiteName: defaultsDomain))
         saveLocation.configuredDirectory = nil
         recorder = RecorderViewModel(
@@ -184,26 +187,48 @@ final class StemsSettingsRig {
         if launches {
             models.start()
             await waitUntil("the store to be read") { models.isStateKnown }
+            await queue.load()
         }
         status.refresh()
     }
 
-    private static func makeStatus(_ models: ModelManager, _ harness: StemJobQueueHarness, _ answers: Answers)
+    private static func makeStatus(_ models: ModelManager, _ queue: StemJobQueue, _ answers: Answers)
         -> StemsStatusModel {
         StemsStatusModel(
-            models: models, queue: harness.makeQueue(),
-            preference: .init(isOn: { answers.isOn }, set: { answers.isOn = $0; answers.preferenceWrites.append($0) }),
+            models: models, queue: queue,
+            preference: .init(isOn: { answers.isOn }, set: {
+                answers.isOn = $0
+                answers.preferenceWrites.append($0)
+                queue.setEnabled($0)
+            }),
             canSplitStems: { answers.canSplitStems }, openURL: { answers.openedURLs.append($0) }
         )
     }
 
-    /// Over the same model and the same choice, and with no memory of what was
+    /// Over the same model, jobs and choice, and with no memory of what was
     /// agreed to: a failure on show is one from before this launch.
-    func statusOfTheNextLaunch() -> StemsStatusModel {
-        let status = Self.makeStatus(models, harness, answers)
+    func statusOfTheNextLaunch() -> StemsStatusModel { makeStatus(over: queue) }
+
+    func makeStatus(over queue: StemJobQueue) -> StemsStatusModel {
+        let status = Self.makeStatus(models, queue, answers)
         status.follow(lastRecording: Empty<URL?, Never>())
         status.refresh()
         return status
+    }
+
+    /// Recordings that ended just now, and wait for their stems.
+    @discardableResult
+    func finishTakes(_ count: Int = 1) async throws -> [StemJob] {
+        for _ in 0..<count { try await harness.finalizeNewTake(into: queue) }
+        await settle()
+        return queue.jobs.suffix(count)
+    }
+
+    /// Runs one job to its end, as the runner does.
+    func finish(_ job: StemJob, with result: StemAttemptResult) async throws {
+        let attempt = try #require(queue.beginAttempt(jobID: job.id))
+        queue.finishAttempt(attempt, with: result)
+        await settle()
     }
 
     func cleanUp() {
