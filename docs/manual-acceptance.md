@@ -873,9 +873,9 @@ repeated here.
 
 - **The build** is the preserved, notarized candidate, except where a row says
   otherwise. The run log says which build each row used.
-- **The model** is the exact file that will ship, by its SHA-256. Which model that is
-  isn't decided yet, and it may be SC-Former. Numbers measured with another model
-  don't count here. *(Until a released build offers a model, use the Debug app with
+- **The model** is the exact file that will ship, by its SHA-256: the
+  one in `ModelCatalog.shipped`. Numbers measured with another model don't count
+  here. *(Until a released build offers a model, use the Debug app with
   a local file, as in [`stems-dev.md`](stems-dev.md), and write that down.)*
 - **The Debug app** has Stems only when it is started with the command in `stems-dev.md`.
   Opened from the Dock it has none, so use the command each time a row says "open the app".

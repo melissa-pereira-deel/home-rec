@@ -88,6 +88,7 @@ to_start() {
   rewrite "$1/scripts/check-docs.sh" '^stems_model_line=.*$' 'stems_model_line=""'
   printf '# Home Rec\n\nbadge/Version-%s-blue\n\nRecords audio. %s.\n\n**Version:** %s |\n' \
     "$version" "$readme_anchor" "$version" > "$1/README.md"
+  off_sentences README.md >> "$1/README.md"
   printf '# Security\n\n%s: it checks for updates.\n' "$security_dark" > "$1/$security"
   printf 'Home Rec\n' > "$1/NOTICE"
   printf '# Changelog\n\n## [Unreleased]\n\n### Fixed\n\n- A take is saved.\n\n## [1.2.0]\n\n### Fixed\n\n- An old take.\n\n## [1.1.3]\n\n### Fixed\n\n- An older take.\n' \
@@ -548,6 +549,12 @@ replace CHANGELOG.md "- **Stems** — Splits each new recording into four stems.
 run_check "$checkdocs"
 expect "a release that doesn't say that it has Stems fails" 1 "$changelog_bad"
 
+fresh_copy changelog-flip-other-word
+flip_on
+replace CHANGELOG.md "- **Stems** — Splits each new recording into four stems." "- A crash that stems from a full drive."
+run_check "$checkdocs"
+expect "the verb \"stems\" doesn't name the feature" 1 "$changelog_bad"
+
 fresh_copy changelog-flip-unreleased
 flip_on
 replace CHANGELOG.md "$changelog_shipped" ""
@@ -570,7 +577,7 @@ run_check "$checkdocs"
 expect "the releases after it need not say it again" 0 "✓ CHANGELOG names Stems in a version's section" "✗"
 
 output="${#stems_off_sentences[@]}"
-status=$([ "${#stems_off_sentences[@]}" -ge 8 ] && echo 0 || echo 1)
+status=$([ "${#stems_off_sentences[@]}" -ge 9 ] && echo 0 || echo 1)
 expect "the list of sentences can be read" 0 ""
 number=0
 for pair in ${stems_off_sentences[@]+"${stems_off_sentences[@]}"}; do
@@ -587,7 +594,7 @@ for pair in ${stems_off_sentences[@]+"${stems_off_sentences[@]}"}; do
   replace "$file" "$sentence" "In other words."
   run_check "$checkdocs"
   expect "reworded while Stems is off, sentence $number" 1 \
-    "✗ $file no longer says \"$sentence\""
+    "✗ $file no longer says \"$sentence\". Put it back, or put its new words in stems_off_sentences"
 done
 
 fresh_copy sentence-file-gone
@@ -603,7 +610,7 @@ fresh_copy withdrawn-asks-nothing
 flip_on
 replace "$catalog" "$pinned_catalog" "$withdrawn_catalog"
 replace CHANGELOG.md "- **Stems** — Splits each new recording into four stems." "- A take is saved faster."
-for doc in docs/stems-dev.md docs/design-system.md docs/distribution/releasing.md "$runlog_file"; do
+for doc in README.md docs/stems-dev.md docs/design-system.md docs/distribution/releasing.md "$runlog_file"; do
   { printf '# A document\n\n'; off_sentences "$doc"; cat "$case_dir/$doc"; } > "$case_dir/new.md"
   mv "$case_dir/new.md" "$case_dir/$doc"
 done

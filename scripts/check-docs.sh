@@ -320,12 +320,13 @@ stems_model_line=""
 # model. Reword one there and here in the same commit: this check then fails at
 # once, and not silently on the day Stems is switched on.
 stems_off_sentences=(
+  'README.md|Omit `-only-testing:HomeRecTests` to include UI launch tests'
   'docs/manual-acceptance.md|Stems (switched off in released builds)'
   'docs/manual-acceptance.md|A released build has none of it, and needs only the check that nothing of it shows'
   'docs/manual-acceptance.md|Until a released build offers a model, use the Debug app'
   'docs/manual-acceptance.md|**The Debug app** has Stems only when it is started with the command'
   'docs/stems-dev.md|Stem separation is not shipped'
-  'docs/stems-dev.md|No model is offered for download yet'
+  'docs/stems-dev.md|No released build offers a model yet'
   'docs/design-system.md|(they ship switched off)'
   'docs/distribution/releasing.md|Stems is switched off in released builds.'
 )
@@ -580,7 +581,7 @@ if [ -n "$stems_flag" ]; then
     note "This release only withdraws a model, so CHANGELOG and the documents need not say that Stems is there"
   else
     if [ "$stems_flag" = true ]; then
-      awk '/^## \[/ { on = !/^## \[Unreleased\]/ } on { print }' CHANGELOG.md | grep -iwE 'stems?' > /dev/null \
+      awk '/^## \[/ { on = !/^## \[Unreleased\]/ } on { print }' CHANGELOG.md | grep -w 'Stems' > /dev/null \
         && ok "CHANGELOG names Stems in a version's section" \
         || bad "Stems ships, but no version's section of CHANGELOG names it; what is under Unreleased is not in the update dialog"
     fi
@@ -594,7 +595,7 @@ if [ -n "$stems_flag" ]; then
       elif flat "$doc" | grep -F -- "$sentence" > /dev/null; then
         [ "$stems_flag" = false ] || { bad "Stems ships, but $doc still says \"$sentence\""; off_wrong=1; }
       elif [ "$stems_flag" = false ]; then
-        bad "$doc no longer says \"$sentence\"; put the new words in stems_off_sentences in this script, or they are forgotten when Stems is switched on"
+        bad "$doc no longer says \"$sentence\". Put it back, or put its new words in stems_off_sentences in this script, so that they aren't forgotten when Stems is switched on"
         off_wrong=1
       fi
     done
