@@ -275,7 +275,7 @@ struct EmptyTakeTests {
     private struct CannotClose: Error {}
 
     /// A real WAV whose close is reported as failed.
-    private final class UnclosableWAV: AudioFileEncoder {
+    final class UnclosableWAV: AudioFileEncoder {
         private let wav = WAVWriter()
         var createdFile: RecordingDrag? { wav.createdFile }
         func createFile(at url: URL, sampleRate: Double, channels: Int) throws {

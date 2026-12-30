@@ -60,10 +60,11 @@ class RecordingController: RecordingControlling {
     func startRecording(format: AudioFormat, mayGoOn: @MainActor () -> Bool) async throws -> URL {
         // Pre-flight: fail before touching disk if the selected source isn't
         // capturable right now (BL-100 — e.g. the chosen app isn't running).
+        failedStartKeptSound = false
         let source = audioSource.selectedSource
         try await audioSource.validate(source)
-
         guard mayGoOn() else { throw RecordingControllerError.startedTooLate }
+
         // Validation suspends. A take that acquired ownership meanwhile must
         // keep it until teardown completes, even if the UI has entered error.
         guard session == nil else { throw RecordingControllerError.sessionInProgress }
@@ -99,13 +100,13 @@ class RecordingController: RecordingControlling {
             try await captureManager.setupCapture(source: source) { pcmBuffer in
                 recorder.processAudioSample(pcmBuffer)
             }
-
             guard mayGoOn() else { throw RecordingControllerError.startedTooLate }
+
             // Start capturing system audio
             try await captureManager.startCapture()
-        } catch {
             // Nothing may suspend from here to the return: see the protocol.
             guard mayGoOn() else { throw RecordingControllerError.startedTooLate }
+        } catch {
             await rollbackFailedStart(fileURL: fileURL)
             throw error
         }
@@ -201,20 +202,16 @@ class RecordingController: RecordingControlling {
 
     /// Release everything a failed start acquired, then let the caller rethrow.
     ///
-    /// Deliberately best-effort — every call here is `try?`, per this project's
-    /// rule that `try?` belongs in cleanup and nowhere else. A rollback that
+    /// Deliberately best-effort: nothing here is rethrown. A rollback that
     /// threw would replace the diagnosis with its own, the mistake BL-016 fixed
     /// on the stop path.
     ///
-    /// **The file is removed unconditionally, and that is safe because no audio
-    /// can have reached it.** The capture callback is installed during
-    /// `setupCapture`, but cannot fire until `stream.startCapture()` has
-    /// succeeded — so a throw anywhere above means zero buffers were written.
-    /// `noAudioIsCapturedOnAFailedStart` pins that precondition; if capture ever
-    /// begins delivering earlier, it fails rather than letting this silently
-    /// discard a real take.
+    /// **A file with sound in it stays** (BL-199). Nothing promises that none
+    /// has arrived: the callback is installed during `setupCapture`, and macOS
+    /// may use it before `startCapture()` reports back, above all in a start
+    /// that was given up on. An empty file goes, as one does after Stop.
     ///
-    /// Leaving the file is not the safer option it looks like. An abandoned WAV
+    /// Leaving an empty file is not the safer option it looks like. An abandoned WAV
     /// is exactly 44 bytes, and `isUnfinalized` tests `total > headerByteCount`
     /// — `44 > 44` is false, so it reports **true** and puts a "Too short to
     /// recover" row in Recover Recordings for a crash that never happened.
@@ -223,10 +220,20 @@ class RecordingController: RecordingControlling {
     /// the save folder with unopenable files.
     private func rollbackFailedStart(fileURL: URL) async {
         await captureManager.cleanup()
-        try? await audioRecorder.stopRecording()
+        var maySoundBeIn = true
+        do {
+            try await audioRecorder.stopRecording()
+        } catch let empty as NoAudioCaptured {
+            // A write that failed may still have stored a part.
+            maySoundBeIn = empty.writeFailure != nil
+        } catch {
+            // It could not be closed, which says nothing about what it holds.
+        }
         audioRecorder.onWaveformData = nil
-        if let file = session?.file, file.url == fileURL {
-            file.discardUnfinishedFile()
+        if let file = session?.file, file.url == fileURL,
+           !file.discardUnfinishedFile(ofAtMost: RecordingDrag.emptyFileLimit) {
+            // Not there any more, or not ours: then there is nothing to tell.
+            failedStartKeptSound = maySoundBeIn && file.isAtOriginalPath
         }
         session = nil
         Log.recorder.error("Recording start failed; rolled back")
@@ -262,6 +269,8 @@ class RecordingController: RecordingControlling {
     }
 
     var recordingFile: RecordingDrag? { session?.file }
+
+    private(set) var failedStartKeptSound = false
 
     // MARK: - File path
 

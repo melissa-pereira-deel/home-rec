@@ -675,12 +675,14 @@ class RecorderViewModel: ObservableObject {
             invalidatePermissionProbe()
             permissionStatus = .denied
             transition(to: .idle)
+            // The guidance takes the place of an error, so only this is left to say.
+            if controller.failedStartKeptSound { presentError(Self.soundKeptMessage, recovery: nil) }
         } catch WAVWriterError.fileCreationFailed, WAVWriterError.fileWriteFailed,
                 FLACEncoderError.setupFailed, M4AEncoderError.setupFailed {
-            transition(to: .error(.outputCreationFailed))
+            failStart(with: .outputCreationFailed)
         } catch RecordingControllerError.insufficientDiskSpace {
             Log.recorder.error("Refusing to record: insufficient disk space")
-            transition(to: .error(.diskFull))
+            failStart(with: .diskFull)
         } catch RecordingControllerError.sessionInProgress {
             // The drain above makes this unreachable for the paths that exist
             // today. It stays mapped because the alternative is the generic
@@ -688,7 +690,7 @@ class RecorderViewModel: ObservableObject {
             // playing" — a sentence that would send someone to check their
             // speakers while Home Rec closed a file.
             Log.recorder.error("Refusing to start: the previous take still owns its file")
-            transition(to: .error(.stillFinishing))
+            failStart(with: .stillFinishing)
         } catch let sourceError as AudioSourceError {
             // Caught ahead of the generic clause on purpose. `AudioSourceError`
             // already writes accurate copy for its two cases — the app quit, the
@@ -696,12 +698,22 @@ class RecorderViewModel: ObservableObject {
             // that with "make sure some audio is playing", which cannot help with
             // either. It also offered "Try again", which fails identically.
             Log.recorder.error("Capture source unavailable: \(sourceError.localizedDescription, privacy: .public)")
-            transition(to: .error(.sourceUnavailable(sourceError)))
+            failStart(with: .sourceUnavailable(sourceError))
         } catch {
             Log.recorder.error("Failed to start recording: \(error.localizedDescription, privacy: .public)")
-            transition(to: .error(.startFailed(error.localizedDescription)))
+            failStart(with: .startFailed(error.localizedDescription))
         }
     }
+
+    /// Nobody was told that a recording had begun, so a file with sound in it is
+    /// mentioned here and not made the last recording.
+    private func failStart(with error: RecorderError) {
+        transition(to: .error(error), presentingError: false)
+        let sound = controller.failedStartKeptSound ? " \(Self.soundKeptMessage)" : ""
+        presentError(error.message + sound, recovery: error.recovery)
+    }
+
+    static let soundKeptMessage = "The sound captured so far is in your save folder."
 
     /// The start itself, timed: macOS can keep it waiting for ever, and so can
     /// the clean-up after one that failed (BL-199).

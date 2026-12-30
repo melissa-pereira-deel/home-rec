@@ -82,10 +82,6 @@ nonisolated final class AudioRecorder: AudioFileWriting, @unchecked Sendable {
     private var acceptedFrames: Int64 = 0
     private var isClosing = false
 
-    /// The most bytes a file with no sound in it can have: a WAV header. FLAC
-    /// leaves 42 and M4A none.
-    private static let emptyFileLimit = 44
-
     /// Snapshot of `onWriteError` taken at start and confined to the processing
     /// queue, so the queue never reads a property the main actor is writing.
     /// This is the confinement TD-009 exists about, applied to a new callback
@@ -238,7 +234,7 @@ nonisolated final class AudioRecorder: AudioFileWriting, @unchecked Sendable {
                     continuation.resume(returning: false)
                     return
                 }
-                continuation.resume(returning: file.discardUnfinishedFile(ofAtMost: Self.emptyFileLimit))
+                continuation.resume(returning: file.discardUnfinishedFile(ofAtMost: RecordingDrag.emptyFileLimit))
             }
         }
         Log.recorder.info("The take got no audio; its file was \(removed ? "removed" : "left in place", privacy: .public)")

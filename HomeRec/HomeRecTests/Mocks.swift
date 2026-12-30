@@ -378,6 +378,8 @@ final class MockRecordingControlling: RecordingControlling {
     private(set) var recordingURL: URL?
     var recordingFile: RecordingDrag? { recordingURL.flatMap(RecordingDrag.init(url:)) }
 
+    var failedStartKeptSound = false
+
     private(set) var startCount = 0
     private(set) var stopCount = 0
     private(set) var finalizeCount = 0
@@ -410,9 +412,9 @@ final class MockRecordingControlling: RecordingControlling {
         startCount += 1
         lastStartFormat = format
         await onStart?()
+        guard mayGoOn() else { throw ToldNotToGoOn() }
         if let startError { throw startError }
         isRecording = true
-        guard mayGoOn() else { throw ToldNotToGoOn() }
         recordingURL = fileURL
         return fileURL
     }
