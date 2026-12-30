@@ -161,7 +161,7 @@ nonisolated struct StemsInstalledModel: Equatable, Sendable {
     init?(_ receipt: ModelReceipt) {
         guard let name = receipt.displayName, !name.isEmpty,
               let publisher = receipt.publisher, !publisher.isEmpty,
-              let termsURL = receipt.termsURL, termsURL.scheme?.lowercased() == "https" else { return nil }
+              let termsURL = receipt.termsURL, ModelLicence.canOpen(termsURL) else { return nil }
         credit = StemsCopy.credit(model: name, publisher: publisher)
         self.termsURL = termsURL
     }
@@ -710,21 +710,16 @@ final class StemsStatusModel {
     /// The licence link of the terms, in the user's browser. The question stays
     /// open for the user to come back to.
     func openTerms() {
-        guard let step, case .terms(let entry) = step.kind, openPage(entry.licence.url) else { return }
-        // The window stays open behind the browser, and has no close to outlive.
+        guard let step, case .terms(let entry) = step.kind, ModelLicence.canOpen(entry.licence.url) else { return }
+        // The browser can close Settings before openURL returns. The window stays open.
         if step.place == .settings { self.step?.outlivesNextClose = true }
+        openURL(entry.licence.url)
     }
 
     /// "Terms", beside the name of the model in use.
     func openInstalledTerms() {
-        if let installedModel { _ = openPage(installedModel.termsURL) }
-    }
-
-    /// Only a web page that can't be tampered with on the way.
-    private func openPage(_ url: URL) -> Bool {
-        guard url.scheme?.lowercased() == "https" else { return false }
-        openURL(url)
-        return true
+        // StemsInstalledModel validates the address before offering the link.
+        if let installedModel { openURL(installedModel.termsURL) }
     }
 
     /// The preference is stored only once a download has begun, or waits for a

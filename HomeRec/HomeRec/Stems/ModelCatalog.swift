@@ -54,6 +54,11 @@ nonisolated struct ModelLicence: Codable, Equatable, Hashable, Sendable {
     /// in the sentence does not re-ask everyone, while a real change in the
     /// terms always does.
     let termsHash: String
+
+    /// An HTTPS scheme alone also accepts addresses like “https:terms”.
+    static func canOpen(_ url: URL) -> Bool {
+        url.scheme?.lowercased() == "https" && url.host()?.isEmpty == false
+    }
 }
 
 /// One downloadable model, pinned in the app.
@@ -190,7 +195,7 @@ nonisolated struct ModelCatalog: Equatable, Sendable {
                 problems.append("\(ref): licence statement says \"stated by\"")
             }
             if entry.licence.termsHash.isEmpty { problems.append("\(ref): terms hash is empty") }
-            if entry.licence.url.scheme?.lowercased() != "https" { problems.append("\(ref): licence URL is not https") }
+            if !ModelLicence.canOpen(entry.licence.url) { problems.append("\(ref): licence URL is not https") }
             if entry.publisher.isEmpty { problems.append("\(ref): publisher is empty") }
             if entry.trainingData.isEmpty { problems.append("\(ref): training data is empty") }
         }

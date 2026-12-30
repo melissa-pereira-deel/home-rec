@@ -176,9 +176,14 @@ final class StemsSettingsRig {
         var isOn = false
         var isQuitting = false
         var preferenceWrites: [Bool] = []
-        var openedURLs: [URL] = []
+        var onOpenURL: (() -> Void)?
+        var openedURLs: [URL] = [] { didSet { onOpenURL?() } }
     }
 
+    var onOpenURL: (() -> Void)? {
+        get { answers.onOpenURL }
+        set { answers.onOpenURL = newValue }
+    }
     var openedURLs: [URL] { answers.openedURLs }
     var isOn: Bool { answers.isOn }
     /// What the recorder says once Quit has begun to close its file.
