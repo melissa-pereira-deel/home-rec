@@ -64,10 +64,19 @@ struct StemsModelStripMotionTests {
         let before = shown.render()
         var places: Set<CGFloat> = []
         let hasTravelled = try await failAndTurnOff(rig) {
-            for (y, picture) in await frames({ (shown.strip?.frame.minY, shown.render()) }) {
-                if let y { places.insert(y) }
-                #expect(picture.isSame(as: before, above: 414), "something else moved with it")
-            }
+            // A full 2x render and twenty main-actor yields can use up the
+            // entire slide on a busy Mac. Sample geometry immediately and
+            // between pictures, keeping the pixel check throughout the slide.
+            let end = ContinuousClock.now + Self.longest
+            var nextPicture = ContinuousClock.now
+            repeat {
+                if let strip = shown.strip { places.insert(strip.frame.minY) }
+                if ContinuousClock.now >= nextPicture {
+                    #expect(shown.render().isSame(as: before, above: 414), "something else moved with it")
+                    nextPicture = ContinuousClock.now + .milliseconds(40)
+                }
+                try await Task.sleep(for: .milliseconds(5))
+            } while ContinuousClock.now < end
             return places.count > 1
         }
         let atRest = try #require(places.min())
