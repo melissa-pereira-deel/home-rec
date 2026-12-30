@@ -26,11 +26,13 @@
 import Foundation
 import AVFoundation
 
-enum AudioFileRecoveryError: Error, LocalizedError, Equatable {
+nonisolated enum AudioFileRecoveryError: Error, LocalizedError, Equatable {
     case unreadable
     case notRepairable
     case repairFailed
     case recordingChanged
+    /// Not one piece of it can be decoded, so no header would make it play.
+    case noPlayableAudio
 
     var errorDescription: String? {
         switch self {
@@ -39,6 +41,7 @@ enum AudioFileRecoveryError: Error, LocalizedError, Equatable {
         case .repairFailed:   return "The recording couldn't be repaired"
         case .recordingChanged:
             return "This recording changed since it was listed. The list has been refreshed."
+        case .noPlayableAudio: return "No playable audio was found in this recording"
         }
     }
 
@@ -48,13 +51,14 @@ enum AudioFileRecoveryError: Error, LocalizedError, Equatable {
         case .notRepairable:  return "Recordings shorter than about a tenth of a second contain no audio to recover"
         case .repairFailed:   return "Check that there is enough free disk space, then try again"
         case .recordingChanged: return nil
+        case .noPlayableAudio: return "The file has not been changed"
         }
     }
 }
 
 /// Type-level, because detection happens with no encoder instance — the file is
 /// found on disk long after the process that wrote it died.
-protocol AudioFileRecovering {
+nonisolated protocol AudioFileRecovering {
     /// True when the file was never finalized (crash / force-quit).
     static func isUnfinalized(at url: URL) throws -> Bool
 
@@ -62,13 +66,26 @@ protocol AudioFileRecovering {
     /// unfinalized *and* beyond saving — a FLAC with no encoded packet, say.
     static func isRepairable(at url: URL) throws -> Bool
 
-    /// Make the file playable, in place. Must be atomic: a crash mid-repair
-    /// leaves either the original or a valid repaired file, never a hybrid.
-    /// Return the identity to remember if the repaired file is still present.
-    static func repair(at url: URL, expectedIdentity: FileIdentity) throws -> FileIdentity?
+    /// Make a playable copy of the file, if it needs one. Runs off the main
+    /// actor and only reads the file: `RepairJob.install` replaces it later.
+    static func prepareRepair(_ job: RepairJob) throws -> RepairJob.Outcome
 }
 
-extension AudioFileRecovering {
+nonisolated extension AudioFileRecovering {
+    /// The whole repair in one call, for a caller that may wait for all of it.
+    /// The Recover Recordings window does its two halves apart.
+    ///
+    /// Atomic: a crash midway leaves either the original or a valid repaired
+    /// file, never a hybrid. Returns the identity to remember if the repaired
+    /// file is still present.
+    static func repair(at url: URL, expectedIdentity: FileIdentity) throws -> FileIdentity? {
+        guard let source = FileVersion(atPath: url.standardizedFileURL.path) else {
+            throw AudioFileRecoveryError.unreadable
+        }
+        let job = RepairJob(url: url, source: source)
+        return try job.install(job.prepare(with: Self.self), expectedIdentity: expectedIdentity)
+    }
+
     static func repair(at url: URL) throws {
         guard let identity = FileIdentity(atPath: url.standardizedFileURL.path) else {
             throw AudioFileRecoveryError.unreadable
@@ -79,7 +96,7 @@ extension AudioFileRecovering {
 
 // MARK: - Shared helpers
 
-private enum RecoveryIO {
+nonisolated enum RecoveryIO {
     static func size(of url: URL) throws -> Int {
         guard let n = try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int else {
             throw AudioFileRecoveryError.unreadable
@@ -97,33 +114,15 @@ private enum RecoveryIO {
         return (try? handle.read(upToCount: count)) ?? Data()
     }
 
-    /// Copy → mutate → atomic replace. `replaceItemAt` is atomic on the same
-    /// volume, so an interrupted repair can never leave a half-patched take.
-    static func atomicallyPatch(
-        _ url: URL,
-        expectedIdentity: FileIdentity,
-        _ mutate: (inout Data) throws -> Void
-    ) throws -> FileIdentity? {
-        guard var bytes = try? Data(contentsOf: url) else {
-            throw AudioFileRecoveryError.unreadable
-        }
-        try mutate(&bytes)
-
-        let temp = url.deletingLastPathComponent()
-            .appendingPathComponent(".homerec-repair-\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: temp) }
-        do {
-            try bytes.write(to: temp, options: .atomic)
-        } catch {
-            throw AudioFileRecoveryError.repairFailed
-        }
-        return try replace(url, with: temp, expectedIdentity: expectedIdentity)
-    }
-
-    static func replace(_ url: URL, with temp: URL, expectedIdentity: FileIdentity) throws -> FileIdentity? {
+    /// `replaceItemAt` is one move within a volume, so an interrupted repair can
+    /// never leave a half-patched take. (APFS swaps the two files and then
+    /// deletes the old one; HFS+, exFAT and FAT32 rename the copy over it.)
+    ///
+    /// `source` is compared last, right before the move.
+    static func replace(_ url: URL, with temp: URL, source: FileVersion, expectedIdentity: FileIdentity) throws -> FileIdentity? {
         let staged = FileIdentity(atPath: temp.path)
         let path = url.standardizedFileURL.path
-        guard FileIdentity(atPath: path) == expectedIdentity else {
+        guard FileIdentity(atPath: path) == expectedIdentity, FileVersion(atPath: path) == source else {
             throw AudioFileRecoveryError.recordingChanged
         }
         do {
@@ -148,7 +147,7 @@ private enum RecoveryIO {
 
 // MARK: - WAV
 
-extension WAVWriter: AudioFileRecovering {
+nonisolated extension WAVWriter: AudioFileRecovering {
 
     /// The 44-byte canonical header this writer emits.
     static let headerByteCount = 44
@@ -185,19 +184,18 @@ extension WAVWriter: AudioFileRecovering {
     /// file holding the first ~6 hours beats an unreadable one holding
     /// everything.
     ///
-    /// Split out from `repair` so the boundary is testable without a 4 GiB
-    /// fixture — `RecoveryIO.atomicallyPatch` reads the whole file into memory,
-    /// so one could not be used here anyway.
+    /// Split out from `prepareRepair` so the boundary is testable without a
+    /// 4 GiB fixture.
     static func repairableDataSize(totalBytes: Int) -> UInt32 {
         let payload = UInt64(max(0, totalBytes - headerByteCount))
         return UInt32(min(payload, UInt64(WAVWriter.maximumDataBytes)))
     }
 
-
-    static func repair(at url: URL, expectedIdentity: FileIdentity) throws -> FileIdentity? {
-        try RecoveryIO.atomicallyPatch(url, expectedIdentity: expectedIdentity) { bytes in
-            guard bytes.count > headerByteCount else { throw AudioFileRecoveryError.notRepairable }
-            let dataSize = Self.repairableDataSize(totalBytes: bytes.count)
+    static func prepareRepair(_ job: RepairJob) throws -> RepairJob.Outcome {
+        guard let total = try? RecoveryIO.size(of: job.url) else { throw AudioFileRecoveryError.unreadable }
+        guard total > headerByteCount else { throw AudioFileRecoveryError.notRepairable }
+        let dataSize = repairableDataSize(totalBytes: total)
+        let copy = try job.copy(headerBytes: headerByteCount) { bytes in
             func put(_ value: UInt32, at offset: Int) {
                 bytes[offset]     = UInt8(value & 0xFF)
                 bytes[offset + 1] = UInt8((value >> 8) & 0xFF)
@@ -209,12 +207,15 @@ extension WAVWriter: AudioFileRecovering {
             put(dataSize + 36, at: 4)    // RIFF chunk size
             put(dataSize, at: 40)        // data chunk size
         }
+        defer { try? copy.close() }
+        try job.finish(copy)
+        return .replaceWithCopy
     }
 }
 
 // MARK: - M4A
 
-extension M4AEncoder: AudioFileRecovering {
+nonisolated extension M4AEncoder: AudioFileRecovering {
 
     /// Walk the top-level box list. `moof` (movie fragment) appears only in a file
     /// whose `finishWriting()` never ran — see the header note.
@@ -259,19 +260,13 @@ extension M4AEncoder: AudioFileRecovering {
         try isUnfinalized(at: url)
     }
 
-    static func repair(at url: URL, expectedIdentity: FileIdentity) throws -> FileIdentity? {
-        // The existing fragments already play. Confirm which file was handled.
-        guard let identity = FileIdentity(atPath: url.standardizedFileURL.path),
-              identity == expectedIdentity else {
-            throw AudioFileRecoveryError.recordingChanged
-        }
-        return identity
-    }
+    /// The existing fragments already play.
+    static func prepareRepair(_ job: RepairJob) throws -> RepairJob.Outcome { .keepAsItIs }
 }
 
 // MARK: - FLAC
 
-extension FLACEncoder: AudioFileRecovering {
+nonisolated extension FLACEncoder: AudioFileRecovering {
 
     /// `fLaC` magic (4) + metadata block header (4) + STREAMINFO body (34).
     private static let streamInfoRange = 4..<42
@@ -355,54 +350,49 @@ extension FLACEncoder: AudioFileRecovering {
     /// file that decodes perfectly but reports **0:00** everywhere, and a recovery
     /// feature that hands back a take showing zero duration undermines the exact
     /// trust it exists to create.
-    private static func countFrames(at url: URL) -> UInt64? {
-        guard let file = try? AVAudioFile(forReading: url),
+    ///
+    /// Throws only when the repair was given up.
+    private static func countFrames(for job: RepairJob) throws -> UInt64? {
+        guard let file = try? AVAudioFile(forReading: job.temporaryURL),
               let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat,
                                             frameCapacity: FLACEncoder.minimumEncodableFrames)
         else { return nil }
         var total: UInt64 = 0
         while true {
-            do { try file.read(into: buffer) } catch { break }
+            // The last packet of a take cut short is usually incomplete.
+            guard (try? autoreleasepool { try file.read(into: buffer) }) != nil else { break }
             if buffer.frameLength == 0 { break }
             total += UInt64(buffer.frameLength)
+            try job.reach(.counted(total))
         }
         return total > 0 ? total : nil
     }
 
-    static func repair(at url: URL, expectedIdentity: FileIdentity) throws -> FileIdentity? {
-        guard try isRepairable(at: url) else { throw AudioFileRecoveryError.notRepairable }
-        guard var bytes = try? Data(contentsOf: url) else {
-            throw AudioFileRecoveryError.unreadable
-        }
+    static func prepareRepair(_ job: RepairJob) throws -> RepairJob.Outcome {
+        guard let repairable = try? isRepairable(at: job.url) else { throw AudioFileRecoveryError.unreadable }
+        guard repairable else { throw AudioFileRecoveryError.notRepairable }
 
-        let temp = url.deletingLastPathComponent()
-            .appendingPathComponent(".homerec-repair-\(UUID().uuidString)")
-        guard bytes.count >= streamInfoRange.upperBound else {
-            throw AudioFileRecoveryError.unreadable
+        // Pass 1: a valid header with an unknown length, enough to decode.
+        var header = Data()
+        let copy = try job.copy(headerBytes: streamInfoRange.upperBound) {
+            patchStreamInfo(&$0, totalSamples: 0)
+            header = $0
         }
-        defer { try? FileManager.default.removeItem(at: temp) }
-        do {
-            let hadBlankHeader = bytes[streamInfoRange].allSatisfy { $0 == 0 }
-            // Pass 1: a valid header with an unknown length — enough to decode.
-            patchStreamInfo(&bytes, totalSamples: 0)
-            try bytes.write(to: temp, options: .atomic)
+        defer { try? copy.close() }
 
-            // Pass 2: stamp the real length. Only a blank crash header benefits
-            // from pass 1 alone. A full disk may have left less than one frame,
-            // in which case another unknown-length header would repair nothing.
-            if let frames = countFrames(at: temp) {
-                patchStreamInfo(&bytes, totalSamples: frames)
-                // In place: a second copy may not fit on a drive that filled up.
-                let handle = try FileHandle(forWritingTo: temp)
-                defer { try? handle.close() }
-                try handle.write(contentsOf: bytes.prefix(streamInfoRange.upperBound))
-                try handle.synchronize()
-            } else if !hadBlankHeader {
-                throw AudioFileRecoveryError.repairFailed
-            }
-        } catch {
-            throw AudioFileRecoveryError.repairFailed
+        // Pass 2: stamp the real length. Without one there is no sound to give
+        // back: a full disk can leave less than one frame, and another
+        // unknown-length header would only make the row go away.
+        guard let frames = try countFrames(for: job) else {
+            // The drive may have gone instead, and then nothing is known.
+            guard FileVersion(atPath: job.temporaryURL.path) != nil else { throw AudioFileRecoveryError.repairFailed }
+            throw AudioFileRecoveryError.noPlayableAudio
         }
-        return try RecoveryIO.replace(url, with: temp, expectedIdentity: expectedIdentity)
+        patchStreamInfo(&header, totalSamples: frames)
+        // In place: a second copy may not fit on a drive that filled up.
+        guard (try? copy.seek(toOffset: 0)) != nil else { throw AudioFileRecoveryError.repairFailed }
+        try RepairJob.append(header, to: copy)
+        try job.finish(copy)
+        return .replaceWithCopy
     }
 }
