@@ -94,7 +94,7 @@ struct AudioRecorderTests {
         func createFile(at url: URL, sampleRate: Double, channels: Int) throws {
             FileManager.default.createFile(atPath: url.path, contents: Data())
         }
-        func writeBuffer(_ buffer: AVAudioPCMBuffer) throws {}
+        func writeBuffer(_ buffer: AVAudioPCMBuffer) throws -> AVAudioFrameCount { buffer.frameLength }
         func finalize() throws {
             finalizeCount += 1
             throw Boom()
@@ -108,6 +108,7 @@ struct AudioRecorderTests {
 
         let recorder = AudioRecorder(encoderFactory: { _ in FailingFinalizeEncoder() })
         try recorder.startRecording(to: url, format: .wav)
+        recorder.processAudioSample(makePCMBuffer(frames: 64))
 
         await #expect(throws: FailingFinalizeEncoder.Boom.self) {
             try await recorder.stopRecording()
@@ -124,6 +125,7 @@ struct AudioRecorderTests {
 
         let recorder = AudioRecorder(encoderFactory: { _ in FailingFinalizeEncoder() })
         try recorder.startRecording(to: url, format: .wav)
+        recorder.processAudioSample(makePCMBuffer(frames: 64))
         #expect(recorder.recording)
 
         await #expect(throws: FailingFinalizeEncoder.Boom.self) {
