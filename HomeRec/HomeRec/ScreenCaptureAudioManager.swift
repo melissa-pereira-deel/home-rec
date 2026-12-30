@@ -71,35 +71,8 @@ class ScreenCaptureAudioManager: NSObject, AudioCapturing {
         qos: .userInitiated
     )
 
-    /// Where each normalised buffer goes.
-    ///
-    /// ⚠️ **Confined to `audioQueue`.** The sample handler reads it there; the
-    /// main actor writes it only inside `audioQueue.sync` (`prepareSession`,
-    /// `cleanup`). `nonisolated(unsafe)` because the compiler cannot express
-    /// queue confinement, not because the access is unordered. Writing it
-    /// directly from the main actor raced the handler — the Thread Sanitizer
-    /// tests in `ScreenCaptureAudioManagerTests` report exactly that.
-    nonisolated(unsafe) private var audioCallback: ((AVAudioPCMBuffer) -> Void)?
-
-    /// Forces every captured buffer to the canonical 48 kHz stereo format the
-    /// encoders are told to expect (BL-112).
-    ///
-    /// ⚠️ One normalizer per sample-handler queue — it holds a stateful
-    /// `AVAudioConverter`, which is declared Sendable but is not safe to drive
-    /// from two queues. This one belongs to the `.audio` handler queue. When
-    /// BL-130 adds a `.microphone` output it must either share that queue or get
-    /// its own normalizer; it must not share this one across queues.
-    ///
-    /// ⚠️ Confined to `audioQueue`, like `audioCallback`.
-    nonisolated(unsafe) private var audioNormalizer = AudioFormatNormalizer()
-
-    /// One-shot latches so a rejected buffer is reported once per session rather
-    /// than per buffer — this is the capture hot path (BL-150).
-    ///
-    /// ⚠️ Written and read on `audioQueue` only — the handler is their sole
-    /// user, so they need no `sync` from the main actor.
-    nonisolated(unsafe) private var hasLoggedConversionFailure = false
-    nonisolated(unsafe) private var hasLoggedNormalizeFailure = false
+    /// Receives the sound; one for the manager's lifetime.
+    private let receiver = CaptureReceiver()
 
     /// Called when the stream stops unexpectedly. See `AudioCapturing`.
     var onStreamError: (@MainActor (String) -> Void)?
@@ -113,7 +86,7 @@ class ScreenCaptureAudioManager: NSObject, AudioCapturing {
     /// - Throws: ScreenCaptureAudioError if setup fails, or `.appNotRunning` if `source`
     ///   is `.app` and no running app matches its bundle ID.
     func setupCapture(source: AudioSource, audioCallback: @escaping (AVAudioPCMBuffer) -> Void) async throws {
-        prepareSession(audioCallback: audioCallback)
+        let receiver = prepareSession(audioCallback: audioCallback)
 
         // Get available displays (and, for .app, running applications)
         let content = try await SCShareableContent.excludingDesktopWindows(
@@ -185,19 +158,7 @@ class ScreenCaptureAudioManager: NSObject, AudioCapturing {
             throw ScreenCaptureAudioError.streamCreationFailed
         }
 
-        // Add screen output (required even though we only want audio)
-        try stream.addStreamOutput(
-            self,
-            type: .screen,
-            sampleHandlerQueue: DispatchQueue(label: "com.mdebritto.homerec.screen.capture", qos: .userInitiated)
-        )
-
-        // Add audio output. `.microphone` shares `audioQueue`; see there.
-        try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: audioQueue)
-
-        if isMicSource {
-            try stream.addStreamOutput(self, type: .microphone, sampleHandlerQueue: audioQueue)
-        }
+        try connect(receiver, to: stream, source: source)
 
         Log.capture.debug("Capture stream configured (screen + audio handlers added)")
     }
@@ -211,13 +172,26 @@ class ScreenCaptureAudioManager: NSObject, AudioCapturing {
     /// Written on `audioQueue`, which the handler owns. A buffer still arriving
     /// from the previous take either runs before this and goes to the old
     /// callback, or after it and goes to the new one; never half of each.
-    func prepareSession(audioCallback: @escaping (AVAudioPCMBuffer) -> Void) {
-        audioQueue.sync {
-            self.audioCallback = audioCallback
-            // Fresh converter state per session: this manager outlives a single
-            // recording, and a converter carrying the previous take's resampler
-            // state would start the next one mid-phase.
-            self.audioNormalizer = AudioFormatNormalizer()
+    func prepareSession(audioCallback: @escaping (AVAudioPCMBuffer) -> Void) -> CaptureReceiver {
+        audioQueue.sync { receiver.begin(audioCallback) }
+        return receiver
+    }
+
+    /// Connects `receiver` to `stream` for what `source` needs. Takes the stream
+    /// so that a test can pass one that never captures.
+    func connect(_ receiver: CaptureReceiver, to stream: SCStream, source: AudioSource) throws {
+        // Add screen output (required even though we only want audio)
+        try stream.addStreamOutput(
+            receiver,
+            type: .screen,
+            sampleHandlerQueue: DispatchQueue(label: "com.mdebritto.homerec.screen.capture", qos: .userInitiated)
+        )
+
+        // Add audio output. `.microphone` shares `audioQueue`; see there.
+        try stream.addStreamOutput(receiver, type: .audio, sampleHandlerQueue: audioQueue)
+
+        if case .mic = source {
+            try stream.addStreamOutput(receiver, type: .microphone, sampleHandlerQueue: audioQueue)
         }
     }
 
@@ -255,7 +229,7 @@ class ScreenCaptureAudioManager: NSObject, AudioCapturing {
     func cleanup() async {
         try? await stopCapture()
         stream = nil
-        audioQueue.sync { audioCallback = nil }
+        audioQueue.sync { receiver.close() }
     }
 
     var capturing: Bool {
@@ -294,14 +268,35 @@ extension ScreenCaptureAudioManager: SCStreamDelegate {
     }
 }
 
-// MARK: - SCStreamOutput
+// MARK: - CaptureReceiver
 
-extension ScreenCaptureAudioManager: SCStreamOutput {
+nonisolated final class CaptureReceiver: NSObject, SCStreamOutput, @unchecked Sendable {
+
+    /// Where each normalised buffer goes.
+    private var audioCallback: ((AVAudioPCMBuffer) -> Void)?
+
+    /// Forces every captured buffer to the canonical 48 kHz stereo format the
+    /// encoders are told to expect (BL-112).
+    private var audioNormalizer = AudioFormatNormalizer()
+
+    /// One-shot latches so a rejected buffer is reported once per session rather
+    /// than per buffer — this is the capture hot path (BL-150).
+    private(set) var hasLoggedConversionFailure = false
+    private(set) var hasLoggedNormalizeFailure = false
+
+    func begin(_ callback: @escaping (AVAudioPCMBuffer) -> Void) {
+        audioCallback = callback
+        audioNormalizer = AudioFormatNormalizer()
+    }
+
+    func close() {
+        audioCallback = nil
+    }
 
     /// Called on `audioQueue` (and the screen queue, for `.screen`), never on
     /// the main actor, whatever the SDK's unannotated protocol lets the
     /// compiler assume.
-    nonisolated func stream(
+    func stream(
         _ stream: SCStream,
         didOutputSampleBuffer sampleBuffer: CMSampleBuffer,
         of type: SCStreamOutputType
@@ -312,7 +307,7 @@ extension ScreenCaptureAudioManager: SCStreamOutput {
     /// The handler's work, without the `SCStream` argument, which a test cannot
     /// build: constructing one needs a display from `SCShareableContent`.
     /// Production reaches it only through the delegate method above.
-    nonisolated func processSample(_ sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
+    func processSample(_ sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
         // Ignore video samples (we only need audio). No logging here: this
         // fires per audio buffer on the capture queue — the hot path.
         //

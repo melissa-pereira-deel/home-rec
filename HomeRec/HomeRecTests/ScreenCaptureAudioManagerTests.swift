@@ -8,8 +8,8 @@
 //
 //  No `SCStream` is built. Doing so needs a display from `SCShareableContent`,
 //  which needs Screen Recording permission (absent on CI) and can raise the
-//  system prompt on a developer's Mac. Buffers enter through `processSample`,
-//  the handler's body, on the manager's own `audioQueue`. What this cannot
+//  system prompt on a developer's Mac. Buffers enter through the receiver's
+//  `processSample`, the handler's body, on the manager's own `audioQueue`. What this cannot
 //  reach is ScreenCaptureKit's delivery itself, and `didStopWithError`.
 //
 
@@ -35,10 +35,10 @@ struct ScreenCaptureAudioManagerTests {
     }
 
     /// Hands `count` buffers to the handler on its real queue, without waiting.
-    private func feed(_ manager: ScreenCaptureAudioManager, _ count: Int, of type: SCStreamOutputType = .audio) {
+    private func feed(_ receiver: CaptureReceiver, on manager: ScreenCaptureAudioManager, _ count: Int, of type: SCStreamOutputType = .audio) {
         let sample = buffer()
         for _ in 0..<count {
-            manager.audioQueue.async { manager.processSample(sample, of: type) }
+            manager.audioQueue.async { receiver.processSample(sample, of: type) }
         }
     }
 
@@ -50,17 +50,17 @@ struct ScreenCaptureAudioManagerTests {
     func teardownWhileBuffersFlow() async {
         let manager = ScreenCaptureAudioManager()
         let delivered = Tally()
-        manager.prepareSession { _ in delivered.count += 1 }
+        let receiver = manager.prepareSession { _ in delivered.count += 1 }
 
         // In flight on the capture queue while the main actor tears down,
         // with nothing ordering the two: the overlap a stop really has.
-        feed(manager, 200)
+        feed(receiver, on: manager, 200)
         await manager.cleanup()
         flush(manager)
         let atTeardown = manager.audioQueue.sync { delivered.count }
         #expect(atTeardown <= 200)
 
-        feed(manager, 10)
+        feed(receiver, on: manager, 10)
         flush(manager)
         #expect(manager.audioQueue.sync { delivered.count } == atTeardown,
                 "a buffer after cleanup reached the session's callback")
@@ -71,16 +71,16 @@ struct ScreenCaptureAudioManagerTests {
         let manager = ScreenCaptureAudioManager()
         let first = Tally()
         let second = Tally()
-        manager.prepareSession { _ in first.count += 1 }
+        let receiver = manager.prepareSession { _ in first.count += 1 }
 
         // The previous take's buffers are still arriving as the next is set up.
-        feed(manager, 200)
-        manager.prepareSession { _ in second.count += 1 }
+        feed(receiver, on: manager, 200)
+        let next = manager.prepareSession { _ in second.count += 1 }
         flush(manager)
         let firstAtSwitch = manager.audioQueue.sync { first.count }
         let secondAtSwitch = manager.audioQueue.sync { second.count }
 
-        feed(manager, 10)
+        feed(next, on: manager, 10)
         flush(manager)
         #expect(manager.audioQueue.sync { first.count } == firstAtSwitch,
                 "the previous session kept receiving the new session's buffers")
@@ -92,9 +92,9 @@ struct ScreenCaptureAudioManagerTests {
     func screenSamplesIgnored() async {
         let manager = ScreenCaptureAudioManager()
         let delivered = Tally()
-        manager.prepareSession { _ in delivered.count += 1 }
+        let receiver = manager.prepareSession { _ in delivered.count += 1 }
 
-        feed(manager, 5, of: .screen)
+        feed(receiver, on: manager, 5, of: .screen)
         flush(manager)
 
         #expect(manager.audioQueue.sync { delivered.count } == 0)
@@ -105,14 +105,14 @@ struct ScreenCaptureAudioManagerTests {
     func rejectedBufferDropped() async {
         let manager = ScreenCaptureAudioManager()
         let delivered = Tally()
-        manager.prepareSession { _ in delivered.count += 1 }
+        let receiver = manager.prepareSession { _ in delivered.count += 1 }
 
         let empty = buffer(frames: 0)
-        manager.audioQueue.async { manager.processSample(empty, of: .audio) }
+        manager.audioQueue.async { receiver.processSample(empty, of: .audio) }
         flush(manager)
         #expect(manager.audioQueue.sync { delivered.count } == 0)
 
-        feed(manager, 1)
+        feed(receiver, on: manager, 1)
         flush(manager)
         #expect(manager.audioQueue.sync { delivered.count } == 1)
         await manager.cleanup()
