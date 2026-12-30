@@ -2,8 +2,8 @@
 //  ModelLocalArchiveTests.swift
 //  HomeRecTests
 //
-//  The developer's way in: a converted model from a file, with the shipped
-//  (empty) catalog and no network. Same path, same checks, its own id.
+//  The developer's way in: a converted model from a file, with an empty
+//  catalog and no network. Same path, same checks, its own id.
 //
 
 import CoreML
@@ -23,7 +23,7 @@ struct ModelLocalArchiveTests {
 
     private func rig() async throws -> ModelInstallRig {
         let rig = try ModelInstallRig()
-        await rig.relaunch(catalog: .shipped)
+        await rig.relaunch(catalog: ModelCatalog(entries: []))
         return rig
     }
 
@@ -50,7 +50,7 @@ struct ModelLocalArchiveTests {
         #expect(rig.names("local/\(version)") == ["model.mlpackage", "model.mlmodelc", "receipt.json"])
         #expect(FileManager.default.fileExists(atPath: local.url.path), "the developer's file was moved")
 
-        await rig.relaunch(catalog: .shipped)
+        await rig.relaunch(catalog: ModelCatalog(entries: []))
         #expect(rig.manager.state == .installed(version: version))
     }
 
@@ -108,7 +108,7 @@ struct ModelLocalArchiveTests {
         #expect(rig.spy.compileCount == 1)
 
         // Also before the store has been read.
-        let next = rig.makeManager(catalog: .shipped)
+        let next = rig.makeManager(catalog: ModelCatalog(entries: []))
         #expect(next.installLocalArchive(local))
         await rig.launch(next)
         await settle()
@@ -119,7 +119,7 @@ struct ModelLocalArchiveTests {
     @Test func oneAskedForBeforeLaunchRunsOnceTheStoreIsRead() async throws {
         let rig = try ModelInstallRig()
         defer { rig.cleanup() }
-        let manager = rig.makeManager(catalog: .shipped)
+        let manager = rig.makeManager(catalog: ModelCatalog(entries: []))
         #expect(manager.installLocalArchive(try archive("gains")))
         await settle()
         #expect(rig.spy.compileCount == 0)
