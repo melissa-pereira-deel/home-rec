@@ -200,6 +200,29 @@ struct AudioFileRecoveryTests {
         }
     }
 
+    @Test("A full drive that left only part of the first FLAC frame cannot yield a successful repair")
+    func incompleteFirstFLACFrame() async throws {
+        let dir = tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = try await makePair(.flac, in: dir).finalized
+        var data = try Data(contentsOf: url)
+        data[21] &= 0xF0
+        data.replaceSubrange(22..<26, with: [0, 0, 0, 0])
+        // Leave one byte after the VORBIS_COMMENT block.
+        let commentBytes = (Int(data[43]) << 16) | (Int(data[44]) << 8) | Int(data[45])
+        data.removeSubrange((46 + commentBytes + 1)...)
+        try data.write(to: url)
+
+        let model = RecoveryViewModel(scanner: RecoveryScanner(saveLocation: MockSaveLocationProviding(directory: dir)))
+        model.refresh()
+        let target = try #require(model.recordings.first { $0.url.lastPathComponent == url.lastPathComponent })
+        model.recover(target)
+        #expect(model.errorMessage != nil)
+        #expect(try Data(contentsOf: url) == data)
+        model.refresh()
+        #expect(model.recordings.contains { $0.identity == target.identity })
+    }
+
     // MARK: - Not-repairable edge
 
     /// Measured: `AVAudioFile` buffers the FLAC **header** as well as the audio, so
