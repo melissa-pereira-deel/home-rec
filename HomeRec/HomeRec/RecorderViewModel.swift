@@ -729,6 +729,8 @@ class RecorderViewModel: ObservableObject {
             guard let self, !Task.isCancelled else { return }
             isStartStuck = true
             announce("\(statusText). \(Self.stuckStartMessage)")
+            // It says that nothing records and to quit, so make both true and safe.
+            await controller.giveUpStart()
         }
         defer {
             watch.cancel()

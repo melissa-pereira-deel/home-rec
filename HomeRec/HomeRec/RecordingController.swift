@@ -106,13 +106,56 @@ class RecordingController: RecordingControlling {
             try await captureManager.startCapture()
             // Nothing may suspend from here to the return: see the protocol.
             guard mayGoOn() else { throw RecordingControllerError.startedTooLate }
+            self.session?.hasBegun = true
         } catch {
-            await rollbackFailedStart(fileURL: fileURL)
+            await rollbackFailedStart()
             throw error
         }
 
         Log.recorder.info("Recording started")
         return fileURL
+    }
+
+    func giveUpStart() async {
+        guard let given = session, !given.hasBegun else { return }
+        await captureManager.endDelivery()
+        // The start can have ended meanwhile, and the next one begun.
+        guard session?.id == given.id else { return }
+        _ = await closeFailedStart()
+    }
+
+    /// Finish the file of this start: removed if it is empty, playable if not.
+    /// Once only, whoever asks first; the other waits for the same close. Not
+    /// before `endDelivery()`, or sound that had already arrived is lost.
+    private func closeFailedStart() async -> Bool {
+        if let closing = session?.failedStartClose { return await closing.value }
+        // The file as the encoder made it: later there may be another at its path.
+        let file = session?.file
+        let audioRecorder = audioRecorder
+        let closing = Task { @MainActor in
+            var maySoundBeIn = true
+            do {
+                try await audioRecorder.stopRecording()
+            } catch let empty as NoAudioCaptured {
+                // A write that failed may still have stored a part.
+                maySoundBeIn = empty.writeFailure != nil
+            } catch {
+                // It could not be closed, which says nothing about what it holds.
+            }
+            guard let file else { return false }
+            return await !Self.removeIfEmpty(file) && maySoundBeIn
+        }
+        session?.failedStartClose = closing
+        return await closing.value
+    }
+
+    /// Away from the main actor, which must not wait for a disk.
+    private nonisolated static func removeIfEmpty(_ file: RecordingDrag) async -> Bool {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(returning: file.discardUnfinishedFile(ofAtMost: RecordingDrag.emptyFileLimit))
+            }
+        }
     }
 
     /// Route everything the layers below report through a check that it comes
@@ -218,23 +261,15 @@ class RecordingController: RecordingControlling {
     /// Finalizing instead of deleting does not help: it rewrites the same 44
     /// bytes. FLAC and M4A orphans are skipped by the scanner but still litter
     /// the save folder with unopenable files.
-    private func rollbackFailedStart(fileURL: URL) async {
+    private func rollbackFailedStart() async {
+        // First, and not left to `cleanup`: that waits for the capture to stop,
+        // which macOS may never report, with sound still arriving.
+        await captureManager.endDelivery()
         await captureManager.cleanup()
-        var maySoundBeIn = true
-        do {
-            try await audioRecorder.stopRecording()
-        } catch let empty as NoAudioCaptured {
-            // A write that failed may still have stored a part.
-            maySoundBeIn = empty.writeFailure != nil
-        } catch {
-            // It could not be closed, which says nothing about what it holds.
-        }
+        let hasSound = await closeFailedStart()
         audioRecorder.onWaveformData = nil
-        if let file = session?.file, file.url == fileURL,
-           !file.discardUnfinishedFile(ofAtMost: RecordingDrag.emptyFileLimit) {
-            // Not there any more, or not ours: then there is nothing to tell.
-            failedStartKeptSound = maySoundBeIn && file.isAtOriginalPath
-        }
+        // Not there any more, or not ours: then there is nothing to tell.
+        failedStartKeptSound = hasSound && session?.file?.isAtOriginalPath == true
         session = nil
         Log.recorder.error("Recording start failed; rolled back")
     }

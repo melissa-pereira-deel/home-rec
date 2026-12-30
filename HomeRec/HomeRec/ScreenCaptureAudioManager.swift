@@ -243,6 +243,19 @@ class ScreenCaptureAudioManager: NSObject, AudioCapturing {
         isCapturing = false
     }
 
+    /// Not `closeReceiver()`, whose `sync` would freeze the app if macOS were
+    /// keeping `audioQueue` busy, and this is for when macOS does not answer. The
+    /// receiver stays with this manager until `cleanup`.
+    func endDelivery() async {
+        guard let receiver else { return }
+        await withCheckedContinuation { continuation in
+            audioQueue.async {
+                receiver.close()
+                continuation.resume()
+            }
+        }
+    }
+
     /// Clean up resources
     ///
     /// The receiver is closed on `audioQueue`, so once this returns no buffer

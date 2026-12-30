@@ -139,8 +139,8 @@ struct StuckStartTests {
         try await expectNextTakeRecords(app)
     }
 
-    /// The capture is on by the time a late start reports it. What becomes of
-    /// that sound is `FailedStartSoundTests`' business.
+    /// The capture is on by the time a late start reports it. Sound from before
+    /// the limit stays; what comes after it is not let in.
     @Test("Capture that comes on late, with sound, is turned off again", arguments: AudioFormat.available, sources)
     func lateSuccessWithSound(format: AudioFormat, source: AudioSource) async throws {
         let app = try App(source: source)
@@ -152,14 +152,20 @@ struct StuckStartTests {
         app.viewModel.setFormat(format)
         let start = Task { await app.viewModel.startRecording() }
         await waitUntil("the start to be held") { gate.isWaiting }
+        let url = try #require(app.controller.recordingURL)
+        for _ in 0..<20 { app.play() }
         await passTheLimit(app)
-        app.play()
+        for _ in 0..<200 { app.play() }
         gate.release()
         await start.value
 
+        let length = try AVAudioFile(forReading: url).length
+        #expect(length > 15 * 1_024 && length < 25 * 1_024, "\(length) frames")
         #expect(app.viewModel.state != .recording)
         #expect(app.capture.cleanupCount == cleanups + 1)
-        #expect(app.messages.count == 1 && app.messages[0].hasPrefix(RecorderError.startFailed("").message))
+        #expect(app.messages == [
+            "\(RecorderError.startFailed("").message) The sound captured so far is in your save folder."
+        ])
         #expect(app.controller.recordingURL == nil)
         #expect(!app.recorder.recording)
         app.expectLastRecording(earlier)

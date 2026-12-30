@@ -9,4 +9,9 @@ struct RecordingSession: Sendable {
     /// The file reserved for this take, including while capture starts or stops.
     let fileURL: URL
     var file: RecordingDrag?
+    /// The user may have been told that it records, so nobody can give up on it.
+    var hasBegun = false
+    /// The one close of a start that failed or was given up on, and whether the
+    /// file then has sound in it. Both can ask for it, in either order (BL-199).
+    var failedStartClose: Task<Bool, Never>?
 }

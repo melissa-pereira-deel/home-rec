@@ -18,6 +18,10 @@ final class MockAudioCapturing: AudioCapturing {
     private(set) var startCount = 0
     private(set) var stopCount = 0
     private(set) var cleanupCount = 0
+    /// Buffers are taken and dropped from here on, as a closed receiver does.
+    private(set) var hasEndedDelivery = false
+    /// Suspends `endDelivery()` after it has taken effect.
+    var onEndDelivery: (() async -> Void)?
     /// The source passed to the most recent `setupCapture`, for assertions (BL-100).
     private(set) var lastSource: AudioSource?
     private var audioCallback: ((AVAudioPCMBuffer) -> Void)?
@@ -38,6 +42,7 @@ final class MockAudioCapturing: AudioCapturing {
         setupCount += 1
         lastSource = source
         self.audioCallback = audioCallback
+        hasEndedDelivery = false
         await onSetup?()
         if let setupError { throw setupError }
     }
@@ -58,11 +63,17 @@ final class MockAudioCapturing: AudioCapturing {
         capturing = false
     }
 
+    func endDelivery() async {
+        hasEndedDelivery = true
+        await onEndDelivery?()
+    }
+
     func cleanup() async {
         cleanupCount += 1
         await onCleanup?()
-        // The real one stops a stream that is still running.
+        // The real one stops a stream that is still running, then closes the receiver.
         capturing = false
+        hasEndedDelivery = true
     }
 
     /// Deliver a buffer the way a live stream would, through whatever callback
@@ -71,7 +82,7 @@ final class MockAudioCapturing: AudioCapturing {
     @discardableResult
     func simulateAudioBuffer(_ buffer: AVAudioPCMBuffer) -> Bool {
         guard let audioCallback else { return false }
-        audioCallback(buffer)
+        if !hasEndedDelivery { audioCallback(buffer) }
         return true
     }
 
@@ -407,6 +418,9 @@ final class MockRecordingControlling: RecordingControlling {
     var onStop: (() async -> Void)?
 
     struct ToldNotToGoOn: Error {}
+
+    private(set) var giveUpCount = 0
+    func giveUpStart() async { giveUpCount += 1 }
 
     func startRecording(format: AudioFormat, mayGoOn: @MainActor () -> Bool) async throws -> URL {
         startCount += 1

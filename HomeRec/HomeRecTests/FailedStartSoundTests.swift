@@ -4,8 +4,9 @@
 //
 //  macOS may deliver sound before it reports whether the capture started, and
 //  a start that fails then used to take that sound with it (BL-199). It stays
-//  now, and the message says so; an empty file still goes. Real encoders and
-//  real files; only the sound is fake.
+//  now, and the message says so; an empty file still goes. Sound that comes
+//  after the user was told that nothing records is not let in, see
+//  `GivenUpStartTests`. Real encoders and real files; only the sound is fake.
 //
 
 import AVFoundation
@@ -31,6 +32,7 @@ struct FailedStartSoundTests {
     }
 
     /// Run a start that fails after `sound` has arrived, and return its file's URL.
+    /// A late one goes on getting sound after the limit.
     private func failStart(
         _ failure: Failure, _ format: AudioFormat, in app: App, with error: any Error = Refused(),
         after sound: @escaping (URL) throws -> Void
@@ -47,11 +49,12 @@ struct FailedStartSoundTests {
         let start = Task { await app.viewModel.startRecording() }
         await waitUntil("the start to be timed") { gate.isWaiting && app.pollClock.longestWait == 30 }
         let url = try #require(app.controller.recordingURL)
+        try sound(url)
         if failure != .atOnce {
             app.pollClock.advance(by: 30)
             await waitUntil("the user to be told") { app.viewModel.isStartStuck }
+            for _ in 0..<50 { app.play() }
         }
-        try sound(url)
         gate.release()
         await start.value
         #expect(app.viewModel.state != .recording)
@@ -143,9 +146,6 @@ struct FailedStartSoundTests {
         #expect(FileManager.default.fileExists(atPath: url.path))
     }
 
-    @Test("Whatever the reason a start failed, the sound is mentioned")
-    func otherReasons() async throws {
-        let app = try App()
     /// A real WAV that stores its first buffer and then reports that it failed.
     private final class FailsAfterStoring: AudioFileEncoder {
         private let wav = WAVWriter()
@@ -171,6 +171,9 @@ struct FailedStartSoundTests {
         #expect(try AVAudioFile(forReading: url).length == 1_024)
     }
 
+    @Test("Whatever the reason a start failed, the sound is mentioned")
+    func otherReasons() async throws {
+        let app = try App()
         defer { app.remove() }
         let gone = AudioSourceError.micNotAvailable("usb-mic")
         _ = try await failStart(.atOnce, .wav, in: app, with: gone) { _ in app.play() }
