@@ -142,6 +142,15 @@ scripts/check-docs.sh --candidate "$VERSION" "$RC_DIR/HomeRec.dmg"
 
 ### 5. Merge, verify the merged tree, then tag
 
+If Stems ships, first see that the Privacy page online says so, because `--release`
+looks only after the tag is public. This prints `1`, then `0`:
+
+```bash
+PAGE=$(curl -fsSL https://homerec.app/privacy | sed 's/<[^>]*>/ /g' | tr -s '[:space:]' ' ')
+grep -ciF "only if you turn on Stems" <<< "$PAGE"
+grep -ciF "one kind of network request" <<< "$PAGE"
+```
+
 On `main`, run the same candidate check before tagging. It compares all tracked
 paths, including packaging assets and release notes, with the source recorded
 in the run log. Only the acceptance log is excluded. If the check reports a
@@ -290,6 +299,46 @@ scripts/stems/verify-model.sh https://address/of/the/model.aar
 
 It compares the size and the hash, and says in words what is wrong.
 
+### Switching Stems on
+
+For the one release that offers a model for the first time. These steps go around
+the per-release flow above.
+
+1. **Any time before: pin the model**, in a commit of its own. Write the entry into
+   `ModelCatalog.shipped`. `archiveBytes` and `archiveSHA256` come from
+   `stat -f %z` and `shasum -a 256` on the file. `installedBytes` is what the model
+   takes once it is installed: the unpacked `model.mlpackage` and the compiled
+   `model.mlmodelc` together. While `isShipping` is `false` the app does nothing with
+   the entry. `verify-model.sh` reads it, so pin first, then check the file and upload it.
+2. **Before the tag: put the new Privacy and Terms pages online.** `--release` reads the
+   Privacy page, but step 5 runs it after the tag has been pushed. No check reads the
+   Terms page.
+3. **Step 1 as it is written**, without a word about Stems.
+4. **One commit more, the last one on the release branch**, switches Stems on:
+
+   | File | Change | Without it |
+   |---|---|---|
+   | `StemsFeature.swift` | `isShipping = true` | The first test of `StemsFeatureTests` fails, once it is turned round |
+   | `StemsFeatureTests.swift` | Its first test expects `true`, and says why it stays so | That test fails |
+   | `ShippedModels.swift` | The line that `ShippedModelsTests` prints | That test fails |
+   | `README.md` | The sentence with "only if you turn on Stems", and how to use Stems | `check-docs.sh` fails for the sentence only |
+   | `SECURITY.md` | Two kinds of network request | `check-docs.sh` fails |
+   | `NOTICE` | The model, its publisher and its whole license | `check-docs.sh` fails for the first line only |
+   | `HomeRec/HomeRec/Credits.rtf` | New, for About Home Rec. Xcode picks it up by itself | `check-docs.sh` fails |
+   | `scripts/check-docs.sh` | `stems_model_line` is the first line of the model's part in `NOTICE` | `check-docs.sh` fails |
+   | `CHANGELOG.md` | What is new, in this version's section, not under Unreleased | **Nothing notices** |
+   | `docs/stems-dev.md`, `docs/manual-acceptance.md`, `docs/design-system.md` and this guide | Every sentence that says that Stems is switched off or that no model is offered | **Nothing notices** |
+
+5. **Take `SOURCE_COMMIT` in step 2 after this commit.** The Docs check in CI now fails
+   for two reasons, both on purpose: no run-log entry for this version, and no line in it
+   that says on which Macs Stems was tried.
+
+With Stems on, always give `xcodebuild test` the option `-only-testing:HomeRecTests`. The
+UI tests open the app itself, with Stems, on Home Rec Debug's own data folder.
+
+Until this release is out, cut an urgent fix from the last release's tag, so that it can't
+carry Stems.
+
 ## Rollback
 
 If a release ships broken:
@@ -317,7 +366,7 @@ installs.
 
 | Has a release that offers a model been published? | Do this |
 |---|---|
-| No | Set `isShipping` to `false` in `StemsFeature.swift`, take the model's line out of `ShippedModels.all` (in the tests), and undo the texts that changed with it: README, CHANGELOG, `SECURITY.md`, `NOTICE`, `Credits.rtf`, and the site's Privacy and Terms pages. `scripts/check-docs.sh` finds only what is left in README and in CHANGELOG's Unreleased part |
+| No | If the version was tagged, delete the tag, here and on GitHub. Then revert the one commit that switched Stems on: everything that changed is in it. The model's entry may stay in the catalog. Take back the site's Privacy and Terms pages. Look yourself for what is left in this version's part of CHANGELOG, in `SECURITY.md`, `NOTICE` and the docs: `scripts/check-docs.sh` finds only what is left in README and under Unreleased |
 | Yes, even for an hour | **Withdraw the model**, below. Leave `isShipping` at `true` |
 
 ⚠️ **Never go back to `isShipping = false` after a model was offered.** That build
@@ -348,8 +397,11 @@ and the checks.
    off, that waiting recordings won't be split, and that recordings and finished
    stems are untouched. If there is a replacement, they also say that people have
    to turn Stems on and agree to the terms again. **Keep** the lines in README,
-   `SECURITY.md` and the Privacy page about the download: older versions can still
-   make it. *Under an hour.*
+   `SECURITY.md`, `NOTICE`, `Credits.rtf` and the Privacy page about the model and its
+   download: older versions can still make it, and `check-docs.sh` asks for them. Keep
+   README's "Removing the model" too. Without a replacement, take out README's other
+   parts about Stems: they describe something this version doesn't have, and nothing
+   notices. *Under an hour.*
 4. **Builder: run the checks** in the next table. *One to two hours.*
 5. **Owner: publish** the update with the per-release flow above, all ten steps. Say
    it on the release page of each withdrawn release too: people without automatic
