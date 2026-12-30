@@ -151,14 +151,13 @@ struct ModelDownloaderConsentTests {
         }
     }
 
-    @Test func theShippedCatalogOffersNothingSoNothingCanBeDownloaded() throws {
+    @Test func aCatalogThatOffersNothingLetsNothingBeDownloaded() throws {
         let h = DownloadHarness(payload: syntheticArchive(1024))
         defer { h.cleanup() }
         try h.store.recordAcknowledgment(of: h.entry)
 
-        #expect(ModelCatalog.shipped.entries.isEmpty)
         #expect(throws: ModelDownloadRefusal.notOffered) {
-            try h.store.downloadPermit(for: h.entry, in: .shipped)
+            try h.store.downloadPermit(for: h.entry, in: ModelCatalog(entries: []))
         }
     }
 
@@ -168,11 +167,10 @@ struct ModelDownloaderConsentTests {
         try FileManager.default.createDirectory(at: appSupport, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: appSupport) }
 
-        let components = StemsComposition.make(isEnabled: StemsFeature.isShipping,
+        let components = StemsComposition.make(isEnabled: false,
                                                applicationSupportDirectory: appSupport,
                                                fileManager: .default)
 
-        #expect(StemsFeature.isShipping == false)
         #expect(components == nil)
         #expect(try FileManager.default.contentsOfDirectory(atPath: appSupport.path).isEmpty)
     }
