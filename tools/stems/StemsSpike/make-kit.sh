@@ -7,10 +7,11 @@
 # The kit holds the release binary, the model package (research-only weights:
 # the kit must never be committed or shared beyond the measurement machine),
 # a1's facts file for the hash check, and RUN.txt. Its glitch/ folder holds the
-# glitch detector, its 10-minute test sound and GLITCH.txt (BL-189a4).
+# glitch detector, its 10-minute test sound and GLITCH.txt (BL-189a4). Beside it
+# is soak-sample.sh, which measures Home Rec itself (docs/manual-acceptance.md).
 #
-# --detector-only makes or refreshes the glitch/ folder alone: no build and no
-# weights, so that kit may go to any Mac.
+# --detector-only makes or refreshes glitch/ and soak-sample.sh alone: no build
+# and no weights, so that kit may go to any Mac.
 #
 # Default kit folder: ~/Desktop/stems-spike-kit. Nothing is written inside the repo.
 set -eu
@@ -92,6 +93,7 @@ AFTERWARDS
 EOF
 }
 make_glitch_folder
+cp "$repo/scripts/stems/soak-sample.sh" "$kit/"
 if [ "$model" = --detector-only ]; then
     du -sh "$kit/glitch"
     echo "Detector kit ready, no weights in it: $kit/glitch"
