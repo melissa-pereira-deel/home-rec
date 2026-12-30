@@ -171,6 +171,30 @@ new_home; home_is=; try --dry-run slow; unset home_is
 expect "no home folder stops it" 1 "HOME is not set" "Would run"
 
 new_home
+ln -s "$elsewhere" "$build"
+try --dry-run slow
+expect "the build folder cannot be a link" 1 "$build is a link" "Would run"
+unlink "$build"
+mkdir "$build"
+for file in try-example.log example-model.aar; do
+  ln -s "$elsewhere/other" "$build/$file"
+  try --dry-run slow
+  expect "a dangling link at $file stops it" 1 "$file is a link" "Would run"
+  unlink "$build/$file"
+  mkdir "$build/$file"
+  try --dry-run slow
+  expect "a directory at $file stops it" 1 "$file is not a regular file" "Would run"
+  rmdir "$build/$file"
+  : > "$build/$file"
+  ln "$build/$file" "$elsewhere/$file"
+  try --dry-run slow
+  expect "a hard link at $file stops it" 1 "$file has another name" "Would run"
+  unlink "$elsewhere/$file"
+done
+try --dry-run slow
+expect "regular outputs from an earlier build are fine" 0 "Would run: open"
+
+new_home
 try --dry-run
 expect "without a mode it shows how to use it" 2 "Usage:" "Would run"
 try --dry-run other
