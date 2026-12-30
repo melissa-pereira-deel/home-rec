@@ -309,6 +309,20 @@ struct StemsHeldDownloadTests {
         #expect(rig.downloader.started == 0 && rig.models.state == .waitingForRecording)
     }
 
+    @Test("Off in the same turn as Download with no recording open starts no work")
+    func offBeforeTheDownloadTaskStarts() async throws {
+        let rig = try await StemsSettingsRig.showing(.consent)
+        defer { rig.cleanUp() }
+        rig.status.confirmDownload()
+        #expect(rig.status.settings == .on(.downloading(StemsPercent(fraction: 0))))
+        rig.status.chooseOff(in: .settings)
+        // A refresh waits for the last task, even if it was cancelled.
+        await rig.models.refresh()
+        #expect(rig.models.state == .notInstalled)
+        #expect(rig.downloader.started == 0)
+        #expect(rig.store.store.acknowledgment(for: StemsSettingsRig.entry.id) == nil)
+    }
+
     enum QuitSign: CaseIterable, Sendable {
         /// The recorder's: a recording was started since, and Quit has to close it.
         case recorderQuits
