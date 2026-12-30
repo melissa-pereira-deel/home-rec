@@ -268,6 +268,15 @@ python scnet_spike.py parity  --source <folder> --config sc-former-small --out <
 /usr/bin/time -l python scnet_spike.py time --package <any .mlpackage> --units gpu --runs 12
 ```
 
+### The app's transform (BL-189n2)
+
+`scformer_make_dsp_fixtures.py` writes the values `SCFormerSpectrogramTests` compares the app's STFT with. They
+come from upstream's own code on synthetic input; no layer of the network runs and no checkpoint is read.
+
+```
+<venv>/bin/python -I tools/stems/python/scformer_make_dsp_fixtures.py --source <src>      # from the repo root
+```
+
 ### With the real weights (BL-189a7)
 
 `scformer_real.py` does the same with a downloaded checkpoint. The checkpoint is a pickle from outside, so
