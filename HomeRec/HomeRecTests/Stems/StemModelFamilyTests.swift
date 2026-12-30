@@ -198,11 +198,11 @@ struct StagedModelRunTests {
     }
 
     /// The recorder ran before and after the music: the music is what reaches
-    /// the loudness, not the average with the silence, which is 6 dB lower.
+    /// the loudness, not the average with the silence, which is 4 dB lower.
     @Test func silenceAroundTheMusicDoesntMakeItLouder() async throws {
         let block = MusicLevel.blockFrames
-        let result = try await whatTheModelSees(frames: 20 * block) { _, frame in
-            guard (9 * block..<14 * block).contains(frame) else { return 0 }
+        let result = try await whatTheModelSees(frames: 5 * block) { _, frame in
+            guard (block..<3 * block).contains(frame) else { return 0 }
             return 0.05 * Float(sin(2 * .pi * 441 * Double(frame) / 44_100))
         }
         #expect(abs(result.levelDBFS - StagedStandIn.targetRMSDBFS) < 0.01, "\(result.levelDBFS) dBFS")

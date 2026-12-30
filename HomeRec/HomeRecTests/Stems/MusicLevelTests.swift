@@ -8,6 +8,7 @@
 //  to make each recording; none is stored as audio.
 //
 
+import Accelerate
 import Foundation
 import Testing
 @testable import HomeRec
@@ -69,8 +70,8 @@ struct MusicLevelTests {
             for run in made.runs {
                 let (start, gain) = (channels[c].count, Float(run.gain))
                 if run.isNoise {
-                    // Whole periods at a time: minutes of audio, in a Debug build.
-                    let period = noise[c].map { $0 * gain }
+                    // No loop over the frames: slow in a Debug build.
+                    let period = vDSP.multiply(gain, noise[c])
                     var at = start
                     while at < start + run.frames {
                         let from = at % period.count
@@ -79,7 +80,7 @@ struct MusicLevelTests {
                         at += count
                     }
                 } else {
-                    channels[c].append(contentsOf: repeatElement(gain, count: run.frames))
+                    channels[c].append(contentsOf: [Float](repeating: gain, count: run.frames))
                 }
             }
             for click in made.clicks {
@@ -107,6 +108,20 @@ struct MusicLevelTests {
         return statistics.summary
     }
 
+    /// Every recording's, read in one go. Made once, because each test needs a few
+    /// and going through the frames is what takes the time.
+    private static let summaries: [String: TrackStatistics.Summary] = {
+        do {
+            return try Dictionary(uniqueKeysWithValues: reference.cases.map { ($0.name, try summary(recording($0.name))) })
+        } catch {
+            fatalError("loudness_reference.json: \(error)")
+        }
+    }()
+
+    private static func summary(_ name: String) throws -> TrackStatistics.Summary {
+        try #require(summaries[name])
+    }
+
     private static func levels(_ dBFS: [Double], frames: Int = MusicLevel.blockFrames) -> (left: [Float], right: [Float]) {
         let samples = dBFS.flatMap { [Float](repeating: Float(pow(10, $0 / 20)), count: frames) }
         return (samples, samples)
@@ -114,23 +129,10 @@ struct MusicLevelTests {
 
     // MARK: - Against the reference
 
-    private static let tenMinutes = "a loud moment in ten silent minutes"
-
-    @Test(arguments: reference.cases.filter { $0.name != tenMinutes })
-    func theLevelIsTheReferences(made: Case) throws {
-        try Self.expectTheReferences(made)
-    }
-
-    /// On its own, because it takes as long as the others together.
-    @Test func aLoudMomentInTenSilentMinutesHasItsOwnLevel() throws {
-        let made = try #require(Self.reference.cases.first { $0.name == Self.tenMinutes })
-        try Self.expectTheReferences(made)
-        #expect(20 * log10(made.level / made.whole) > 20, "the whole track's would be far off")
-    }
-
     /// The two add a block's squares in another order, hence not to the last bit.
-    private static func expectTheReferences(_ made: Case) throws {
-        let summary = try Self.summary(Self.recording(made.name))
+    @Test(arguments: reference.cases)
+    func theLevelIsTheReferences(made: Case) throws {
+        let summary = try Self.summary(made.name)
         #expect(abs(summary.rootMeanSquare / made.whole - 1) < 1e-9)
         #expect(abs(summary.levelRMS / made.level - 1) < 1e-9,
                 "\(20 * log10(summary.levelRMS)) instead of \(20 * log10(made.level)) dBFS")
@@ -144,41 +146,50 @@ struct MusicLevelTests {
     /// Not nearly: the very number the whole track gives.
     @Test(arguments: ["song", "fades", "a fifth silent"])
     func anOrdinarySongKeepsTheWholeTracksLevel(name: String) throws {
-        let summary = try Self.summary(Self.recording(name))
+        let summary = try Self.summary(name)
         #expect(summary.levelRMS == summary.rootMeanSquare)
+    }
+
+    /// Ten silent minutes would prove the same: silent blocks are only dropped, and
+    /// lower the whole track's level, which here is already too far off to count.
+    @Test func aLoudMomentInSilenceHasItsOwnLevel() throws {
+        let (moment, loud) = (try Self.summary("a loud moment in silence"), try Self.summary("song"))
+        // The song is the same noise at a quarter of the gain.
+        #expect(abs(20 * log10(moment.levelRMS / loud.rootMeanSquare / 4)) < 1.5)
+        #expect(20 * log10(moment.rootMeanSquare / moment.levelRMS) < -6, "the whole track's would be far off")
     }
 
     /// The network hears the same song, however long the recorder ran around it.
     @Test func silenceAndNoiseAroundASongDontChangeItsLevel() throws {
-        let song = try Self.summary(Self.recording("song")).levelRMS
+        let song = try Self.summary("song").levelRMS
         for name in ["silence around", "noise around"] {
-            let around = try Self.summary(Self.recording(name))
+            let around = try Self.summary(name)
             // The two blocks at its ends are partly silent.
             #expect(abs(20 * log10(around.levelRMS / song)) < 0.5)
-            #expect(20 * log10(around.rootMeanSquare / song) < -6, "the whole track's would be far off")
+            #expect(20 * log10(around.rootMeanSquare / song) < -2.5, "the whole track's would be far off")
         }
     }
 
     // MARK: - Any read size
 
-    @Test(arguments: ["silence around", "a click across two blocks", "a last block of one frame"])
+    @Test(arguments: ["a click across two blocks", "silence, then a last block of one frame"])
     func theReadsDontMatter(name: String) throws {
         let audio = try Self.recording(name)
-        let whole = Self.summary(audio)
+        let whole = try Self.summary(name)
         var random = SplitMix64(seed: 0x10D)
         for _ in 0..<2 {
             #expect(Self.summary(audio) { _ in 1 + Int(random.next() % 90_000) } == whole)
         }
         #expect(Self.summary(audio) { _ in MusicLevel.blockFrames } == whole)
         #expect(Self.summary(audio) { _ in MusicLevel.blockFrames - 1 } == whole)
-        let short = (left: Array(audio.left.suffix(40_000)), right: Array(audio.right.suffix(40_000)))
+        let short = (left: Array(audio.left.suffix(33_000)), right: Array(audio.right.suffix(33_000)))
         #expect(Self.summary(short) { _ in 1 } == Self.summary(short))
     }
 
     // MARK: - Nothing to find
 
     @Test func anEmptyOrSilentTrackHasNoMusic() {
-        for frames in [0, 1, MusicLevel.blockFrames, 100_000] {
+        for frames in [0, 1, MusicLevel.blockFrames, 40_000] {
             let summary = Self.summary(Self.levels([-.infinity], frames: frames))
             #expect(summary.musicRMS == nil)
             #expect(summary.levelRMS == 0)
@@ -188,8 +199,8 @@ struct MusicLevelTests {
 
     /// Loud enough not to be silent, but no block holds enough of it.
     @Test func whatIsBelowTheFloorIsLeveledByTheWholeTrack() {
-        var audio = Self.levels([-.infinity], frames: 100_000)
-        audio.left[50_000] = 0.0011
+        var audio = Self.levels([-.infinity], frames: 40_000)
+        audio.left[20_000] = 0.0011
         let summary = Self.summary(audio)
         #expect(!summary.isSilent)
         #expect(summary.musicRMS == nil)
@@ -200,19 +211,16 @@ struct MusicLevelTests {
     /// later, when the model's output isn't one either.
     @Test(arguments: [Float.nan, .infinity, -.infinity, .greatestFiniteMagnitude])
     func samplesOutOfAnyRangeDontCrash(sample: Float) {
-        var audio = Self.levels([-20, -20, -20, -20])
+        var audio = Self.levels([-20, -20])
         audio.right[40_000] = sample
         _ = Self.summary(audio).level(targetRMSDBFS: -16)
     }
 
     /// The cases the rule is known to miss: too short, or in noise too close to
     /// the music. Not the right level, but never one that breaks the arithmetic.
-    @Test(arguments: ["one sample in a silent minute", "half a second in noise", "noise close below"])
+    @Test(arguments: ["one sample in silence", "half a second in noise", "noise close below"])
     func theKnownMissesStayFiniteAndBounded(name: String) throws {
-        let audio = name == "noise close below"
-            ? Self.levels([Double](repeating: -34, count: 95) + [Double](repeating: -20, count: 5))
-            : try Self.recording(name)
-        let summary = Self.summary(audio)
+        let summary = try Self.summary(name)
         let gain = 1 / summary.level(targetRMSDBFS: -16).scale
         #expect(gain.isFinite && gain > 0)
         // The floor is what bounds it: nothing quieter than −100 dBFS is music.
@@ -223,8 +231,8 @@ struct MusicLevelTests {
 
     /// A model without a target is normalised as before, by the same numbers.
     @Test func aModelWithoutATargetIsUntouched() throws {
-        let audio = try Self.recording("silence around")
-        let (with, without) = (Self.summary(audio), Self.summary(audio, findsMusic: false))
+        let name = "a click across two blocks"
+        let (with, without) = (try Self.summary(name), Self.summary(try Self.recording(name), findsMusic: false))
         #expect(without.musicRMS == nil && with.musicRMS != nil)
         #expect(with.level(targetRMSDBFS: nil) == without.level(targetRMSDBFS: nil))
         #expect(without.level(targetRMSDBFS: nil) == (without.mean, without.scale))
