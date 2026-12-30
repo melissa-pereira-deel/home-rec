@@ -326,8 +326,8 @@ the per-release flow above.
    | `NOTICE` | The model, its publisher and its whole license | `check-docs.sh` fails for the first line only |
    | `HomeRec/HomeRec/Credits.rtf` | New, for About Home Rec. Xcode picks it up by itself | `check-docs.sh` fails |
    | `scripts/check-docs.sh` | `stems_model_line` is the first line of the model's part in `NOTICE` | `check-docs.sh` fails |
-   | `CHANGELOG.md` | What is new, in this version's section, not under Unreleased | **Nothing notices** |
-   | `docs/stems-dev.md`, `docs/manual-acceptance.md`, `docs/design-system.md` and this guide | Every sentence that says that Stems is switched off or that no model is offered | **Nothing notices** |
+   | `CHANGELOG.md` | What is new, in this version's section, not under Unreleased | `check-docs.sh` fails if no version's section names Stems |
+   | `docs/stems-dev.md`, `docs/manual-acceptance.md`, `docs/design-system.md` and this guide | Every sentence that says that Stems is switched off or that no model is offered | `check-docs.sh` fails for those in its list `stems_off_sentences`. It doesn't know others |
 
 5. **Take `SOURCE_COMMIT` in step 2 after this commit.** The Docs check in CI now fails
    for two reasons, both on purpose: no run-log entry for this version, and no line in it
@@ -366,7 +366,7 @@ installs.
 
 | Has a release that offers a model been published? | Do this |
 |---|---|
-| No | If the version was tagged, delete the tag, here and on GitHub. Then revert the one commit that switched Stems on: everything that changed is in it. The model's entry may stay in the catalog. Take back the site's Privacy and Terms pages. Look yourself for what is left in this version's part of CHANGELOG, in `SECURITY.md`, `NOTICE` and the docs: `scripts/check-docs.sh` finds only what is left in README and under Unreleased |
+| No | If the version was tagged, delete the tag, here and on GitHub. Then revert the one commit that switched Stems on: everything that changed is in it. The model's entry may stay in the catalog. Take back the site's Privacy and Terms pages. Then run `scripts/check-docs.sh`: it finds what is left in README and in CHANGELOG, and sentences about Stems being off that didn't come back. Look yourself at `SECURITY.md` and `NOTICE` |
 | Yes, even for an hour | **Withdraw the model**, below. Leave `isShipping` at `true` |
 
 ⚠️ **Never go back to `isShipping = false` after a model was offered.** That build

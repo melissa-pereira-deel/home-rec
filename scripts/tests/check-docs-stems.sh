@@ -54,6 +54,18 @@ runlog_file=docs/manual-acceptance.md
 runlog_template="- Stems: full, 8 GB M1 (MODEL, macOS VERSION) and 16 GB (MODEL, macOS VERSION)"
 runlog_anchor='- Tested source commit: `1111111111111111111111111111111111111111`'
 
+# The sentences that are true only while Stems is off: check-docs.sh has the one list.
+stems_off_sentences=()
+eval "$(sed -n '/^stems_off_sentences=(/,/^)/p' "$repo/scripts/check-docs.sh")"
+
+# off_sentences FILE: prints those of one document, a paragraph each.
+off_sentences() {
+  local pair
+  for pair in ${stems_off_sentences[@]+"${stems_off_sentences[@]}"}; do
+    [ "${pair%%|*}" != "$1" ] || printf '%s\n\n' "${pair#*|}"
+  done
+}
+
 # rewrite FILE PATTERN NEW: replaces what the pattern finds, which must be there once.
 rewrite() {
   PATTERN="$2" NEW="$3" perl -0777 -pi -e '
@@ -68,7 +80,7 @@ brackets="([(\\[](?:$apart|(?1))*[)\\]])"
 
 # to_start DIR: puts a copy of the repository, in whatever state, into the first one.
 to_start() {
-  local version
+  local version doc
   version=$(sed -n 's/.*MARKETING_VERSION = \([0-9.]*\);.*/\1/p' "$1/HomeRec/HomeRec.xcodeproj/project.pbxproj" | head -1)
   rewrite "$1/$catalog" "static let shipped\\b[^=\\n]*=\\s*(?:ModelCatalog|\\.init)\\s*$brackets" "$empty_catalog"
   rewrite "$1/$shipped_list" "static let all\\b[^=\\n]*=\\s*$brackets" "$empty_list"
@@ -81,8 +93,11 @@ to_start() {
   printf '# Changelog\n\n## [Unreleased]\n\n### Fixed\n\n- A take is saved.\n\n## [1.2.0]\n\n### Fixed\n\n- An old take.\n\n## [1.1.3]\n\n### Fixed\n\n- An older take.\n' \
     > "$1/CHANGELOG.md"
   rm -f "$1/HomeRec/HomeRec/Credits.rtf"
-  printf '# Manual acceptance\n\n%s\n\n# Run log\n\n## v%s — a pass, 2026-01-02\n\n%s\n- Tested DMG SHA-256: `%064d`\n\n## v1.2.0 — an older pass, 2026-01-01\n\nIt worked.\n' \
-    "$runlog_template" "$version" "$runlog_anchor" 2 > "$1/$runlog_file"
+  for doc in docs/stems-dev.md docs/design-system.md docs/distribution/releasing.md; do
+    { printf '# A document\n\n'; off_sentences "$doc"; } > "$1/$doc"
+  done
+  printf '# Manual acceptance\n\n%s\n\n%s\n\n# Run log\n\n## v%s — a pass, 2026-01-02\n\n%s\n- Tested DMG SHA-256: `%064d`\n\n## v1.2.0 — an older pass, 2026-01-01\n\nIt worked.\n' \
+    "$(off_sentences "$runlog_file")" "$runlog_template" "$version" "$runlog_anchor" 2 > "$1/$runlog_file"
 }
 
 # The working tree's files in that state, as a git repository with everything
@@ -174,8 +189,19 @@ security_disclosed="Home Rec makes two kinds of network request"
 # What the run log says once Stems was tried on real Macs.
 runlog_line="- Stems: full, 8 GB M1 (MacBook Air, macOS 15.7) and 16 GB (Mac mini, macOS 26.6)"
 
+# The notes of the version that switches Stems on.
+changelog_shipped="## [1.3.0]
+
+### Added
+
+- **Stems** — Splits each new recording into four stems."
+
 # Everything a shipping release changes, in one place.
 flip_on() {
+  local pair
+  for pair in ${stems_off_sentences[@]+"${stems_off_sentences[@]}"}; do
+    replace "${pair%%|*}" "${pair#*|}" "Stems is there."
+  done
   replace "$catalog" "$empty_catalog" "$pinned_catalog"
   replace "$shipped_list" "$empty_list" "$one_shipped"
   replace "$security" "$security_dark" "$security_disclosed"
@@ -185,11 +211,9 @@ flip_on() {
   replace README.md "$readme_anchor" "$readme_disclosed"
   printf '\n%s\n' "$model_line" >> "$case_dir/NOTICE"
   printf '{\\rtf1\\ansi\n%s\\par\n}\n' "$model_line" > "$case_dir/HomeRec/HomeRec/Credits.rtf"
-  replace CHANGELOG.md "## [Unreleased]" "## [Unreleased]
+  replace CHANGELOG.md "## [1.2.0]" "$changelog_shipped
 
-### Added
-
-- **Stems** — Splits each new recording into four stems."
+## [1.2.0]"
   replace "$runlog_file" "$runlog_anchor" "$runlog_anchor
 $runlog_line"
   stage
@@ -499,13 +523,94 @@ run_check "$checkdocs"
 expect "\"system\" in [Unreleased] is not a Stems mention" 0 "does not mention Stems while it is dark"
 
 fresh_copy changelog-old-release
-replace CHANGELOG.md "## [1.1.3]" "### Added
-
-- An old Stems line in a released section.
-
-## [1.1.3]"
+replace CHANGELOG.md "- An older take." "- An old Stems line."
 run_check "$checkdocs"
-expect "Stems in a released section is not checked" 0 "does not mention Stems while it is dark"
+expect "Stems in an older version's section is not checked" 0 "does not mention Stems while it is dark" "✗"
+
+fresh_copy changelog-newest-dark
+replace CHANGELOG.md "- An old take." "- **Stems** — splits recordings."
+run_check "$checkdocs"
+expect "but in the newest version's section it is, or a turned-back release would announce it" 1 \
+  "✗ CHANGELOG [1.2.0] mentions Stems while it is dark"
+
+fresh_copy changelog-newest-described
+replace CHANGELOG.md "- An old take." "- Separates each take into vocals,
+  drums, bass and other."
+run_check "$checkdocs"
+expect "also when it avoids the word" 1 "✗ CHANGELOG [1.2.0] describes Stems while it is dark, without naming it"
+
+# --- CHANGELOG and the other documents once Stems ships ----------------------
+changelog_bad="✗ Stems ships, but no version's section of CHANGELOG names it"
+
+fresh_copy changelog-flip-forgotten
+flip_on
+replace CHANGELOG.md "- **Stems** — Splits each new recording into four stems." "- A take is saved faster."
+run_check "$checkdocs"
+expect "a release that doesn't say that it has Stems fails" 1 "$changelog_bad"
+
+fresh_copy changelog-flip-unreleased
+flip_on
+replace CHANGELOG.md "$changelog_shipped" ""
+replace CHANGELOG.md "## [Unreleased]" "## [Unreleased]
+
+- **Stems** — Splits each new recording into four stems."
+run_check "$checkdocs"
+expect "so does one that says it under Unreleased, which the update dialog doesn't show" 1 "$changelog_bad"
+
+fresh_copy changelog-flip-next
+flip_on
+replace CHANGELOG.md "## [1.3.0]" "## [1.3.1]
+
+### Fixed
+
+- A take is saved.
+
+## [1.3.0]"
+run_check "$checkdocs"
+expect "the releases after it need not say it again" 0 "✓ CHANGELOG names Stems in a version's section" "✗"
+
+output="${#stems_off_sentences[@]}"
+status=$([ "${#stems_off_sentences[@]}" -ge 8 ] && echo 0 || echo 1)
+expect "the list of sentences can be read" 0 ""
+number=0
+for pair in ${stems_off_sentences[@]+"${stems_off_sentences[@]}"}; do
+  number=$((number + 1))
+  file=${pair%%|*}
+  sentence=${pair#*|}
+  fresh_copy "sentence-left-$number"
+  flip_on
+  # As a document wraps it.
+  printf '\n%s\n' "$(sed 's/ /\n/2' <<< "$sentence")" >> "$case_dir/$file"
+  run_check "$checkdocs"
+  expect "left when Stems ships: $sentence" 1 "✗ Stems ships, but $file still says \"$sentence\""
+  fresh_copy "sentence-gone-$number"
+  replace "$file" "$sentence" "In other words."
+  run_check "$checkdocs"
+  expect "reworded while Stems is off, sentence $number" 1 \
+    "✗ $file no longer says \"$sentence\""
+done
+
+fresh_copy sentence-file-gone
+flip_on
+rm "$case_dir/docs/stems-dev.md"
+stage
+run_check "$checkdocs"
+expect "a document that is gone fails, and is not taken for a corrected one" 1 "✗ docs/stems-dev.md is missing"
+
+# A release that has withdrawn its model, and the ones after it: "switched off in
+# released builds" is true again, or not, and their notes may be about anything.
+fresh_copy withdrawn-asks-nothing
+flip_on
+replace "$catalog" "$pinned_catalog" "$withdrawn_catalog"
+replace CHANGELOG.md "- **Stems** — Splits each new recording into four stems." "- A take is saved faster."
+for doc in docs/stems-dev.md docs/design-system.md docs/distribution/releasing.md "$runlog_file"; do
+  { printf '# A document\n\n'; off_sentences "$doc"; cat "$case_dir/$doc"; } > "$case_dir/new.md"
+  mv "$case_dir/new.md" "$case_dir/$doc"
+done
+stage
+run_check "$checkdocs"
+expect "a release that only withdraws a model is asked for neither" 0 \
+  "• This release only withdraws a model, so CHANGELOG and the documents need not say that Stems is there" "✗"
 
 # --- network allowlist -------------------------------------------------------
 fresh_copy network-elsewhere
