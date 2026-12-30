@@ -939,6 +939,23 @@ that Mac before: their lines look the same.
   'subsystem == "com.mdebritto.homerec" AND category == "stems"' > "$EVID/stems-$(date +%F).log"
 ```
 
+### The exact file, before anything else
+
+On your own Mac, once per model file. First get the file from the address in the catalog,
+not from the folder it was made in, and check it with `scripts/stems/verify-model.sh`. The
+first two rows need no notarized app: every build checks the file's SHA-256 before it uses
+it, so what is measured here is what people get.
+
+- [ ] **The same result as the original model:** the parity check in
+      `tools/stems/python` gives at least 60 dB for the worst stem, on the GPU and through
+      the app's own Swift code. Its README has the command for each model. Record the number
+- [ ] **No broken numbers:** the same run finds no NaN and no infinity
+- [ ] **By ear, in the notarized build:** the owner makes stems of three real songs, one
+      with drums in front, one with a quiet verse and one that is dense and loud, and
+      accepts all three. Record the date, not the titles
+- [ ] **The notice beside the file:** open the page the model is downloaded from. The
+      licence, the copyright line and the permission say the same as `NOTICE` and About
+
 ### A. Only where it can run, and nothing before Download
 
 - [ ] **No request before Download.** Do this first: it needs a Mac that has never had
@@ -966,18 +983,39 @@ that Mac before: their lines look the same.
 
 **On the 8 GB M1 this row decides whether 8 GB Macs get Stems at all.**
 
-Open the app, wait a minute, and record an hour of sound in WAV. Just before you
-press Stop, start this in Terminal. It asks for no password:
+**This row must let the Mac go to sleep.** The app itself keeps a plugged-in Mac awake
+while it splits, and sleep makes a split start again from the beginning. So don't use
+`caffeinate`, close every other app that plays or shares something, and in System Settings
+let the Mac sleep when the display is off, and turn the display off after 1 minute. Write
+down what was set before, and put it back afterwards.
+
+**Record loud music**, as loud as finished songs are: a loud recording can be split twice,
+and that is the slowest case. The model must be the package that will ship, with its own
+overlap: a package with less overlap is faster and proves nothing here.
+
+Open the app, wait a minute, and record an hour of it in WAV. Just before you press
+Stop, start this in Terminal. It asks for no password:
 
 ```bash
 scripts/stems/soak-sample.sh --save "$EVID/hour.txt"
 ```
 
-Keep the Mac awake with `caffeinate -i` in another window. Press Control-C when the line
+Press Stop, and stop the music too. A minute later, and once more after the split, ask in
+another window what keeps the Mac awake:
+
+```bash
+pmset -g assertions | grep -F "Splitting stems"
+```
+
+In between, don't touch the Mac. Press Control-C when the line
 under Show in Finder has gone. Copy the summary.
 
 - [ ] **It finishes:** the stems folder has four files, each as long as the recording,
-      and the log has `stems.done`. Record its `secs` and `rtf`
+      and the log has `stems.done`. Record its `secs`, `rtf` and `runs`: with `runs=1`
+      the recording wasn't loud enough for the slowest case, and `secs` could double
+- [ ] **The Mac stayed awake for it:** the display went off, the `pmset` line showed
+      `PreventUserIdleSystemSleep` during the split and nothing after it, and there is no
+      `stems.pause … reason=sleep` line
 - [ ] **It didn't start over:** count the `stems.pause … reason=memory` lines. Record
       the number, even if it is 0
 - [ ] **Highest memory** is under 1536 MB
@@ -1183,7 +1221,8 @@ A release with Stems has these lines under its heading, and the table:
 
 | | 8 GB M1 | 16 GB or more |
 |---|---|---|
-| 1-hour recording: seconds, memory pauses | | |
+| The exact file: worst stem in dB, broken numbers, three songs, notice | | — |
+| 1-hour recording: seconds, runs, memory pauses, stayed awake | | |
 | Highest memory, middle 80 %, swap growth, highest swap | | |
 | Control recording, recordings during a split | | |
 | Longest pause (ms) | | |
