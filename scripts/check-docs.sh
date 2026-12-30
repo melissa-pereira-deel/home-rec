@@ -315,6 +315,22 @@ stems_marker="only if you turn on Stems"
 # the commit that flips isShipping sets it; while it is empty, a flip fails.
 stems_model_line=""
 
+# What the documents say only while Stems is off, as "document|sentence", with single
+# spaces. Each must be there while Stems is off and gone once a release offers a
+# model. Reword one there and here in the same commit: this check then fails at
+# once, and not silently on the day Stems is switched on.
+stems_off_sentences=(
+  'README.md|Omit `-only-testing:HomeRecTests` to include UI launch tests'
+  'docs/manual-acceptance.md|Stems (switched off in released builds)'
+  'docs/manual-acceptance.md|A released build has none of it, and needs only the check that nothing of it shows'
+  'docs/manual-acceptance.md|Until a released build offers a model, use the Debug app'
+  'docs/manual-acceptance.md|**The Debug app** has Stems only when it is started with the command'
+  'docs/stems-dev.md|Stem separation is not shipped'
+  'docs/stems-dev.md|No released build offers a model yet'
+  'docs/design-system.md|(they ship switched off)'
+  'docs/distribution/releasing.md|Stems is switched off in released builds.'
+)
+
 # Docs wrap lines wherever an editor put them; compare on single spaces.
 flat() { tr -s '[:space:]' ' ' < "$1"; }
 
@@ -572,24 +588,62 @@ if [ -n "$stems_flag" ]; then
     fi
   fi
 
-  # Unreleased notes become the update dialog's text. Dark work in them would
+  # Notes become the update dialog's text: Unreleased ones with the next release, and
+  # the newest version's with the one that is being made. Dark work in them would
   # announce a feature the release does not contain (review G3).
-  unreleased=$(awk '/^## \[Unreleased\]/ { on = 1; next } on && /^## / { exit } on { print }' CHANGELOG.md)
-  stems_notes=$(printf '%s\n' "$unreleased" | grep -iwE 'stems?')
+  # changelog_section NAME: the lines of one section, without its heading.
+  changelog_section() { awk -v h="## [$1]" 'index($0, h) == 1 { on = 1; next } on && /^## / { exit } on { print }' CHANGELOG.md; }
+  newest_section=$(sed -nE 's/^## \[([0-9][^]]*)\].*/\1/p' CHANGELOG.md | head -1)
   if [ "$stems_flag" = true ]; then
     ok "Stems ships, so CHANGELOG [Unreleased] may describe it"
-  elif [ -z "$stems_notes" ]; then
-    ok "CHANGELOG [Unreleased] does not mention Stems while it is dark"
   else
-    bad "CHANGELOG [Unreleased] mentions Stems while it is dark:"
-    printf '%s\n' "$stems_notes" | sed 's/^/      /'
+    for section in Unreleased ${newest_section:+"$newest_section"}; do
+      notes=$(changelog_section "$section")
+      stems_notes=$(grep -iwE 'stems?' <<< "$notes")
+      if [ -z "$stems_notes" ]; then
+        ok "CHANGELOG [$section] does not mention Stems while it is dark"
+      else
+        bad "CHANGELOG [$section] mentions Stems while it is dark:"
+        printf '%s\n' "$stems_notes" | sed 's/^/      /'
+      fi
+      if ! notes_describe=$(describes_stems <<< "$notes"); then
+        bad "Could not search CHANGELOG [$section] for a description of Stems (is perl installed?)"
+      elif [ -n "$notes_describe" ]; then
+        bad "CHANGELOG [$section] describes Stems while it is dark, without naming it:"
+        printf '%s\n' "$notes_describe" | sed 's/^/      /'
+      fi
+    done
   fi
-  if [ "$stems_flag" = false ]; then
-    if ! notes_describe=$(printf '%s\n' "$unreleased" | describes_stems); then
-      bad "Could not search CHANGELOG [Unreleased] for a description of Stems (is perl installed?)"
-    elif [ -n "$notes_describe" ]; then
-      bad "CHANGELOG [Unreleased] describes Stems while it is dark, without naming it:"
-      printf '%s\n' "$notes_describe" | sed 's/^/      /'
+
+  # The other way round, what a release that offers a model has to say. Any version's
+  # section will do: the ones after it have nothing to add. A release that has
+  # withdrawn its only model is asked nothing, because there Stems is off again.
+  if [ "$stems_flag" = true ] && [ "$catalog_pinned" = 0 ] && [ "$catalog_withdrawn" -gt 0 ]; then
+    note "This release only withdraws a model, so CHANGELOG and the documents need not say that Stems is there"
+  else
+    if [ "$stems_flag" = true ]; then
+      awk '/^## \[/ { on = !/^## \[Unreleased\]/ } on { print }' CHANGELOG.md | grep -w 'Stems' > /dev/null \
+        && ok "CHANGELOG names Stems in a version's section" \
+        || bad "Stems ships, but no version's section of CHANGELOG names it; what is under Unreleased is not in the update dialog"
+    fi
+    off_wrong=0
+    for pair in "${stems_off_sentences[@]}"; do
+      doc=${pair%%|*}
+      sentence=${pair#*|}
+      if [ ! -f "$doc" ]; then
+        bad "$doc is missing; it has a sentence about Stems being off"
+        off_wrong=1
+      elif flat "$doc" | grep -F -- "$sentence" > /dev/null; then
+        [ "$stems_flag" = false ] || { bad "Stems ships, but $doc still says \"$sentence\""; off_wrong=1; }
+      elif [ "$stems_flag" = false ]; then
+        bad "$doc no longer says \"$sentence\". Put it back, or put its new words in stems_off_sentences in this script, so that they aren't forgotten when Stems is switched on"
+        off_wrong=1
+      fi
+    done
+    if [ "$off_wrong" -eq 0 ]; then
+      [ "$stems_flag" = true ] \
+        && ok "No document says that Stems is off any more" \
+        || ok "The ${#stems_off_sentences[@]} sentences that say that Stems is off are where this script looks for them"
     fi
   fi
 

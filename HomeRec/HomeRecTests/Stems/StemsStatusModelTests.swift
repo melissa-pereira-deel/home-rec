@@ -38,7 +38,7 @@ private final class LineRig {
         queue.runner = runner
         let answers = Answers()
         self.answers = answers
-        let models = ModelManager(store: store.store, catalog: .shipped,
+        let models = ModelManager(store: store.store, catalog: ModelCatalog(entries: []),
                                   downloader: ModelDownloader(store: store.store, environment: .live),
                                   notificationCenter: NotificationCenter())
         status = StemsStatusModel(

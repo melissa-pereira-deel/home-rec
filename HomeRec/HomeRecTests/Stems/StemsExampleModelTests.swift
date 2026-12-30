@@ -56,7 +56,7 @@ struct StemsExampleModelTests {
         #expect(entry.licence.statement == "Example license")
         #expect(!entry.publisher.isEmpty && !entry.trainingData.isEmpty)
         #expect(StemsCopy.size(entry.archiveBytes) == "48 MB")
-        #expect(ModelCatalog.shipped.entries.isEmpty)
+        #expect(!ModelCatalog.shipped.entries.contains { $0.id == entry.id })
     }
 
     @Test("Only the example entry is excused from its pinned size")
