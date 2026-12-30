@@ -290,7 +290,7 @@ struct StemsModelWiringTests {
         await rig.launch()
         await waitUntil("both launch delays") { rig.clock.sleeperCount == 2 }
         rig.clock.advance(by: 10)
-        await waitUntil("the failure", timeout: ModelInstallRig.coreMLTimeout) { rig.models.state == .failed(.other) }
+        await waitUntil("the failure", timeout: ModelInstallRig.coreMLTimeout) { rig.models.state == .failed(.notWorking) }
         await settle()
         #expect(rig.queue.isEnabled)
         #expect(rig.queue.jobs.map(\.takePath) == [take.path])

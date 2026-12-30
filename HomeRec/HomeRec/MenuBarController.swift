@@ -33,6 +33,10 @@ class MenuBarController: NSObject {
     var stems: StemsStatusModel? {
         didSet {
             if stems !== oldValue { fillPopover() }
+            stems?.follow(popover)
+            stems?.showWindow = { [weak self] in self?.showStemsWindow() }
+            stems?.checkForUpdates = { [weak self] in self?.updater.checkForUpdates() }
+            stems?.canCheckForUpdates = { [weak self] in self.map { OverflowMenu.isUpdateRowLive($0.updateContext()) } ?? false }
         }
     }
     /// The small Stems window. Nil until it is first asked for.
@@ -175,6 +179,22 @@ class MenuBarController: NSObject {
         Self.context(for: viewModel, apps: appListCache.apps, updaterIsUsable: updater.isUsable, stems: stems)
     }
 
+    /// For whatever else offers the check for updates, and asks each time it is
+    /// drawn. The whole context lists the microphones.
+    private func updateContext() -> OverflowContext {
+        Self.updateContext(for: viewModel, updaterIsUsable: updater.isUsable)
+    }
+
+    /// What "Check for Updates…" goes by, and nothing else. `context(for:…)` is
+    /// made from it.
+    static func updateContext(for viewModel: RecorderViewModel, updaterIsUsable: Bool) -> OverflowContext {
+        OverflowContext(
+            allowsUpdateInstall: viewModel.allowsProcessTermination,
+            updaterIsUsable: updaterIsUsable,
+            installLocation: viewModel.installLocation
+        )
+    }
+
     /// Static so a test can build the context exactly as the menu does, without
     /// a status item or an updater. The disconnected microphone's name was lost
     /// *here*, where a hand-made context could not show it (BL-152).
@@ -197,19 +217,16 @@ class MenuBarController: NSObject {
             selectedMicName = devices.first { $0.uid == uid }?.name ?? viewModel.audioSource.knownInputDeviceName(forUID: uid)
         }
 
-        return OverflowContext(
-            selectedSource: selected,
-            allowsCaptureSourceChange: viewModel.state.allowsCaptureSourceChange,
-            permissionGranted: viewModel.permissionStatus == .granted,
-            apps: apps,
-            selectedAppName: selectedAppName,
-            inputDevices: devices,
-            selectedMicName: selectedMicName,
-            allowsUpdateInstall: viewModel.allowsProcessTermination,
-            updaterIsUsable: updaterIsUsable,
-            installLocation: viewModel.installLocation,
-            stems: stems?.menuSnapshot
-        )
+        var context = updateContext(for: viewModel, updaterIsUsable: updaterIsUsable)
+        context.selectedSource = selected
+        context.allowsCaptureSourceChange = viewModel.state.allowsCaptureSourceChange
+        context.permissionGranted = viewModel.permissionStatus == .granted
+        context.apps = apps
+        context.selectedAppName = selectedAppName
+        context.inputDevices = devices
+        context.selectedMicName = selectedMicName
+        context.stems = stems?.menuSnapshot
+        return context
     }
 
     /// The menu, with its Stems row joined to `stems` and to the small window.

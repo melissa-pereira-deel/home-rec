@@ -57,10 +57,10 @@ struct StemsStatusLineTests {
         defer { shown.close() }
         #expect(shown.line == nil)
 
-        try await rig.showTake()
+        try await rig.showTake(at: .making)
         await shown.update()
         #expect(shown.line != nil)
-        try await rig.finishStems()
+        await rig.finish(try #require(rig.queue.currentAttempt), with: .done(folder: rig.harness.saveDirectory))
         await shown.update()
         #expect(shown.line == nil && shown.cancelButton == nil)
         #expect(shown.showInFinder != nil)
@@ -70,6 +70,66 @@ struct StemsStatusLineTests {
         await shown.update()
         #expect(shown.line == nil)
         #expect(shown.showInFinder != nil)
+    }
+
+    /// The same picture as without stems, so no text, no gap and no ✕.
+    @Test("A recording that waits has no line, whatever it waits for", arguments: StemsSurface.allCases, StemsWaitCase.allCases)
+    func waitsWithoutALine(_ surface: StemsSurface, _ wait: StemsWaitCase) async throws {
+        let rig = try await StemsStatusLineRig()
+        defer { rig.cleanUp() }
+        try await rig.showTake(waitingFor: wait)
+        let shown = await UnseenSurface(surface, rig, stems: rig.status)
+        defer { shown.close() }
+        #expect(rig.status.recording == .nothing)
+        #expect(shown.line == nil && shown.cancelButton == nil && shown.tryAgainButton == nil)
+        let without = await UnseenSurface(surface, rig, stems: nil)
+        defer { without.close() }
+        let end = try #require(shown.showInFinder).frame.maxY + 40
+        #expect(without.showInFinder?.frame == shown.showInFinder?.frame)
+        if rig.status.strip == nil {
+            #expect(shown.render().isSame(as: without.render()))
+        } else if surface == .window {
+            #expect(shown.render().isSame(as: without.render(), above: end))
+        }
+    }
+
+    @Test("One stems message at a time: while the strip shows there is no line, and it comes back after",
+          arguments: StemsSurface.allCases)
+    func givesWayToTheStrip(_ surface: StemsSurface) async throws {
+        let rig = try await StemsStatusLineRig()
+        defer { rig.cleanUp() }
+        try await rig.showTake(at: .noSpace)
+        let shown = await UnseenSurface(surface, rig, stems: rig.status)
+        defer { shown.close() }
+        let finder = try #require(shown.showInFinder).frame, line = try #require(shown.line).frame
+        let before = shown.render()
+
+        try await rig.failSetup(.offline)
+        await shown.update()
+        #expect(shown.strip != nil && shown.line == nil && shown.cancelButton == nil && shown.tryAgainButton == nil)
+        #expect(shown.render().isSame(as: before, above: finder.maxY), "something above it moved")
+
+        // The preference alone: Off itself drops the recording too.
+        rig.isOn = false
+        rig.status.refresh()
+        await waitUntil("the strip to have gone") { shown.strip == nil }
+        await shown.update()
+        #expect(shown.line?.frame == line)
+    }
+
+    @Test("A strip that waits for the Applications folder notice takes no line away; the strip itself does")
+    func lineBesideTheNotice() async throws {
+        let rig = try await StemsStatusLineRig(
+            install: .elsewhere(URL(fileURLWithPath: "/Users/me/Downloads/Home Rec.app", isDirectory: true)))
+        defer { rig.cleanUp() }
+        try await rig.showTake(at: .noSpace)
+        try await rig.failSetup(.offline)
+        let shown = await UnseenSurface(.window, rig, stems: rig.status)
+        defer { shown.close() }
+        #expect(shown.strip == nil && shown.line != nil)
+        rig.recorder.dismissInstallLocationNotice()
+        await shown.update()
+        #expect(shown.strip != nil && shown.line == nil)
     }
 
     @Test("Without recording permission the line is hidden, and it comes back with it", arguments: StemsSurface.allCases)
@@ -112,6 +172,8 @@ struct StemsStatusLineTests {
         let rig = try await StemsSettingsRig.showing(.on)
         defer { rig.cleanUp() }
         let take = try #require(try await rig.finishTakes().first).takeURL
+        let job = try #require(rig.queue.jobs.first { $0.takePath == StemPath.canonical(take) })
+        _ = try #require(rig.queue.beginAttempt(jobID: job.id))
         // It keeps to the old recording, so the line is only the window's to hide.
         let status = rig.makeStatus(over: rig.queue, lastRecording: Just(take))
         rig.recorder.lastRecordingURL = take
@@ -198,7 +260,7 @@ struct StemsStatusLineTests {
         #expect(await shown.focus(controlAt: button))
         #expect(shown.cancelButton != nil)
         await shown.pressSpace()
-        #expect(rig.status.line == .waiting(for: .itsTurn))
+        #expect(shown.line == nil && rig.queue.jobs.map(\.phase) == [.queued])
     }
 
     private enum Way: CaseIterable { case click, voiceOver }
@@ -207,7 +269,8 @@ struct StemsStatusLineTests {
     private func cancels(by way: Way) async throws {
         let rig = try await StemsStatusLineRig()
         defer { rig.cleanUp() }
-        try await rig.showTake(at: .waiting)
+        try await rig.harness.finalizeNewTake(into: rig.queue)
+        try await rig.showTake(at: .making)
         #expect(rig.queue.jobs.count == 2)
         let shown = await UnseenSurface(.window, rig, stems: rig.status)
         defer { shown.close() }
@@ -228,7 +291,7 @@ struct StemsStatusLineTests {
         #expect(shown.showInFinder != nil)
     }
 
-    @Test("Try again queues the stems again", arguments: StemsSurface.allCases, [StemsLineCase.failed, .noSpace])
+    @Test("Try again queues the stems again, and the line is gone until they begin", arguments: StemsSurface.allCases, [StemsLineCase.failed, .noSpace])
     func triesAgain(_ surface: StemsSurface, _ target: StemsLineCase) async throws {
         let rig = try await StemsStatusLineRig()
         defer { rig.cleanUp() }
@@ -237,9 +300,11 @@ struct StemsStatusLineTests {
         defer { shown.close() }
         try #require(shown.tryAgainButton).press()
         await shown.update()
-        #expect(shown.line?.value == "Waiting")
-        #expect(shown.tryAgainButton == nil)
-        #expect(rig.queue.jobs.count == 1)
+        #expect(shown.line == nil && shown.tryAgainButton == nil)
+        #expect(rig.queue.jobs.map(\.phase) == [.queued])
+        _ = try rig.begin()
+        await shown.update()
+        #expect(shown.line?.value == "0 percent")
     }
 
     // MARK: - Contrast

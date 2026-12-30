@@ -25,8 +25,8 @@ struct StemsHeldAnnouncementTests {
     enum Ending: CaseIterable, Sendable {
         case failed, finished
 
-        var words: String { self == .failed ? "Stems download failed." : "Stems setup is finished." }
-        var settings: StemsSettingsStatus { self == .failed ? .on(.failed(.download)) : .on(.ready) }
+        var words: String { self == .failed ? "Stems model isn't working." : "Stems setup is finished." }
+        var settings: StemsSettingsStatus { self == .failed ? .on(.failed(.notWorking)) : .on(.ready) }
     }
 
     /// A setup that waits at its compile, with everything closed.
@@ -120,7 +120,7 @@ struct StemsHeldAnnouncementTests {
         rig.isFileClosed.send(true)
         #expect(rig.announced.isEmpty, "said inside the recorder's own turn")
         await settle()
-        #expect(rig.announced == ["Stems download failed. No internet connection."])
+        #expect(rig.announced == ["Stems model didn't download. No internet connection."])
     }
 
     /// The recorder hides the row of the recording before in the turn that the
@@ -211,7 +211,7 @@ struct StemsHeldAnnouncementTests {
         }
         await waitUntil("the announcement") { !app.announced.isEmpty }
         await settle()
-        #expect(app.announced == ["Stems download failed."])
+        #expect(app.announced == ["Stems model didn't download."])
     }
 
     @Test("Turned off before Stop, there is nothing left to tell", arguments: Ending.allCases)
@@ -253,7 +253,7 @@ struct StemsHeldAnnouncementTests {
         await app.recorder.stopRecording()
         await waitUntil("the second failure") { app.status.settings == .on(.failed(.noConnection)) }
         await settle()
-        #expect(app.announced == ["Stems download failed. No internet connection."])
+        #expect(app.announced == ["Stems model didn't download. No internet connection."])
     }
 
     enum Quit: CaseIterable, Sendable { case instead, rightAfterStop }

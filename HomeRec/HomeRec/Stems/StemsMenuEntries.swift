@@ -109,7 +109,7 @@ extension OverflowMenu {
                 row(.on, StemsCopy.menuNewRecordings, isChecked: true),
             ]
             switch setup {
-            case .ready, .failed(.downloadNotAvailable, _):
+            case .ready:
                 return choice
             case .waitingForRecording:
                 return choice + [.separator, .disabledNotice(StemsCopy.downloadsAfterRecording)]
@@ -117,6 +117,9 @@ extension OverflowMenu {
                 return choice + [.separator, .disabledNotice(StemsCopy.menuDownloading)]
             case .settingUp:
                 return choice + [.separator, .disabledNotice(StemsCopy.settingUp)]
+            // Nothing to try again: what helps is said instead.
+            case .failed(.downloadNotAvailable, _):
+                return choice + [.separator, .disabledNotice(StemsCopy.downloadNotAvailableAdvice)]
             case .failed(_, let asks):
                 return choice + [.separator, row(.tryAgain, asks ? StemsCopy.menuTryAgainAsks : StemsCopy.menuTryAgain)]
             }
@@ -131,6 +134,7 @@ private nonisolated extension StemsMenuSnapshot {
         guard case .on(.failed(let problem, _), _) = self else { return StemsCopy.menuTitle }
         return switch problem {
         case .download: StemsCopy.menuTitleDownloadFailed
+        case .notWorking: StemsCopy.menuTitleNotWorking
         case .noConnection: StemsCopy.menuTitleNoConnection
         case .notEnoughSpace: StemsCopy.menuTitleNotEnoughSpace
         case .downloadNotAvailable: StemsCopy.menuTitleDownloadNotAvailable
@@ -161,7 +165,7 @@ extension StemsStatusModel {
         case (.on, .off):
             chooseOn(in: .window)
             if step?.place == .window { showWindow() }
-        case (.tryAgain, .on(.failed(let problem, _), _)) where problem != .downloadNotAvailable:
+        case (.tryAgain, .on(.failed(let problem, _), _)) where problem.canBeTriedAgain:
             // At once if the window asks already, perhaps behind other windows.
             tryDownloadAgain(in: .window, whenAsked: showWindow)
         case (.off, _), (.on, _), (.tryAgain, _):

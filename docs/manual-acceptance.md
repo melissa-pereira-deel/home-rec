@@ -683,19 +683,20 @@ scripts/stems/try-example.sh slow
        **Downloads after this recording**. Record for at least 10 seconds more,
        and stop. Now it says "Downloading".
 6. [ ] **Look at the result.** Wait until the small window no longer says
-       "Downloading" or "Setting up…". Then click the icon. If there is a small
-       line about stems under **Show in Finder**, wait until it is gone. Press Show
-       in Finder. Beside your recording is a folder with the same name and the word
-       "stems", with four files in it: vocals, drums, bass and other. Play the
-       recording itself: it sounds as your recordings always do, from start to end.
+       "Downloading" or "Setting up…". Then click the icon. After a few seconds a
+       small line, **Stems** with a percent, comes under **Show in Finder**. Wait
+       until it is gone. Press Show in Finder. Beside your recording is a folder
+       with the same name and the word "stems", with four files in it: vocals,
+       drums, bass and other. Play the recording itself: it sounds as your
+       recordings always do, from start to end.
 7. [ ] **Turn it off with recordings waiting.** Unplug the charger (on a Mac
        without a battery, turn on Low Power Mode in System Settings). Make two
        recordings of more than 10 seconds each. After the first, the line under
        Show in Finder says **Stems paused on battery** (or "in Low Power Mode", if
-       that is on). After the second it says **Stems waiting**, because the first
-       one's turn comes before it. Choose Split into Stems → **Off…**. The window
-       says **2 recordings aren't split yet**, and that they can't be split later.
-       Press **Keep on**: the switch is still on. Choose Off… again and press
+       that is on). After the second there is no line: the first one's turn comes
+       first, and there is nothing for you to do. Choose Split into Stems →
+       **Off…**. The window says **2 recordings aren't split yet**, and that they
+       can't be split later. Press **Keep on**: the switch is still on. Choose Off… again and press
        **Turn off**: it is off. Plug the charger in again. Both recordings are
        still there, and get no stems folder.
 
@@ -706,9 +707,22 @@ scripts/stems/try-example.sh fail
 ```
 
 8. [ ] **Read the words.** Choose New Recordings… and agree. After about 10
-       seconds the window says **Download failed**, with **Try again**. Look at
-       the menu too: it says so as well. Would you know what happened, and what
-       to do?
+       seconds the window says **Model didn't download**, with **Try again**.
+       Look at the menu too: it says so as well. Would you know what happened,
+       and what to do?
+9. [ ] **The strip.** Close that window and look at the main window. At the bottom:
+       **Stems model didn't download.**, with **Try again**. Press it. The strip
+       says **Downloading stems model…**, and about 10 seconds later it is back
+       to the failure. Does anything else in the window move, or change its size?
+10. [ ] **The strip in the menu bar popover.** With the failure on show, click the
+       menu bar icon: the strip is there at once. Press **Try again**, and wait
+       for the failure. Does **Start recording** ever move under your pointer?
+       Then turn Stems off in the ••• menu and open the popover again: there is
+       no strip, and no gap where it was, from the first moment. Turn it on again
+       for the next step.
+11. [ ] **The strip and a recording.** With the failure on show, press **Start
+       recording**. The strip goes with the folder and file name, and Record is
+       as quick as ever. Stop: it is back.
 
 **Start C, a file that is gone:**
 
@@ -716,10 +730,11 @@ scripts/stems/try-example.sh fail
 scripts/stems/try-example.sh missing
 ```
 
-9. [ ] **Read the words.** Do the same. The window says at once **Download not
+12. [ ] **Read the words.** Do the same. The window says at once **Model not
        available**. There is no Try again. The line under it says what to do:
-       **Check for an update to Home Rec.** Look at the menu too. Would you know
-       what to do?
+       **Check for an update to Home Rec.** Look at the menu too, and at the strip
+       in the main window: **Stems model isn't available.** Would you know what
+       to do?
 
 ### For the builder
 
@@ -733,13 +748,17 @@ model is in [`stems-dev.md`](stems-dev.md).
        agrees to nothing and loses nothing. After a press with Space the ring
        moves on: Agree and Download → the switch · Not now in Settings → Set up… ·
        Try again → the switch · Keep on and Turn off → the switch · the ✕ of the
-       line under a recording → Show in Finder. A click never moves it. Escape
-       closes either place
+       line under a recording → Show in Finder · Try again on the strip → Show in
+       Finder · Try again on the line → Show in Finder. The strip's button comes
+       last, and its ring is the capsule's shape. While the strip shows there is
+       no line under the recording. A click never moves the ring. Escape closes
+       either place
 2. [ ] **VoiceOver, every state.** The panel is one group, "Stems": the switch by
        its label, every line, the buttons, and progress in steps of ten. In the
        menu: the tick and the grey rows. Record whether VoiceOver reads the tip
        of New Recordings, "Adds 4 files…": once at most, and not on the Stems row.
-       The line under a recording, with its ✕ as an action
+       The line under a recording, with its ✕ as an action. The strip: its words,
+       then its button, and no word about the triangle
 3. [ ] **VoiceOver, what it says by itself.** Turn VoiceOver on. Each sentence is
        heard **once**, unless the step says otherwise. **The three steps marked
        MUST PASS have to pass before Stems ships**: no test can hear VoiceOver.
@@ -773,23 +792,23 @@ model is in [`stems-dev.md`](stems-dev.md).
        Quit, and start `scripts/stems/try-example.sh fail`:
 
        - [ ] **MUST PASS. Failed.** Agree and download, close every window and go to
-             another app. After about 10 seconds hear "Stems download failed."
+             another app. After about 10 seconds hear "Stems model didn't download."
              Choose Try Again in the menu: the same, once more
        - [ ] **Failed, with Settings open** and the VoiceOver cursor on the status
              words. Try again. If VoiceOver also reads the changed words by itself,
              record it
        - [ ] **Failed during a recording.** Try again, and start recording All System
              Audio at once, for 20 seconds or more. Hear nothing about Stems until
-             you stop, then "Stems download failed." Play the file: **that sentence
-             is not in it**
+             you stop, then "Stems model didn't download." Play the file: **that
+             sentence is not in it**
 
        Quit, and start `scripts/stems/try-example.sh missing`:
 
-       - [ ] **Not available.** Agree and download. Hear "Stems download not
+       - [ ] **Not available.** Agree and download. Hear "Stems model isn't
              available. Check for an update to Home Rec."
 
-       No example gives "No internet connection." or "Not enough disk space." after
-       "Stems download failed."; tests cover those words. *Known limit:* a sentence
+       No example gives "No internet connection." or "Not enough space." after
+       "Stems model didn't download."; tests cover those words. *Known limit:* a sentence
        that VoiceOver is already speaking when you press Record can be heard at the
        start of that recording. The Off question and the waiting terms are said
        during a recording too, because you have just asked for them
@@ -818,14 +837,26 @@ model is in [`stems-dev.md`](stems-dev.md).
 9. [ ] **Tests that open a real popover**, which CI skips. Run them and record the
        result. They check that every way of closing Settings ends its question,
        that Settings grows without its panel moving, and that the menu bar popover
-       holds still as the line under a recording comes and goes:
+       holds still as the line under a recording and the strip come and go:
        `TEST_RUNNER_HR_STEMS_SETTINGS_POPOVER=1 xcodebuild test -project HomeRec/HomeRec.xcodeproj -scheme HomeRec -destination 'platform=macOS' -only-testing:HomeRecTests/StemsSettingsSectionPopoverTests`
-10. [ ] **Sleep and a lost connection during a download.** Close the lid for a few
+10. [ ] **The strip's motion.** With `scripts/stems/try-example.sh fail`, the main
+        window open and agreed to in Settings: the strip slides up from the bottom
+        edge as the download fails, and back down on Off. With the popover open,
+        its height changes smoothly and nothing above the strip wobbles. When the
+        strip or the line under a recording goes, the popover stays as high for
+        about half a second, then shrinks once; if something else comes first, it
+        doesn't shrink in between. With
+        Reduce Motion on, both only fade. With the popover closed as it fails, the
+        strip is there on opening, without fading in. With the "Applications
+        folder" notice up, the window has no strip until the notice is dismissed.
+        With `missing`, **Check for updates** opens the updater's own window, or
+        isn't there where the menu's row is grey
+11. [ ] **Sleep and a lost connection during a download.** Close the lid for a few
         minutes, and separately turn Wi-Fi off. Each ends in a finished download or
         in words that say what happened, with a Try again that works. *(The
         example makes no request, so this needs a hosted model. Until there is
         one, record it as not run.)*
-11. [ ] **Two copies** with the same data folder, Stems on in both. In the second,
+12. [ ] **Two copies** with the same data folder, Stems on in both. In the second,
         the menu's rows are grey over "Checking whether a model is on this Mac.",
         and Settings has no switch. It still records. Quit
         the first: the second gets its controls by itself. With both running,
@@ -833,7 +864,7 @@ model is in [`stems-dev.md`](stems-dev.md).
         Then an example copy beside a
         normal one, both saving to one folder: each finishes its own stems, and
         neither removes the other's work
-12. [ ] **Withdraw a model.** Install one, let it split a recording, and leave
+13. [ ] **Withdraw a model.** Install one, let it split a recording, and leave
         Stems on. Then start a build whose catalog no longer has the entry **and
         lists its id in `revokedModelIDs`**: the model's files are gone, Stems is
         off, and the finished stems and the recordings are still there. Leaving the

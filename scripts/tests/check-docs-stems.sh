@@ -332,6 +332,49 @@ replace HomeRec/HomeRec/MenuBarController.swift "isSafeToInstall: { [weak viewMo
 run_check "$checkdocs"
 expect "an update call site that rebuilds the predicate inline fails" 1 "HomeRec/HomeRec/MenuBarController.swift must pass \`isSafeToInstall:"
 
+opens_window='stems?.showWindow = { [weak self] in self?.showStemsWindow() }'
+window_wrong="✗ HomeRec/HomeRec/MenuBarController.swift must have the line \`$opens_window\`"
+
+fresh_copy window-missing
+replace HomeRec/HomeRec/MenuBarController.swift "            $opens_window
+" ""
+run_check "$checkdocs"
+expect "a status model that can't open the small window fails" 1 "$window_wrong"
+
+fresh_copy window-commented-out
+replace HomeRec/HomeRec/MenuBarController.swift "$opens_window" "// $opens_window"
+run_check "$checkdocs"
+expect "commented out it isn't there either" 1 "$window_wrong"
+
+checks_updates='stems?.checkForUpdates = { [weak self] in self?.updater.checkForUpdates() }'
+can_check='stems?.canCheckForUpdates = { [weak self] in self.map { OverflowMenu.isUpdateRowLive($0.updateContext()) } ?? false }'
+updates_wrong="✗ HomeRec/HomeRec/MenuBarController.swift must have these two lines"
+
+fresh_copy updates-missing
+replace HomeRec/HomeRec/MenuBarController.swift "            $checks_updates
+" ""
+run_check "$checkdocs"
+expect "a strip whose Check for updates does nothing fails" 1 "$updates_wrong"
+
+fresh_copy updates-never-offered
+replace HomeRec/HomeRec/MenuBarController.swift "$can_check" "// $can_check"
+run_check "$checkdocs"
+expect "so does one that never has it" 1 "$updates_wrong"
+
+follows_popover='stems?.follow(popover)'
+follow_wrong="✗ HomeRec/HomeRec/MenuBarController.swift must have the line \`$follows_popover\`"
+
+fresh_copy popover-not-followed
+replace HomeRec/HomeRec/MenuBarController.swift "            $follows_popover
+" ""
+run_check "$checkdocs"
+expect "a status model that isn't told of the popover fails" 1 "$follow_wrong"
+
+fresh_copy popover-commented-out
+replace HomeRec/HomeRec/MenuBarController.swift "$follows_popover" "// $follows_popover"
+run_check "$checkdocs"
+expect "nor does a comment tell it" 1 "$follow_wrong"
+
 # recorder_names NAME FILE OLD NEW: seeds a stems term where recording or quitting
 # would come to depend on it, and runs the check.
 recorder_names() {
@@ -566,6 +609,67 @@ fresh_copy awaited-wait
 printf 'enum Step { case wait(Int) }\nfunc f(_ g: Gate) async { await g.wait()\n  let s: Step = .wait(2) }\n' > "$case_dir/HomeRec/HomeRec/Stems/Seeded.swift"
 run_check "$checkdocs"
 expect "an awaited wait and enum cases pass" 0 "No semaphores, sleeps or blocking waits"
+
+# The one that is allowed: a quit waits for queue.json, and not for long.
+store=HomeRec/HomeRec/Stems/StemJobStore.swift
+bounded_wait="last.wait(timeout: .now() + limit)"
+quit_callers="✗ waitForWrites is for the end of the app only"
+
+fresh_copy second-wait
+replace "$store" "        io.async(execute: last)
+" "        io.async(execute: last)
+        if $bounded_wait == .timedOut {
+        }
+"
+run_check "$checkdocs"
+expect "a second wait beside the allowed one fails" 1 "✗ Blocking waits in stems code"
+
+fresh_copy wait-elsewhere-in-store
+replace "$store" "    func releaseWrites() { io.resume() }" "    func releaseWrites() {
+        if $bounded_wait == .timedOut {
+        }
+    }"
+run_check "$checkdocs"
+expect "so does the same wait in another function" 1 "✗ Blocking waits in stems code"
+
+fresh_copy unlimited-wait
+replace "$store" "if $bounded_wait == .timedOut {" "last.wait()
+        if limit < 0 {"
+run_check "$checkdocs"
+expect "the allowed wait without its limit fails" 1 "✗ Blocking waits in stems code"
+
+fresh_copy endless-wait
+replace "$store" "$bounded_wait" "last.wait(timeout: .distantFuture)"
+run_check "$checkdocs"
+expect "or with one that never comes" 1 "✗ Blocking waits in stems code"
+
+fresh_copy wait-in-another-file
+printf 'import Foundation\nstruct Other {\n    func waitForWrites(atMost limit: TimeInterval) {\n        if %s == .timedOut {\n        }\n    }\n}\n' \
+  "$bounded_wait" > "$case_dir/HomeRec/HomeRec/Stems/Seeded.swift"
+run_check "$checkdocs"
+expect "the allowed wait in another file fails" 1 "✗ Blocking waits in stems code"
+
+fresh_copy quit-wait-called-outside
+printf 'extension StemJobQueue {\n    func save() { waitForWrites(atMost: 1) }\n}\n' > "$case_dir/HomeRec/HomeRec/Seeded.swift"
+run_check "$checkdocs"
+expect "calling it from anywhere else fails" 1 "$quit_callers"
+
+quit_call="if foldersBeingFlushed.isEmpty { queue.waitForWrites(atMost: dependencies.policy.quitSaveLimit) }"
+fresh_copy quit-wait-called-in-runner
+replace HomeRec/HomeRec/Stems/StemJobRunner.swift "    private func recordingGateChanged(_ isOpen: Bool) {" "    private func recordingGateChanged(_ isOpen: Bool) {
+        $quit_call"
+run_check "$checkdocs"
+expect "also from the rest of the runner" 1 "$quit_callers"
+
+fresh_copy quit-wait-longer
+replace HomeRec/HomeRec/Stems/StemJobRunner.swift "waitForWrites(atMost: dependencies.policy.quitSaveLimit)" "waitForWrites(atMost: .infinity)"
+run_check "$checkdocs"
+expect "or at the end of the app with another limit" 1 "$quit_callers"
+
+fresh_copy quit-wait-in-comment
+printf '/// Not \`waitForWrites(atMost:)\`, which blocks.\nlet seeded = 1 // See waitForWrites.\n' > "$case_dir/HomeRec/HomeRec/Seeded.swift"
+run_check "$checkdocs"
+expect "a comment may name it" 0 "✓ waitForWrites is called only as the app ends"
 
 # --- hidden disk access --------------------------------------------------------
 # hidden_io NAME CODE: seeds a stems file with CODE and runs the check.

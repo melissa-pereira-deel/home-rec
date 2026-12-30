@@ -30,36 +30,69 @@ final class StemsStatusLineRig {
     /// The recording on show, once `showTake` has been called.
     private(set) var take: URL?
 
+    let audioSource = MockAudioSourceProviding()
+    let models: ModelManager
+    let downloader = ScriptedModelDownloader()
+    /// How long the strip shows what it has to.
+    let stripClock = ManualPollClock()
+
+    /// False keeps a finished download in "Setting up".
+    private let mayInstall = CurrentValueSubject<Bool, Never>(true)
+    private let choice = Choice()
+    private final class Choice { var isOn = true }
+    /// The preference by itself, without what Off does to the queue.
+    var isOn: Bool {
+        get { choice.isOn }
+        set { choice.isOn = newValue }
+    }
     private let runner = SpyStemJobRunner()
     private let store = TemporaryModelStore()
+    private let news = News()
+
+    /// What VoiceOver was given to say with no window open: nothing, but for a
+    /// setup that a test has fail, and that once.
+    private final class News {
+        var said: [String] = []
+        var expected = 0
+    }
     private let defaults: UserDefaults
     private let defaultsDomain = "stems-line-\(UUID().uuidString)"
 
-    init(permission: PermissionStatus = .granted, folder: String = "Desktop",
+    init(permission: PermissionStatus = .granted, folder: String = "Desktop", isFolderUnavailable: Bool = false,
          install: InstallLocation = .applications) async throws {
         harness = try StemJobQueueHarness()
         queue = harness.makeQueue()
         queue.runner = runner
         defaults = try #require(UserDefaults(suiteName: defaultsDomain))
+        // Else the main window opens with the first-run sheet.
+        defaults.set(true, forKey: "hasCompletedOnboarding")
         let location = MockSaveLocationProviding(directory: URL(fileURLWithPath: "/Users/me/\(folder)", isDirectory: true))
         if folder == "Desktop" { location.configuredDirectory = nil }
+        if isFolderUnavailable {
+            location.configuredDirectory = URL(fileURLWithPath: "/Volumes/Studio backup, second drive", isDirectory: true)
+            location.isConfiguredLocationUnavailable = true
+        }
         permissions = MockPermissionProviding(permission)
         recorder = CountingRecorder(
             controller: controller, permissions: permissions, clock: ManualClock(),
-            saveLocation: location, audioSource: MockAudioSourceProviding(),
+            saveLocation: location, audioSource: audioSource,
             installLocation: MockInstallLocationProviding(install), defaults: defaults,
             installNoticePresenter: {}, notificationCenter: NotificationCenter()
         )
+        models = ModelManager(store: store.store, catalog: ModelCatalog(entries: [StemsSettingsRig.entry]),
+                              downloader: downloader, notificationCenter: NotificationCenter(), wantsModel: false,
+                              policy: StemsRunPolicy(delayAtLaunch: 0, delayAfterTake: 0), clock: ManualPollClock())
+        models.bind(recordingGate: mayInstall.eraseToAnyPublisher())
+        models.bind(downloadGate: Just(true).eraseToAnyPublisher(), isQuitting: { false })
         status = StemsStatusModel(
-            models: ModelManager(store: store.store, catalog: .shipped,
-                                 downloader: ModelDownloader(store: store.store, environment: .live),
-                                 notificationCenter: NotificationCenter()),
+            models: models,
             queue: queue,
-            preference: StemsStatusModel.Preference(isOn: { true }, set: { _ in }),
+            preference: StemsStatusModel.Preference(isOn: { [choice] in choice.isOn }, set: { [choice] in choice.isOn = $0 }),
             canSplitStems: { true },
             openURL: { _ in Issue.record("the line opens no page") },
             isAppActive: { true },
-            announce: { Issue.record("announced: \($0)") }
+            announce: { [news] in news.said.append($0) },
+            clock: stripClock
         )
         status.bind(recordingGate: Just(true).eraseToAnyPublisher(), isQuitting: { false })
         status.follow(lastRecording: recorder.$lastRecordingURL)
@@ -68,6 +101,8 @@ final class StemsStatusLineRig {
     }
 
     func cleanUp() {
+        #expect(news.said.count == news.expected, "announced: \(news.said)")
+        downloader.end(.failure(.cancelled))
         harness.cleanUp()
         store.cleanup()
         defaults.removePersistentDomain(forName: defaultsDomain)
@@ -87,10 +122,73 @@ final class StemsStatusLineRig {
         return url
     }
 
+    /// Agrees to the download, which then ends with `error`.
+    func failSetup(_ error: ModelDownloadError) async throws { try await failSetup(with: .failure(error)) }
+
+    private func failSetup(with end: Result<DownloadedModelArchive, ModelDownloadError>) async throws {
+        news.expected += 1
+        models.start()
+        await waitUntil("the store to be read") { status.settings == .off }
+        status.chooseOn(in: .settings)
+        status.confirmDownload()
+        await waitUntil("the download") { downloader.started == 1 }
+        downloader.end(end)
+        await waitUntil("the failure") { status.settings.isFailure && !news.said.isEmpty }
+    }
+
+    /// Agrees to the download, which brings a model that can't be used.
+    func failWithAModelThatIsHere() async throws { try await failSetup(with: .success(try .lost(in: store.store))) }
+
+    /// The question that Off asks is announced as well.
+    func turnOff() {
+        if !queue.unfinishedJobs.isEmpty { news.expected += 1 }
+        status.chooseOff(in: .settings)
+        status.confirmOff()
+    }
+
+    /// Try again, wherever it is, and the next try fails too.
+    func failAgain(_ error: ModelDownloadError, after press: () -> Void) async {
+        let started = downloader.started
+        press()
+        await waitUntil("the next download") { downloader.started == started + 1 }
+        await failDownload(error)
+    }
+
+    /// Ends the download that is under way.
+    func failDownload(_ error: ModelDownloadError) async {
+        news.expected += 1
+        downloader.end(.failure(error))
+        await waitUntil("the failure") { status.settings.isFailure && news.said.count == news.expected }
+    }
+
+    /// The popover keeps the height that something of stems has just freed until
+    /// this wait is over.
+    func letPopoverShrink() async {
+        await waitUntil("the popover's wait") { stripClock.sleeperCount > 0 }
+        stripClock.advance(by: 0.5)
+        await settle()
+    }
+
+    /// Hands over an archive that will not extract, and is not tried.
+    func stayInSetup() async throws {
+        mayInstall.send(false)
+        let staging = try store.store.makeStaging()
+        let archive = staging.appending(path: "archive.aar", directoryHint: .notDirectory)
+        try Data("no archive".utf8).write(to: archive)
+        downloader.end(.success(DownloadedModelArchive(entry: StemsSettingsRig.entry, staging: staging, archive: archive)))
+        await waitUntil("the setting up") { status.settings == .on(.settingUp) }
+    }
+
     func begin() throws -> StemAttempt {
         let path = StemPath.canonical(try #require(take))
         let job = try #require(queue.jobs.last { $0.takePath == path })
         return try #require(queue.beginAttempt(jobID: job.id))
+    }
+
+    /// The next recording, which is on show from here.
+    func beginAnother() async throws -> StemAttempt {
+        try await showTake("recording_2026-12-26_11-05-40.wav")
+        return try begin()
     }
 
     func finish(_ attempt: StemAttempt, with result: StemAttemptResult) async {
@@ -109,13 +207,12 @@ final class StemsStatusLineRig {
     }
 }
 
-/// What the job of the recording on show has come to.
+/// What the job of the recording on show has come to, where that has a line.
 enum StemsLineCase: String, CaseIterable, Sendable {
-    case waiting, making, paused, battery, lowPower, failed, noSpace
+    case making, paused, battery, lowPower, failed, noSpace
 
     var line: StemsLine {
         switch self {
-        case .waiting: .waiting(for: .anotherRecording)
         case .making: .making(StemsPercent(fraction: 0.34))
         case .paused: .paused(.busyOrHot)
         case .battery: .paused(.battery)
@@ -129,10 +226,8 @@ enum StemsLineCase: String, CaseIterable, Sendable {
 extension StemsStatusLineRig {
     /// Shows a recording and takes its job to `target`, the way the queue does.
     func showTake(_ name: String = fileName, at target: StemsLineCase) async throws {
-        if target == .waiting { try await harness.finalizeNewTake(into: queue) }
         try await showTake(name)
         switch target {
-        case .waiting: break
         case .making: queue.reportProgress(0.345, for: try begin())
         case .paused, .battery, .lowPower:
             _ = try begin()
@@ -142,6 +237,79 @@ extension StemsStatusLineRig {
         }
         await settle()
         #expect(status.line == target.line)
+    }
+}
+
+/// What a recording can wait for. None of it has a line.
+enum StemsWaitCase: String, CaseIterable, Sendable {
+    case itsTurn, anotherRecording, anotherThatIsPaused, setup, failedSetup, pausedInFailedSetup, failedWithItsModel
+}
+
+extension StemsStatusLineRig {
+    func showTake(waitingFor wait: StemsWaitCase) async throws {
+        if wait == .anotherRecording || wait == .anotherThatIsPaused { try await harness.finalizeNewTake(into: queue) }
+        if wait == .setup || wait == .failedSetup || wait == .pausedInFailedSetup { try await failSetup(.offline) }
+        try await showTake()
+        switch wait {
+        case .itsTurn, .anotherRecording, .failedSetup: break
+        case .anotherThatIsPaused, .pausedInFailedSetup: queue.setPauseReasons([.battery])
+        case .setup: try await downloadAgain(reaching: 0.341)
+        case .failedWithItsModel:
+            await finish(try begin(), with: .failed(.engine))
+            try await failSetup(.other(.timeout))
+        }
+        await settle()
+        #expect(queue.jobs.contains { $0.takePath == take.map(StemPath.canonical) })
+    }
+}
+
+/// What the strip about the model says.
+enum StemsStripCase: String, CaseIterable, Sendable {
+    case failed, noConnection, noSpace, notAvailable, downloading, settingUp, notWorking
+    /// The updater can't be asked.
+    case notAvailableNoUpdater
+
+    var strip: StemsModelStrip {
+        switch self {
+        case .failed: .failed(.download)
+        case .noConnection: .failed(.noConnection)
+        case .noSpace: .failed(.notEnoughSpace(requiredBytes: 224_000_000))
+        case .notAvailable, .notAvailableNoUpdater: .failed(.downloadNotAvailable)
+        case .downloading: .downloading(StemsPercent(fraction: 0.34))
+        case .settingUp: .settingUp
+        case .notWorking: .failed(.notWorking)
+        }
+    }
+
+    var button: StemsModelStrip.Action? { self == .notAvailableNoUpdater ? nil : strip.action }
+}
+
+extension StemsStatusLineRig {
+    /// Takes the setup to `target`, by a first failure and Try again.
+    func showStrip(_ target: StemsStripCase) async throws {
+        status.canCheckForUpdates = { target != .notAvailableNoUpdater }
+        switch target {
+        case .failed, .downloading, .settingUp: try await failSetup(.other(.timeout))
+        case .noConnection: try await failSetup(.offline)
+        case .noSpace: try await failSetup(.noSpace(requiredBytes: 224_000_000))
+        case .notAvailable, .notAvailableNoUpdater: try await failSetup(.withdrawn)
+        case .notWorking: try await failWithAModelThatIsHere()
+        }
+        if target == .downloading || target == .settingUp {
+            try await downloadAgain(reaching: 0.341)
+        }
+        if target == .settingUp { try await stayInSetup() }
+        #expect(status.strip == target.strip)
+    }
+
+    /// Try again on the strip, and the least time that it shows is over.
+    func downloadAgain(reaching fraction: Double) async throws {
+        let started = downloader.started
+        status.runStripAction()
+        await waitUntil("the next download") { downloader.started == started + 1 && stripClock.sleeperCount == 1 }
+        stripClock.advance(by: 1)
+        downloader.reach(fraction, of: StemsSettingsRig.entry)
+        await settle()
     }
 }
 
@@ -210,6 +378,13 @@ final class UnseenWindow: NSWindow {
     @objc(_allowsAnyValidResponder) private func buttonsTakeTheKeyboard() -> Bool { hasKeyboardNavigation }
     override var mouseLocationOutsideOfEventStream: NSPoint { pointer }
 
+    /// AppKit orders a window in, for anyone to see, to show a sheet on it. So
+    /// it gets none, and closing the surface says so: here is outside any test.
+    private(set) var refusedSheets = 0
+    override func beginSheet(_ sheet: NSWindow, completionHandler: ((NSApplication.ModalResponse) -> Void)? = nil) {
+        refusedSheets += 1
+    }
+
     /// AppKit can keep a window longer than its test does, and the app's other
     /// tests ask for the windows on screen.
     override func close() {
@@ -224,16 +399,31 @@ final class UnseenWindow: NSWindow {
 final class UnseenSurface {
     let window: UnseenWindow
     let hosting: NSHostingView<AnyView>
+    /// Never shown. It only posts what AppKit posts for the real one, whose
+    /// place `window` takes.
+    private let popover = NSPopover()
 
     convenience init(_ surface: StemsSurface, _ rig: StemsStatusLineRig, stems: StemsStatusModel?,
-                     contrast: ColorSchemeContrast = .standard, hasKeyboardNavigation: Bool = false) async {
+                     contrast: ColorSchemeContrast = .standard, reduceMotion: Bool = false,
+                     hasKeyboardNavigation: Bool = false) async {
+        // Closed until it has been laid out, whatever was open before it.
+        stems?.follow(NSPopover())
         await self.init(surface.view(rig, stems: stems)
             .background(surface.ground)
             .homeRecTheme()
-            // The public key is read-only. This is the one the system setting
-            // writes, so a view that reads the contrast itself follows it too.
-            .environment(\._colorSchemeContrast, contrast), hasKeyboardNavigation: hasKeyboardNavigation)
+            // The public keys are read-only. These are the ones the system
+            // settings write, so a view that reads one itself follows it too.
+            .environment(\._colorSchemeContrast, contrast)
+            .environment(\._accessibilityReduceMotion, reduceMotion), hasKeyboardNavigation: hasKeyboardNavigation)
+        guard surface == .popover, let stems else { return }
+        stems.follow(popover)
+        openPopover()
+        await update()
     }
+
+    /// The popover has closed, and has opened again. Its views stay as they are.
+    func closePopover() { NotificationCenter.default.post(name: NSPopover.didCloseNotification, object: popover) }
+    func openPopover() { NotificationCenter.default.post(name: NSPopover.didShowNotification, object: popover) }
 
     init(_ root: some View, hasKeyboardNavigation: Bool = false) async {
         Self.setAccessibility(on: true)
@@ -251,6 +441,7 @@ final class UnseenSurface {
     }
 
     func close() {
+        #expect(window.refusedSheets == 0, "a sheet would have put this window on the screen")
         window.close()
         Self.setAccessibility(on: false)
     }
@@ -463,8 +654,20 @@ final class UnseenSurface {
     /// The line itself, not its buttons.
     var line: LiveSpokenElement? { element(StemsCopy.spokenLabel) }
     var cancelButton: LiveSpokenElement? { element(StemsCopy.spokenCancelStems) }
-    var tryAgainButton: LiveSpokenElement? { element(StemsCopy.tryAgain) }
+    /// The line's, not the strip's.
+    var tryAgainButton: LiveSpokenElement? {
+        elements.first { $0.label == StemsCopy.tryAgain && $0.help != StemsCopy.spokenTryDownloadAgainHint }
+    }
     var showInFinder: LiveSpokenElement? { element("Show in Finder") }
+
+    /// What the strip says, and its button. Try again there and on the line
+    /// under a recording are told apart by what they do.
+    var strip: LiveSpokenElement? {
+        elements.first { $0.role == NSAccessibility.Role.staticText.rawValue && $0.label?.contains("tems model") == true }
+    }
+    var stripButton: LiveSpokenElement? {
+        elements.first { $0.label == StemsCopy.checkForUpdates || $0.help == StemsCopy.spokenTryDownloadAgainHint }
+    }
     /// The panel's switch.
     var toggle: LiveSpokenElement? { elements.first { $0.role == NSAccessibility.Role.checkBox.rawValue } }
 }
@@ -541,6 +744,27 @@ struct RenderedSurface {
         }
         return CGFloat(brightest) / 255
     }
+
+    /// How far a pixel is from the one at `ground`, at the most in any color.
+    private func contrast(_ place: Int, with ground: Int) -> Int {
+        guard let data = rep.bitmapData else { return 0 }
+        return (0..<3).map { abs(Int(data[place + $0]) - Int(data[ground + $0])) }.max() ?? 0
+    }
+
+    /// Where, in the lowest `height` points, something is drawn here and nothing
+    /// in `other`.
+    func ink(inLowest height: CGFloat, notIn other: RenderedSurface) -> [Int] {
+        let first = (rep.pixelsHigh - Int(height * 2)) * rep.bytesPerRow, corner = lowestCorner
+        return stride(from: first, to: corner, by: rep.samplesPerPixel).filter {
+            contrast($0, with: corner) > 60 && other.contrast($0, with: corner) < 6
+        }
+    }
+
+    /// Whether any of `ink` can be seen here.
+    func shows(_ ink: [Int]) -> Bool { ink.contains { contrast($0, with: lowestCorner) > 14 } }
+
+    /// Only ever the ground, or the fill of what is there.
+    private var lowestCorner: Int { (rep.pixelsHigh - 3) * rep.bytesPerRow + 6 * rep.samplesPerPixel }
 
     /// A part of the surface, to compare with the same part of another.
     func part(_ area: CGRect) -> [Data] {

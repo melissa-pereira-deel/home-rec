@@ -54,12 +54,16 @@ nonisolated struct StemAttempt: Hashable, Sendable {
 /// The retry rule: an attempt counts against `StemsPolicy.maximumAttempts`
 /// from the moment it starts. `.retryableFailure` leaves the job waiting at
 /// the head of the queue while it has attempts left, and turns it into
-/// `failed(.engine)` on the last one. `.interrupted` gives its attempt back.
+/// `failed(.engine)` on the last one, and so does `.stoppedByMemoryPressure`.
+/// `.interrupted` gives its attempt back.
 nonisolated enum StemAttemptResult: Equatable, Sendable {
     /// Paused, quit, updated or recorded over before the end. The job waits
     /// at the head of the queue, restarts from zero, and the attempt does not
     /// count.
     case interrupted
+    /// Paused because the Mac ran short of memory, and for nothing else. The
+    /// job waits and restarts like an interrupted one, but the attempt counts.
+    case stoppedByMemoryPressure
     case done(folder: URL)
     case failed(StemsFailure)
     /// A failure worth another try (the take changed under the engine, a
@@ -237,13 +241,13 @@ final class StemJobQueue: ObservableObject {
     /// driven from a test.
     struct Dependencies {
         /// A usable model is on this Mac, whether or not it can be loaded at
-        /// this moment, or is on its way: being downloaded or set up. An
-        /// in-memory read. While false a finished take is refused for good;
-        /// waiting jobs stay.
+        /// this moment, or was asked for: being downloaded or set up, or that
+        /// failed and the user can try again. An in-memory read. While false a
+        /// finished take is refused for good; waiting jobs stay.
         ///
         /// Apart from `isModelReady` because a take recorded while a model is
         /// set up, or warmed after an OS update, must still get its stems.
-        var isModelInstalledOrOnItsWay: @MainActor () -> Bool
+        var isModelInstalledOrAskedFor: @MainActor () -> Bool
         /// An attempt may load the model now. An in-memory read. While false
         /// no attempt starts and jobs wait; whoever turns it true tells the
         /// runner, with `jobsDidBecomeRunnable()`.
@@ -335,7 +339,7 @@ final class StemJobQueue: ObservableObject {
     /// Called by the recorder once per take whose file closed cleanly, before
     /// it reports the stop.
     ///
-    /// No file-system call: the cheap checks (Stems on, a model here or on its way,
+    /// No file-system call: the cheap checks (Stems on, a model here or asked for,
     /// not a microphone, long enough, made from a file the recorder knows) run
     /// on values alone, and an eligible take is added as a provisional job with no identity. Its write and its
     /// identity read both happen off the main actor afterwards; a take whose
@@ -346,7 +350,7 @@ final class StemJobQueue: ObservableObject {
         let verdict = StemsEligibility.atEnqueue(
             take,
             isEnabled: active,
-            isModelInstalled: active && dependencies.isModelInstalledOrOnItsWay()
+            isModelInstalled: active && dependencies.isModelInstalledOrAskedFor()
         )
         guard verdict == .eligible else {
             logRefusal(verdict)
@@ -959,9 +963,11 @@ final class StemJobQueue: ObservableObject {
         switch result {
         case .interrupted:
             jobs[index].attempts = max(0, jobs[index].attempts - 1)
-        case .retryableFailure:
+        case .retryableFailure, .stoppedByMemoryPressure:
             if jobs[index].attempts >= StemsPolicy.maximumAttempts {
-                settle(index, as: .failed(.engine), now: now)
+                // The same to the user. The support report tells them apart.
+                let reason = result == .stoppedByMemoryPressure ? StemAttemptEnding.reason(for: result) : nil
+                settle(index, as: .failed(.engine), reason: reason, now: now)
             }
         case .done(let folder):
             lastOutcome = StemLastOutcome(.done, date: now)
@@ -1081,6 +1087,10 @@ final class StemJobQueue: ObservableObject {
     func holdWrites() { store.holdWrites() }
     func releaseWrites() { store.releaseWrites() }
 
+    /// Blocks until what has changed so far is in `queue.json`, for `limit` at
+    /// most. For the end of the app, and nothing else.
+    func waitForWrites(atMost limit: TimeInterval) { store.waitForWrites(atMost: limit) }
+
     private func resumeSettleWaitersIfIdle() {
         guard identityReadsInFlight == 0, !settleWaiters.isEmpty else { return }
         let waiters = settleWaiters
@@ -1090,9 +1100,12 @@ final class StemJobQueue: ObservableObject {
 
     /// Ends a job as failed: kept for the newest take's "Try again",
     /// otherwise dropped.
-    private func settle(_ index: Int, as phase: StemJob.Phase, now: Date) {
+    ///
+    /// - Parameter reason: for the support report, if the failure's own token
+    ///   says too little.
+    private func settle(_ index: Int, as phase: StemJob.Phase, reason: String? = nil, now: Date) {
         if case .failed(let failure) = phase {
-            lastOutcome = StemLastOutcome(.failed, reason: failure.logToken, date: now)
+            lastOutcome = StemLastOutcome(.failed, reason: reason ?? failure.logToken, date: now)
         }
         if index == jobs.indices.last {
             jobs[index].phase = phase

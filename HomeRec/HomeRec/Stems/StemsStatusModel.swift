@@ -4,8 +4,9 @@
 //
 //  What the stems surfaces show, and what their controls do. The panel, in
 //  Settings and in the window, reads `settings` and what `step` asks in its
-//  place; the line under a recording reads `recording`; the ••• menu reads
-//  `menuSnapshot` as it opens. None of them reads the manager or the queue.
+//  place; the line under a recording reads `recording`; the strip about a model
+//  that didn't download reads `strip`; the ••• menu reads `menuSnapshot` as it
+//  opens. None of them reads the manager or the queue.
 //  What VoiceOver says by itself is decided here too, from the same values
 //  (`StemsAnnouncement`).
 //
@@ -64,10 +65,7 @@ nonisolated enum StemsSettingsStatus: Equatable, Sendable {
         case .downloading(let percent): return StemsCopy.downloading(percent)
         case .waitingForRecording: return StemsCopy.downloadsAfterRecording
         case .settingUp: return StemsCopy.settingUp
-        case .failed(.download): return StemsCopy.downloadFailed
-        case .failed(.noConnection): return StemsCopy.noConnection
-        case .failed(.notEnoughSpace): return StemsCopy.notEnoughSpace
-        case .failed(.downloadNotAvailable): return StemsCopy.downloadNotAvailable
+        case .failed(let problem): return problem.text
         }
     }
 
@@ -79,25 +77,16 @@ nonisolated enum StemsSettingsStatus: Equatable, Sendable {
         case .downloading(let percent): StemsCopy.spokenDownloading(percent)
         case .waitingForRecording: StemsCopy.downloadsAfterRecording
         case .settingUp: StemsCopy.spokenSettingUp
-        case .failed(.download): StemsCopy.downloadFailed
-        case .failed(.noConnection): StemsCopy.spokenNoConnection
-        case .failed(.notEnoughSpace): StemsCopy.spokenNotEnoughSpace
-        case .failed(.downloadNotAvailable): StemsCopy.downloadNotAvailable
+        case .failed(let problem): problem.spokenValue
         }
     }
 
-    /// The tooltip of `text`, and VoiceOver's hint for it.
-    var tooltip: String? {
-        switch self {
-        case .on(.failed(.notEnoughSpace(let bytes))): StemsCopy.notEnoughSpaceTooltip(requiredBytes: bytes)
-        case .on, .off, .notKnownYet, .hidden: nil
-        }
-    }
-
-    /// The line under `text`, where there is no button that helps. Not a
-    /// tooltip: that is there only for a pointer that rests on the words.
+    /// The line under `text`, where the user has something to do before a button
+    /// can help, or there is none that would. Not a tooltip: that is there only
+    /// for a pointer that rests on the words.
     var advice: String? {
-        self == .on(.failed(.downloadNotAvailable)) ? StemsCopy.downloadNotAvailableAdvice : nil
+        if case .on(.failed(let problem)) = self { return problem.advice }
+        return nil
     }
 
     /// The switch's.
@@ -117,8 +106,10 @@ nonisolated enum StemsSettingsStatus: Equatable, Sendable {
         return false
     }
 
-    /// Not for a file that is gone: only an update can help then.
-    var offersTryAgain: Bool { isFailure && self != .on(.failed(.downloadNotAvailable)) }
+    var offersTryAgain: Bool {
+        if case .on(.failed(let problem)) = self { return problem.canBeTriedAgain }
+        return false
+    }
 }
 
 /// How far the model is, with Stems on.
@@ -132,13 +123,49 @@ nonisolated enum StemsModelProgress: Equatable, Sendable {
 }
 
 nonisolated enum StemsModelProblem: Equatable, Sendable {
-    /// Anything Try again may help with, a damaged archive included.
+    /// It didn't come, or what came was damaged.
     case download
     case noConnection
     /// With what the download needs free.
     case notEnoughSpace(requiredBytes: Int64)
     /// The host no longer has the file.
     case downloadNotAvailable
+    /// The model is here, or was all there, and can't be used.
+    case notWorking
+
+    /// In the panel, under "Split new recordings into stems".
+    var text: String {
+        switch self {
+        case .download: StemsCopy.downloadFailed
+        case .notWorking: StemsCopy.notWorking
+        case .noConnection: StemsCopy.noConnection
+        case .notEnoughSpace: StemsCopy.notEnoughSpace
+        case .downloadNotAvailable: StemsCopy.downloadNotAvailable
+        }
+    }
+
+    /// What VoiceOver reads there, after "Stems".
+    var spokenValue: String {
+        switch self {
+        case .download: StemsCopy.downloadFailed
+        case .notWorking: StemsCopy.notWorking
+        case .noConnection: StemsCopy.spokenNoConnection
+        case .notEnoughSpace: StemsCopy.spokenNotEnoughSpace
+        case .downloadNotAvailable: StemsCopy.downloadNotAvailable
+        }
+    }
+
+    /// What the user has to do about it, or know to do it, beyond Try again.
+    var advice: String? {
+        switch self {
+        case .download, .noConnection, .notWorking: nil
+        case .notEnoughSpace(let bytes): StemsCopy.notEnoughSpaceAdvice(requiredBytes: bytes)
+        case .downloadNotAvailable: StemsCopy.downloadNotAvailableAdvice
+        }
+    }
+
+    /// Not a file that is gone: only an update can help then.
+    var canBeTriedAgain: Bool { self != .downloadNotAvailable }
 }
 
 /// What the user is told about a model before agreeing to download it. All of
@@ -222,6 +249,7 @@ nonisolated extension StemsModelProblem {
         case .offline: self = .noConnection
         case .noSpace(let bytes): self = .notEnoughSpace(requiredBytes: bytes)
         case .downloadNotAvailable: self = .downloadNotAvailable
+        case .notWorking: self = .notWorking
         case .integrity, .other: self = .download
         }
     }
@@ -238,9 +266,10 @@ nonisolated enum StemsRecordingStatus: Equatable, Sendable {
     case saved(folder: URL)
 }
 
-/// The line under Show in Finder. It always offers a ✕.
+/// The line under Show in Finder: progress, a pause, or a failure of this
+/// recording's own. It always offers a ✕. A recording that only waits has no
+/// line, whatever it waits for: nothing is wrong and nothing is asked.
 nonisolated enum StemsLine: Equatable, Sendable {
-    case waiting(for: StemsWait)
     case making(StemsPercent)
     case paused(StemsLinePause)
     case failed
@@ -248,7 +277,6 @@ nonisolated enum StemsLine: Equatable, Sendable {
 
     var text: String {
         switch self {
-        case .waiting: StemsCopy.waiting
         case .making(let percent): StemsCopy.making(percent)
         case .paused(.battery): StemsCopy.pausedOnBattery
         case .paused(.lowPowerMode): StemsCopy.pausedInLowPowerMode
@@ -260,9 +288,7 @@ nonisolated enum StemsLine: Equatable, Sendable {
 
     var tooltip: String? {
         switch self {
-        case .waiting(for: .setup): StemsCopy.waitingForSetupTooltip
-        case .waiting(for: .anotherRecording): StemsCopy.waitingTooltip
-        case .waiting(for: .itsTurn), .making, .failed: nil
+        case .making, .failed: nil
         case .paused(.battery): StemsCopy.pausedOnBatteryTooltip
         case .paused(.lowPowerMode): StemsCopy.pausedInLowPowerModeTooltip
         case .paused(.busyOrHot): StemsCopy.pausedTooltip
@@ -273,7 +299,6 @@ nonisolated enum StemsLine: Equatable, Sendable {
     /// VoiceOver's value for the line, whose label is `StemsCopy.spokenLabel`.
     var spokenValue: String {
         switch self {
-        case .waiting: StemsCopy.spokenWaiting
         case .making(let percent): StemsCopy.spokenPercent(percent)
         case .paused(.battery): StemsCopy.spokenPausedOnBattery
         case .paused(.lowPowerMode): StemsCopy.spokenPausedInLowPowerMode
@@ -286,23 +311,8 @@ nonisolated enum StemsLine: Equatable, Sendable {
     var offersTryAgain: Bool {
         switch self {
         case .failed, .noSpace: true
-        case .waiting, .making, .paused: false
+        case .making, .paused: false
         }
-    }
-}
-
-/// What a recording that says "waiting" is waiting for.
-nonisolated enum StemsWait: Equatable, Sendable {
-    /// The model isn't ready, or its setup failed.
-    case setup
-    case anotherRecording
-    /// Nothing: it is next, and about to start.
-    case itsTurn
-
-    /// The model first: until it is ready, no recording is being split that
-    /// this one could be behind.
-    init(model: ModelInstallState, isBehindAnother: Bool) {
-        self = model.isSetupUnfinished ? .setup : isBehindAnother ? .anotherRecording : .itsTurn
     }
 }
 
@@ -314,20 +324,21 @@ nonisolated enum StemsLinePause: Equatable, Sendable {
 nonisolated extension StemsRecordingStatus {
     /// - Parameters:
     ///   - job: the queue's status for the recording on show, and no other.
-    ///   - wait: what it waits for, if it is waiting. The setup comes before a
-    ///     pause, whose end would start nothing yet.
-    init(job: StemJobStatus, waitingFor wait: StemsWait, canSplitStems: Bool) {
+    ///   - model: until it is ready a pause isn't what holds the recording up,
+    ///     and its end would start nothing. A split that failed with the model
+    ///     waits for it too: the strip has the button that helps.
+    init(job: StemJobStatus, model: ModelInstallState, canSplitStems: Bool) {
         guard canSplitStems else { self = .nothing; return }
         switch job {
-        case .none: self = .nothing
-        case .queued: self = .line(.waiting(for: wait))
+        case .none, .queued: self = .nothing
         case .running(let fraction): self = .line(.making(StemsPercent(fraction: fraction)))
         // Record is on screen then, and nothing else should be.
         case .paused(.recording): self = .nothing
-        case .paused where wait == .setup: self = .line(.waiting(for: .setup))
+        case .paused where model.isSetupUnfinished: self = .nothing
         case .paused(.battery): self = .line(.paused(.battery))
         case .paused(.lowPowerMode): self = .line(.paused(.lowPowerMode))
         case .paused(.sleep), .paused(.thermal), .paused(.memoryPressure): self = .line(.paused(.busyOrHot))
+        case .failed(.engine) where model.hasFailed: self = .nothing
         case .failed(.engine), .failed(.writeFailed): self = .line(.failed)
         case .failed(.insufficientSpace(let bytes)): self = .line(.noSpace(requiredBytes: bytes))
         case .done(let folder): self = .saved(folder: folder)
@@ -413,11 +424,20 @@ final class StemsStatusModel {
     /// says. The one being recorded isn't among them.
     private(set) var unfinishedCount = 0
     private(set) var recording = StemsRecordingStatus.nothing
+    /// What the strip at the bottom of the window and the popover says, if there
+    /// is one: whether a surface has room for it is for the surface.
+    private(set) var strip: StemsModelStrip?
     /// Goes up when the stems of the recording on show are finished, while this
     /// app watched. The moment to call `claimSavedAnnouncement()`.
     private(set) var savedCount = 0
 
-    /// The line under Show in Finder, when there is one.
+    /// Whether the menu-bar popover is open, once it has opened all the way. Its
+    /// views learn it here: they are kept while it is closed, and SwiftUI doesn't
+    /// promise to tell them. See `follow(_:)`.
+    private(set) var isPopoverOpen = false
+
+    /// The line under Show in Finder, when there is one. A surface that shows the
+    /// strip leaves it out.
     var line: StemsLine? {
         if case .line(let line) = recording { return line }
         return nil
@@ -430,6 +450,18 @@ final class StemsStatusModel {
         return nil
     }
 
+    /// Opens the small window or brings it forward, for the terms that Try again
+    /// on the strip may have to ask. Set by whoever has the window.
+    @ObservationIgnored var showWindow: @MainActor () -> Void = {}
+
+    /// Runs the updater's own check, for a model that only an update can bring.
+    /// Set by whoever has the updater, with whether it can be asked now.
+    @ObservationIgnored var checkForUpdates: @MainActor () -> Void = {}
+    @ObservationIgnored var canCheckForUpdates: @MainActor () -> Bool = { false }
+
+    /// In seconds, on the strip.
+    private static let shortestTry: TimeInterval = 0.6
+
     @ObservationIgnored private let models: ModelManager
     @ObservationIgnored private let queue: StemJobQueue
     @ObservationIgnored private let preference: Preference
@@ -437,6 +469,8 @@ final class StemsStatusModel {
     @ObservationIgnored private let openURL: @MainActor (URL) -> Void
     @ObservationIgnored private let isAppActive: @MainActor () -> Bool
     @ObservationIgnored private let announce: @MainActor (String) -> Void
+    /// Also what the popover waits by.
+    @ObservationIgnored let clock: any PollClock
 
     /// The recording on show.
     @ObservationIgnored private var take: URL?
@@ -451,6 +485,8 @@ final class StemsStatusModel {
     /// The model the user agreed to since launch. Try again asks no second time
     /// for it, and never starts any other without asking.
     @ObservationIgnored private var agreedTo: ModelEntry?
+    /// The wait that keeps a failure off the strip, while there is one.
+    @ObservationIgnored private var failureWait: Task<Void, Never>?
     /// These three as in `StemsAnnouncement.Moment`.
     @ObservationIgnored private var awaitsSetup = false
     @ObservationIgnored private var timesOffAsked = 0
@@ -460,6 +496,7 @@ final class StemsStatusModel {
     @ObservationIgnored private var isRecordingFileOpen = true
     @ObservationIgnored private var isQuitting: @MainActor () -> Bool = { false }
     @ObservationIgnored private var recordingGateCancellable: AnyCancellable?
+    @ObservationIgnored private var popoverCancellable: AnyCancellable?
     /// How things were when it was last decided whether to announce something.
     @ObservationIgnored private var lastMoment = StemsAnnouncement.Moment()
     /// The job of the recording on show was last seen waiting or running.
@@ -471,7 +508,8 @@ final class StemsStatusModel {
 
     init(models: ModelManager, queue: StemJobQueue, preference: Preference,
          canSplitStems: @escaping @MainActor () -> Bool, openURL: @escaping @MainActor (URL) -> Void,
-         isAppActive: @escaping @MainActor () -> Bool, announce: @escaping @MainActor (String) -> Void) {
+         isAppActive: @escaping @MainActor () -> Bool, announce: @escaping @MainActor (String) -> Void,
+         clock: any PollClock = SystemPollClock()) {
         self.models = models
         self.queue = queue
         self.preference = preference
@@ -479,6 +517,7 @@ final class StemsStatusModel {
         self.openURL = openURL
         self.isAppActive = isAppActive
         self.announce = announce
+        self.clock = clock
     }
 
     /// Starts following the two objects and the recording on show.
@@ -530,6 +569,22 @@ final class StemsStatusModel {
         }
     }
 
+    /// Follows the popover that the menu bar's icon opens.
+    ///
+    /// By what AppKit posts, which it does on the main thread and in the same
+    /// turn. Not as the popover begins to open: its views are laid out then, with
+    /// what changed while nobody saw them, and that is to be there at once.
+    func follow(_ popover: NSPopover) {
+        isPopoverOpen = popover.isShown
+        let center = NotificationCenter.default
+        popoverCancellable = center.publisher(for: NSPopover.didShowNotification, object: popover)
+            .merge(with: center.publisher(for: NSPopover.didCloseNotification, object: popover))
+            .sink { [weak self] notification in
+                let isOpen = notification.name == NSPopover.didShowNotification
+                MainActor.assumeIsolated { self?.isPopoverOpen = isOpen }
+            }
+    }
+
     // MARK: Following
 
     private func show(_ url: URL?) {
@@ -579,15 +634,39 @@ final class StemsStatusModel {
             isDownloadOffered: models.offeredEntry != nil
         ))
         if new != settings { settings = new }
+        refreshStrip()
         if models.isModelInstalled != isModelHere { isModelHere = models.isModelInstalled }
         let installed = models.readyModel.flatMap { StemsInstalledModel($0.installed.receipt) }
         if installed != installedModel { installedModel = installed }
     }
 
+    private func refreshStrip() {
+        let new = StemsModelStrip(after: strip, settings: settings, holdsFailureBack: failureWait != nil)
+        if new == nil { endFailureWait() }
+        if new != strip { strip = new }
+    }
+
+    /// Shows the next try for a moment even if it fails at once, as it does with
+    /// no connection: a click after which nothing changes looks like no click.
+    /// Only the strip waits. The download, the panel and what is announced
+    /// don't.
+    private func holdFailureBack() {
+        endFailureWait()
+        failureWait = Task { [weak self, clock] in
+            guard (try? await clock.sleep(for: Self.shortestTry)) != nil, !Task.isCancelled else { return }
+            self?.failureWait = nil
+            self?.refreshStrip()
+        }
+    }
+
+    private func endFailureWait() {
+        failureWait?.cancel()
+        failureWait = nil
+    }
+
     private func refreshRecording() {
         let job = take.map(queue.status) ?? .none
-        let wait = StemsWait(model: models.state, isBehindAnother: isTakeBehindAnother)
-        let new = StemsRecordingStatus(job: job, waitingFor: wait, canSplitStems: canSplitStems())
+        let new = StemsRecordingStatus(job: job, model: models.state, canSplitStems: canSplitStems())
         if new != recording { recording = new }
 
         // Only stems seen being made are news. A finished job is remembered
@@ -602,15 +681,6 @@ final class StemsStatusModel {
         case .none, .failed, .done:
             isUnderWay = false
         }
-    }
-
-    private var isTakeBehindAnother: Bool {
-        let next = queue.jobs.first { job in
-            queue.currentAttempt.map { $0.jobID == job.id }
-                ?? (job.phase == .queued && !queue.awayJobIDs.contains(job.id))
-        }
-        guard let take, let next else { return false }
-        return next.takePath != StemPath.canonical(take)
     }
 
     /// Runs one user action, and shows its result before returning.
@@ -752,6 +822,10 @@ final class StemsStatusModel {
     /// last place that Try again was pressed in, unless that place closed
     /// meanwhile: they would be there, unasked for, the next time.
     ///
+    /// The recording on show may have failed because the model wouldn't load. It
+    /// has no line then, and no Try again of its own, and is queued again with
+    /// this one.
+    ///
     /// Where the terms are asked already they stay, and a press elsewhere that
     /// still waits for its answer doesn't take them away: this one came later.
     ///
@@ -763,6 +837,7 @@ final class StemsStatusModel {
     @discardableResult
     func tryDownloadAgain(in place: StemsPlace, whenAsked: @escaping @MainActor () -> Void = {}) -> Task<Void, Never>? {
         guard settings.offersTryAgain else { return nil }
+        if let take, queue.status(for: take) == .failed(.engine) { act { queue.retry(mix: take) } }
         if entryAskedAbout(in: place) != nil {
             placeAwaitingAnswer = nil
             whenAsked()
@@ -814,6 +889,7 @@ final class StemsStatusModel {
         if case .terms = step?.kind { step = nil }
         agreedTo = entry
         awaitsSetup = true
+        if strip != nil { holdFailureBack() }
         preference.set(true)
     }
 
@@ -832,6 +908,26 @@ final class StemsStatusModel {
         )
     }
 
+    // MARK: The strip's action
+
+    /// The strip's button, if it has one that does something. Asked as the strip
+    /// is drawn, and once more as the button is pressed.
+    var stripAction: StemsModelStrip.Action? {
+        guard let action = strip?.action, action != .checkForUpdates || canCheckForUpdates() else { return nil }
+        return action
+    }
+
+    /// Try again is for the model, for every recording that waits. The strip has
+    /// no room for the terms: where they have to be asked, the window opens with
+    /// them, as from the menu.
+    func runStripAction() {
+        switch stripAction {
+        case .tryAgain: tryDownloadAgain(in: .window, whenAsked: showWindow)
+        case .checkForUpdates: checkForUpdates()
+        case nil: break
+        }
+    }
+
     // MARK: Line actions
 
     /// The ✕ on the line: this recording gets no stems. On a failure, takes the
@@ -841,7 +937,7 @@ final class StemsStatusModel {
         act { queue.cancel(mix: take) }
     }
 
-    /// Try again on the line. Only a job that failed is queued again.
+    /// Try again on the line, for this recording.
     func tryStemsAgain() {
         guard let take else { return }
         act { queue.retry(mix: take) }

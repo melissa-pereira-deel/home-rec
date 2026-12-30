@@ -99,6 +99,21 @@ nonisolated final class StemJobStore: Sendable {
         }
     }
 
+    /// Blocks the caller until every snapshot scheduled before the call is
+    /// written, or until `limit` has passed. Only for a process that is about to
+    /// end, and a write with it. The limit is what ends it when writes are held
+    /// or the disk doesn't answer.
+    ///
+    /// Waiting for a work item, unlike for a semaphore, lends this queue the
+    /// caller's priority.
+    func waitForWrites(atMost limit: TimeInterval) {
+        let last = DispatchWorkItem {}
+        io.async(execute: last)
+        if last.wait(timeout: .now() + limit) == .timedOut {
+            Log.stems.error("The stems queue was not saved before the app ended")
+        }
+    }
+
     // MARK: - On the serial queue
 
     private func readFile() -> LoadResult {

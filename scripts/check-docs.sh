@@ -374,6 +374,10 @@ stems_removed_copy=(
   '"Read the terms"' '"setting up…"' '"download failed"' '"no connection"' '"not enough space"'
   '"downloading \(' "\"Another recording's stems are being made first.\"" '"Cancel download"'
   '"Off. Download available' '"Download \(' 'from the next recording'
+  # Read as if a stem had failed to download (2026-12-29). It is the model.
+  '"Download failed"' '"Download not available"' '"Stems download' '(download failed)' '(download not available)'
+  # Said after every recording, with nothing wrong and nothing to do (2026-12-29).
+  '"Stems waiting"' '"Waiting"' '"Splitting another recording first."' '"Stems start when setup is finished."'
 )
 removed_args=()
 for phrase in "${stems_removed_copy[@]}"; do removed_args+=(-e "$phrase"); done
@@ -560,14 +564,53 @@ fi
 # a DispatchGroup by design, on its own queue, off the pool. An awaited
 # `.wait()` suspends rather than blocks, and `.wait(` after a space is an enum
 # case, so neither counts.
+#
+# One wait is allowed, by its exact line and only in StemJobStore.waitForWrites:
+# as the process ends, for the write that says a quit wasn't the recording's
+# fault. Nothing can be suspended there, because the process is gone before a
+# task would resume. It is on the main thread and not on the pool, and it has a
+# limit, so a disk that doesn't answer can't hold a quit up. 8a sees to it that
+# nothing else calls it.
+stems_store=HomeRec/HomeRec/Stems/StemJobStore.swift
+allowed_wait=$(awk '
+  $0 == "    func waitForWrites(atMost limit: TimeInterval) {" { inside = 1 }
+  inside && !found && $0 == "        if last.wait(timeout: .now() + limit) == .timedOut {" {
+    print FILENAME ":" FNR ":" $0; found = 1
+  }
+  $0 == "    }" { inside = 0 }
+' "$stems_store" 2>/dev/null)
 blocking=$(grep -rnE --include='*.swift' 'DispatchSemaphore|usleep\(|Thread\.sleep|[A-Za-z0-9_)?!]\.wait\(' HomeRec/HomeRec/Stems \
   | grep -vE '^[^:]+:[0-9]+:[[:space:]]*//' \
-  | grep -vE 'await[[:space:]]+[A-Za-z_][A-Za-z0-9_.?!]*\.wait\(')
+  | grep -vE 'await[[:space:]]+[A-Za-z_][A-Za-z0-9_.?!]*\.wait\(' \
+  | grep -vxF -- "$allowed_wait")
 if [ -z "$blocking" ]; then
-  ok "No semaphores, sleeps or blocking waits in HomeRec/HomeRec/Stems/"
+  ok "No semaphores, sleeps or blocking waits in HomeRec/HomeRec/Stems/, but for the one at the end of the app"
 else
   bad "Blocking waits in stems code (suspend with async/await instead):"
   printf '%s\n' "$blocking" | sed 's/^/      /'
+fi
+
+# 8a. That wait is reached from applicationWillTerminate alone, through the
+# queue, with the limit of the runner's policy. The whole app is searched, and
+# each line must be one of these three.
+quit_wait_uses=$(find HomeRec/HomeRec -name '*.swift' -print0 | xargs -0 awk "$awk_code"'
+  FNR == 1 { ending = 0 }
+  FILENAME ~ /\/Stems\/StemJobRunner\.swift$/ && $0 == "    func applicationWillTerminate() {" { ending = 1 }
+  /waitForWrites/ {
+    l = code($0); gsub(/^[ \t]+|[ \t]+$/, "", l)
+    if (l ~ /waitForWrites/ \
+      && !(FILENAME ~ /\/Stems\/StemJobStore\.swift$/ && l == "func waitForWrites(atMost limit: TimeInterval) {") \
+      && !(FILENAME ~ /\/Stems\/StemJobQueue\.swift$/ && l == "func waitForWrites(atMost limit: TimeInterval) { store.waitForWrites(atMost: limit) }") \
+      && !(ending && l == "if foldersBeingFlushed.isEmpty { queue.waitForWrites(atMost: dependencies.policy.quitSaveLimit) }"))
+      print FILENAME ":" FNR ":" $0
+  }
+  $0 == "    }" { ending = 0 }
+') || quit_wait_uses="(could not search the app)"
+if [ -z "$quit_wait_uses" ]; then
+  ok "waitForWrites is called only as the app ends"
+else
+  bad "waitForWrites is for the end of the app only: StemJobRunner.applicationWillTerminate, through StemJobQueue:"
+  printf '%s\n' "$quit_wait_uses" | sed 's/^/      /'
 fi
 
 # 8b. No hidden disk access in stems code. `URL(fileURLWithPath:)` and
@@ -687,6 +730,43 @@ pin_gate() {
 }
 pin_gate HomeRec/HomeRec/HomeRecApp.swift isSafeToQuit isSafeToQuit
 pin_gate HomeRec/HomeRec/MenuBarController.swift isSafeToInstall isSafeToInstall
+
+# "Try again" on the strip may have to ask for the terms first, in the small
+# window. Without this line it does nothing at all then, and no test would notice:
+# building the controller puts an icon in the menu bar.
+window_file=HomeRec/HomeRec/MenuBarController.swift
+window_line='stems?.showWindow = { [weak self] in self?.showStemsWindow() }'
+window_uses=$(grep -nF '.showWindow = ' "$window_file" 2>/dev/null | grep -vE '^[0-9]+:[[:space:]]*//')
+if [ "$(sed -E 's/^[0-9]+:[[:space:]]*//' <<< "$window_uses")" = "$window_line" ]; then
+  ok "$window_file lets the Stems status open the small window"
+else
+  bad "$window_file must have the line \`$window_line\`, once, and set showWindow nowhere else:"
+  printf '%s\n' "${window_uses:-(no showWindow line)}" | sed 's/^/      /'
+fi
+
+# The same for "Check for updates", the strip's other button: without the first of
+# these it does nothing, and without the second it is never there.
+update_lines='stems?.checkForUpdates = { [weak self] in self?.updater.checkForUpdates() }
+stems?.canCheckForUpdates = { [weak self] in self.map { OverflowMenu.isUpdateRowLive($0.updateContext()) } ?? false }'
+update_uses=$(grep -nE 'stems\?\.(checkForUpdates|canCheckForUpdates) = ' "$window_file" 2>/dev/null | grep -vE '^[0-9]+:[[:space:]]*//')
+if [ "$(sed -E 's/^[0-9]+:[[:space:]]*//' <<< "$update_uses")" = "$update_lines" ]; then
+  ok "$window_file lets the Stems strip check for updates"
+else
+  bad "$window_file must have these two lines, once each, and set neither of the two elsewhere:"
+  printf '%s\n' "$update_lines" | sed 's/^/      /'
+fi
+
+# And for the popover opening and closing: without this line the strip comes and
+# goes there without its fade, and the popover shrinks and grows back within
+# moments.
+follow_line='stems?.follow(popover)'
+follow_uses=$(grep -nF '.follow(popover' "$window_file" 2>/dev/null | grep -vE '^[0-9]+:[[:space:]]*//')
+if [ "$(sed -E 's/^[0-9]+:[[:space:]]*//' <<< "$follow_uses")" = "$follow_line" ]; then
+  ok "$window_file tells the Stems status of its popover"
+else
+  bad "$window_file must have the line \`$follow_line\`, once:"
+  printf '%s\n' "${follow_uses:-(no follow line)}" | sed 's/^/      /'
+fi
 
 # 9b. The recorder never knows about stems. It says that a take is finished to
 # whoever asked to be told, and lets `isQuitting` be read; stems do the rest from

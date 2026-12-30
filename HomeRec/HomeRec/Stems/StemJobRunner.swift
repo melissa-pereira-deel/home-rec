@@ -24,12 +24,13 @@
 //    each attempt's task to its return, not merely its cancellation, before
 //    it looks for the next job. Two engines resident at once is what an 8 GB
 //    Mac can't afford.
-//  · Quit and updates never wait. Termination and the update gate read
-//    nothing from here. At `willTerminate` the runner cancels synchronously,
-//    starts nothing more, deletes nothing and awaits nothing; the job is still
+//  · Quit and updates never wait for stems. Termination and the update gate
+//    read nothing from here. At `willTerminate` the runner cancels
+//    synchronously, starts nothing more and deletes nothing; the job is still
 //    in `queue.json` and its temporary folder is already listed for the next
-//    launch's sweep. Sparkle ends the app through `NSApp.terminate`, so an
-//    update takes the same path.
+//    launch's sweep. The one thing waited for, for `Policy.quitSaveLimit` at
+//    most, is the write that says the quit wasn't the job's fault. Sparkle
+//    ends the app through `NSApp.terminate`, so an update takes the same path.
 //  · Commit is a main-actor decision. The performer only ever fills a hidden
 //    temporary folder. The runner re-checks on the main actor (the attempt is
 //    still the queue's, Stems is on, the take's identity is unchanged, the
@@ -60,7 +61,8 @@
 //
 //  Pause cancels and resume restarts from zero: the same path as quit, Stems
 //  off and the ✕, so one mechanism is tested many ways, and nothing stays
-//  resident while a take records.
+//  resident while a take records. A pause costs the job nothing, unless memory
+//  pressure alone caused it (see `StemsPolicy.maximumAttempts`).
 //
 //  Threading: main actor, like the queue it drives. The only work done here is
 //  bookkeeping; file reads and deletes run on GCD utility threads through
@@ -114,6 +116,10 @@ final class StemJobRunner: StemJobRunning {
         /// disk. Everything in them was flushed before, so this is only for a
         /// volume that stops answering.
         var commitFlushLimit: TimeInterval = 10
+        /// How long a quit may wait for `queue.json` to say that it gave the
+        /// attempt back. Normally about 10 ms; this is only for a disk that is
+        /// slow or stops answering.
+        var quitSaveLimit: TimeInterval = 0.5
     }
 
     /// When a resume delay is owed.
@@ -286,11 +292,7 @@ final class StemJobRunner: StemJobRunning {
         let added = reasons.subtracting(machinePauseReasons)
         machinePauseReasons = reasons
         publishPauseReasons()
-        if let reason = StemsPauseReason.primary(of: added) {
-            pause(because: reason)
-        } else {
-            wake()
-        }
+        if added.isEmpty { wake() } else { pause(because: added) }
     }
 
     // MARK: - StemJobRunning
@@ -341,12 +343,17 @@ final class StemJobRunner: StemJobRunning {
     // MARK: - Quit
 
     /// `NSApplication.willTerminateNotification`. Synchronous by design: the
-    /// process ends as soon as this returns, and nothing here may hold it.
+    /// process ends as soon as this returns, and nothing here may hold it for
+    /// long.
     ///
-    /// Cancels the attempt and starts nothing more. Gives the attempt back to
-    /// the queue (its write is scheduled, never awaited) so a quit never
-    /// counts against the job. Deletes nothing: the temporary folder is
-    /// already listed, and the next launch sweeps it.
+    /// Cancels the attempt and starts nothing more. Deletes nothing: the
+    /// temporary folder is already listed, and the next launch sweeps it.
+    ///
+    /// Gives the attempt back to the queue, so that a quit never counts against
+    /// the job, and waits until that is on disk. The process ends sooner than
+    /// the write takes, and an attempt that `queue.json` still counts can't be
+    /// told from one that crashed the app: three quits would fail the job. If
+    /// the disk doesn't answer in time, this one quit counts.
     func applicationWillTerminate() {
         guard !isTerminating else { return }
         isTerminating = true
@@ -361,6 +368,10 @@ final class StemJobRunner: StemJobRunning {
             StemsLogEvent.cancel.log(["job": StemsLogEvent.id(held.attempt.jobID), "reason": "quit"])
             queue.finishAttempt(held.attempt, with: .interrupted)
         }
+        // Writes held for stems that are being flushed are released on the main
+        // actor, so never during this. Nothing is lost: an attempt begun since
+        // isn't on disk either, and the next launch looks for those stems.
+        if foldersBeingFlushed.isEmpty { queue.waitForWrites(atMost: dependencies.policy.quitSaveLimit) }
         wake()
     }
 
@@ -377,19 +388,24 @@ final class StemJobRunner: StemJobRunning {
             if hasSeenGate { oweDelay(resumeDelay(at: .takeEnded)) }
             wake()
         } else {
-            pause(because: .recording)
+            pause(because: [.recording])
         }
     }
 
     /// Runs inside the transition that closes the gate (or trips a machine
     /// reason): cancels synchronously, awaits nothing.
-    private func pause(because reason: StemsPauseReason) {
+    private func pause(because reasons: Set<StemsPauseReason>) {
+        guard let reason = StemsPauseReason.primary(of: reasons) else { return }
         resumeDelayTask?.cancel()
-        if let running { cancel(running, because: .pause(reason)) }
+        guard let running else { return }
+        if reasons != [.memoryPressure] { running.hasCauseBesidesMemory = true }
+        cancel(running, because: .pause(reason))
     }
 
-    /// The first reason stands.
+    /// The first reason stands. One that comes while the attempt is on its way
+    /// out still counts for whether memory pressure was the only one.
     private func cancel(_ running: RunningAttempt, because reason: CancelReason) {
+        if reason != .pause(.memoryPressure) { running.hasCauseBesidesMemory = true }
         guard running.cancelReason == nil else { return }
         running.cancelReason = reason
         running.pauseStartedAt = dependencies.uptime()
@@ -546,6 +562,12 @@ final class StemJobRunner: StemJobRunning {
         let signpostID: OSSignpostID
         var task: Task<AttemptEnd, Never>?
         var cancelReason: CancelReason?
+        /// A take, a drive or another machine state asked it to stop too, or
+        /// its drive has gone.
+        var hasCauseBesidesMemory = false
+        var stoppedByMemoryAlone: Bool {
+            cancelReason == .pause(.memoryPressure) && !hasCauseBesidesMemory
+        }
         var pauseStartedAt: TimeInterval?
         var pauseSignpost: OSSignpostIntervalState?
         var throttle: StemProgressThrottle
@@ -638,6 +660,9 @@ final class StemJobRunner: StemJobRunning {
         }
 
         switch end {
+        case .ended(.interrupted, _) where context.stoppedByMemoryAlone:
+            let result = StemAttemptResult.stoppedByMemoryPressure
+            finish(attempt, with: result, reason: StemAttemptEnding.reason(for: result))
         case .ended(let result, let reason):
             // Found from before the app ended, so perhaps never flushed.
             if case .done(let folder) = result { flushCommit(of: folder) }
@@ -803,16 +828,29 @@ final class StemJobRunner: StemJobRunning {
     /// Only for one that has really gone. A drive that is here and fails would
     /// otherwise be tried for ever.
     private func forgivingLostDrive(_ end: AttemptEnd, job: StemJob, context: RunningAttempt) async -> AttemptEnd {
-        guard case .ended(let result, _) = end, result != .interrupted else { return end }
+        guard case .ended(let result, _) = end else { return end }
         if case .done = result { return end }
         let interrupted = AttemptEnd.ended(.interrupted, reason: "")
         let fileSystem = dependencies.fileSystem
         let path = job.takePath
-        if await StemsBackgroundIO.run({ fileSystem.isUnplugged(path) }) { return interrupted }
+        // The drive can be gone before its notification arrives. Only a
+        // memory-only interruption could still cost the job an attempt.
+        if result == .interrupted {
+            if context.stoppedByMemoryAlone, fileSystem.isOnExternalDrive(path),
+               await StemsBackgroundIO.run({ fileSystem.isUnplugged(path) }) {
+                context.hasCauseBesidesMemory = true
+            }
+            return end
+        }
+        if await StemsBackgroundIO.run({ fileSystem.isUnplugged(path) }) {
+            context.hasCauseBesidesMemory = true
+            return interrupted
+        }
         guard fileSystem.isOnExternalDrive(path) else { return end }
         let reasonBefore = context.cancelReason
         try? await dependencies.clock.sleep(for: dependencies.policy.unplugNoticeDelay)
         let hasGone = await StemsBackgroundIO.run { fileSystem.isUnplugged(path) }
+        if hasGone { context.hasCauseBesidesMemory = true }
         // Stopped during the wait, by a take say: the wait was cut short, so
         // the drive may still be going.
         let wasStopped = context.cancelReason != reasonBefore || context.cancelReason == .driveLeaving
@@ -846,7 +884,7 @@ final class StemJobRunner: StemJobRunning {
     private func finish(_ attempt: StemAttempt, with result: StemAttemptResult, reason: String) {
         let job = StemsLogEvent.id(attempt.jobID)
         switch result {
-        case .interrupted, .done:
+        case .interrupted, .done, .stoppedByMemoryPressure:
             break
         case .skipped(let skip):
             StemsLogEvent.skip.log(["job": job, "reason": skip.rawValue])
@@ -855,11 +893,14 @@ final class StemJobRunner: StemJobRunning {
         }
         let wasCurrent = queue.currentAttempt == attempt
         queue.finishAttempt(attempt, with: result)
+        guard wasCurrent else { return }
+        let willBeRetried = queue.jobs.contains { $0.id == attempt.jobID && $0.phase == .queued }
         // Only a job that will be retried waits; one that just ran out of
         // attempts holds up nothing behind it.
-        if wasCurrent, result == .retryableFailure,
-           queue.jobs.contains(where: { $0.id == attempt.jobID && $0.phase == .queued }) {
-            oweDelay(retryBackoff)
+        if result == .retryableFailure, willBeRetried { oweDelay(retryBackoff) }
+        // The pause is logged each time. This is the one that ended the job.
+        if result == .stoppedByMemoryPressure, !willBeRetried {
+            StemsLogEvent.fail.log(["job": job, "reason": reason])
         }
     }
 

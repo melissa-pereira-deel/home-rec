@@ -91,6 +91,58 @@ struct StemRunnerInterlockTests {
         #expect(rig.temporaryFolders().count == 1, "nothing is deleted at quit")
     }
 
+    enum QuitDuring: CaseIterable { case separation, finishedStemsOnHold }
+
+    /// The process ends as soon as this has returned. A write that is only
+    /// scheduled is lost with it, and then the quit counts like a crash.
+    @Test("The attempt a quit gives back is given back on disk by the time willTerminate returns", arguments: QuitDuring.allCases)
+    func quitIsOnDisk(during moment: QuitDuring) async throws {
+        let rig = try await StemRunnerRig()
+        defer { Task { await rig.tearDown() } }
+        switch moment {
+        case .separation:
+            rig.engine.park(beforeBlock: 2)
+            try await rig.files.finalizeNewTake(into: rig.queue)
+            await waitUntil("the job to be mid-attempt") { rig.engine.isParked }
+        case .finishedStemsOnHold:
+            rig.performer.holdNextBeforeReturning()
+            try await rig.files.finalizeNewTake(into: rig.queue)
+            await waitUntil("the stems to be finished") { rig.performer.isHolding }
+            try await rig.startTake()
+            rig.performer.releaseHold()
+            await waitUntil("the stems to wait for the take") { rig.runner.liveAttempts == 0 }
+        }
+        await rig.queue.waitUntilSettled()
+        #expect(try rig.files.readQueueFile().jobs.first?.attempts == 1, "a crash from here on has to count")
+
+        rig.center.post(name: NSApplication.willTerminateNotification, object: nil)
+        // No await before this: nothing else gets to run in a process that ends.
+        let file = try rig.files.readQueueFile()
+        #expect(file.jobs.first?.attempts == 0)
+        #expect(file.jobs.first?.phase == .queued)
+        #expect(file.pendingCleanup.count == 1)
+    }
+
+    /// Held writes are the worst case: their queue is suspended, so a wait with
+    /// no limit would never end. A disk that doesn't answer is the same to it.
+    @Test("A queue file that can't be written holds a quit up for its limit and no longer")
+    func quitWithAStalledDisk() async throws {
+        let rig = try await StemRunnerRig(quitSaveLimit: 0.05)
+        defer { Task { await rig.tearDown() } }
+        rig.engine.park(beforeBlock: 2)
+        try await rig.files.finalizeNewTake(into: rig.queue)
+        await waitUntil("the job to be mid-attempt") { rig.engine.isParked }
+        await rig.queue.waitUntilSettled()
+
+        rig.queue.holdWrites()
+        rig.center.post(name: NSApplication.willTerminateNotification, object: nil)
+        #expect(rig.runner.isTerminating)
+        #expect(try rig.files.readQueueFile().jobs.first?.attempts == 1, "lost, and the quit has ended all the same")
+        rig.queue.releaseWrites()
+        await rig.queue.waitUntilSettled()
+        #expect(try rig.files.readQueueFile().jobs.first?.attempts == 0)
+    }
+
     @Test("Quit during a take with a job paused: the drain finishes the take once, and no attempt starts before willTerminate")
     func quitDuringATakeWithAJobPaused() async throws {
         let rig = try await StemRunnerRig()

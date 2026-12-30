@@ -128,7 +128,8 @@ final class StemsComponents {
         canSplitStems: { [weak self] in self?.capability?.tier != nil },
         openURL: environment.openURL,
         isAppActive: environment.isAppActive,
-        announce: environment.announce
+        announce: environment.announce,
+        clock: environment.clock
     )
 
     private let environment: StemsEnvironment
@@ -228,7 +229,7 @@ final class StemsComponents {
             directory: stemsDirectory,
             isEnabled: isStemsWanted(),
             dependencies: StemJobQueue.Dependencies(
-                isModelInstalledOrOnItsWay: { [weak models] in models?.isModelInstalledOrOnItsWay ?? false },
+                isModelInstalledOrAskedFor: { [weak models] in models?.isModelInstalledOrAskedFor ?? false },
                 // Whoever turns either of the two true tells the runner.
                 isModelReady: { [links, weak models] in links.hasFolderToItself && models?.isModelReady ?? false },
                 sessionURL: { [links] in links.recordingURL() },
@@ -406,14 +407,14 @@ final class StemsComponents {
     /// on again when a model the user has just turned Stems on for arrives.
     ///
     /// Only a model that is really gone clears the queue. While one is on its
-    /// way, or has failed in a way that may pass, the jobs wait. The
+    /// way, or its setup has failed, the jobs wait. The
     /// manager is silent until it has read its store, so "not read yet" is
     /// never taken for "gone".
     ///
     /// Nothing is said before the queue has read its own file. Clearing an
     /// empty queue would leave the jobs on disk to be dropped a moment later
     /// for the wrong reason. Nothing is lost meanwhile: an unread queue starts
-    /// no attempt, and refuses takes itself when no model is here or on its way.
+    /// no attempt, and refuses takes itself when no model is here or asked for.
     private func applyModelState() {
         guard queue.hasReadFile, models.isStateKnown else { return }
         switch models.state {

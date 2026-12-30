@@ -249,7 +249,7 @@ final class ModelManager: ObservableObject, ModelInstalling {
                 // Not `notInstalled`: that would drop the queue's jobs. The
                 // next `refresh` asks again.
                 isStoreUnread = true
-                publish(.failed(.other))
+                publish(.failed(.notWorking))
                 startPendingLocalArchive()
             }
         }
@@ -290,8 +290,9 @@ final class ModelManager: ObservableObject, ModelInstalling {
     var isModelInstalled: Bool { usable != nil }
 
     /// Whether a recording that ends now is worth queueing: a model is here,
-    /// or on its way. An in-memory read, made as a recording stops.
-    var isModelInstalledOrOnItsWay: Bool { isModelInstalled || state.isOnItsWay }
+    /// or was asked for and is being set up, or failed to be and can be tried
+    /// again. An in-memory read, made as a recording stops.
+    var isModelInstalledOrAskedFor: Bool { isModelInstalled || state.isSetupUnfinished }
 
     /// For the support report: the installed model, or the one offered when
     /// none is.
@@ -380,7 +381,7 @@ final class ModelManager: ObservableObject, ModelInstalling {
             do throws(ModelInstallError) {
                 permit = try await installer.permit(for: entry, in: catalog, supported: supported)
             } catch {
-                return self.failed(id, error.installFailure)
+                return self.failed(id, error.installFailureWithoutArchive)
             }
             if waits {
                 do { try await self.downloadGate.waitUntilOpen() } catch { return self.failed(id, nil) }
@@ -555,7 +556,7 @@ final class ModelManager: ObservableObject, ModelInstalling {
                 let staging = try await installer.stage(archive)
                 await self.install(stagedIn: staging, from: .local(archive), as: id)
             } catch {
-                self.failed(id, error.installFailure)
+                self.failed(id, error.installFailureWithoutArchive)
             }
         }
     }

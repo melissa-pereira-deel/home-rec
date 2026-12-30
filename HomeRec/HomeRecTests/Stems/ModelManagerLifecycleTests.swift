@@ -534,7 +534,7 @@ struct ModelManagerLifecycleTests {
 
         await rig.relaunch()
 
-        #expect(rig.manager.lastInstallFailure == .other)
+        #expect(rig.manager.lastInstallFailure == .notWorking)
         #expect(rig.manager.state == .installed(version: "1.0.0"))
         #expect(rig.manager.isModelInstalled)
         #expect(rig.receipt() != nil)
@@ -554,19 +554,19 @@ struct ModelManagerLifecycleTests {
 
         await rig.relaunch()
 
-        #expect(rig.manager.state == .failed(.other))
-        #expect(rig.manager.lastInstallFailure == .other)
+        #expect(rig.manager.state == .failed(.notWorking))
+        #expect(rig.manager.lastInstallFailure == .notWorking)
         #expect(!rig.manager.isModelInstalled)
         #expect(rig.names("\(rig.entry.id)/1.0.0") == ["model.mlpackage", "model.mlmodelc", "receipt.json"],
                 "a verified download was thrown away")
         #expect(rig.receipt()?.warmedOnOSBuild == "25A100", "the next launch would hand it to a job unwarmed")
         // Coming back to the app doesn't bring it back in this launch.
         await rig.manager.refresh()
-        #expect(rig.manager.state == .failed(.other))
+        #expect(rig.manager.state == .failed(.notWorking))
 
         // Still broken at the next launch, then fixed by the one after.
         await rig.relaunch()
-        #expect(rig.manager.state == .failed(.other))
+        #expect(rig.manager.state == .failed(.notWorking))
         #expect(rig.receipt() != nil)
         rig.spy.set { $0.predictionCall = nil }
         await rig.relaunch()
@@ -586,7 +586,7 @@ struct ModelManagerLifecycleTests {
 
         await rig.relaunch()
 
-        #expect(rig.manager.state == .failed(.other))
+        #expect(rig.manager.state == .failed(.notWorking))
         #expect(rig.receipt() == nil)
     }
 
@@ -610,8 +610,8 @@ struct ModelManagerLifecycleTests {
         try rig.damageCompiledModel()
         await #expect(throws: SeparationError.modelUnavailable) { _ = try await rig.manager.loader(for: ready)() }
         #expect(rig.spy.compileCount == 3)
-        #expect(rig.manager.state == .failed(.other))
-        #expect(rig.manager.lastInstallFailure == .other)
+        #expect(rig.manager.state == .failed(.notWorking))
+        #expect(rig.manager.lastInstallFailure == .notWorking)
         #expect(!rig.manager.isModelInstalled)
         #expect(rig.names("\(rig.entry.id)/1.0.0") == ["model.mlpackage", "model.mlmodelc", "receipt.json"],
                 "a download was thrown away")
@@ -619,7 +619,7 @@ struct ModelManagerLifecycleTests {
         // The failure stays on show: looking at the store again doesn't bring
         // back a model that this launch has seen fail.
         await rig.manager.refresh()
-        #expect(rig.manager.state == .failed(.other))
+        #expect(rig.manager.state == .failed(.notWorking))
 
         // The next launch, or the next macOS, gives it another chance.
         rig.spy.set { $0.osBuild = "26B200" }
@@ -636,7 +636,7 @@ struct ModelManagerLifecycleTests {
         try rig.damageCompiledModel()
         rig.spy.set { $0.beforeCompile = { throw SeparationError.modelUnavailable } }
         await #expect(throws: SeparationError.modelUnavailable) { _ = try await rig.manager.loader(for: ready)() }
-        #expect(rig.manager.state == .failed(.other))
+        #expect(rig.manager.state == .failed(.notWorking))
 
         rig.spy.set { $0.beforeCompile = nil }
         rig.manager.startDownload(rig.entry)
@@ -816,10 +816,10 @@ struct ModelManagerLifecycleTests {
         let log = StateLog(next)
 
         await rig.launch(next)
-        #expect(next.state == .failed(.other))
+        #expect(next.state == .failed(.notWorking))
         #expect(next.lastInstallFailure == nil, "no install failed")
         await next.refresh()
-        #expect(next.state == .failed(.other))
+        #expect(next.state == .failed(.notWorking))
 
         try setReadable(true, rig.store.root)
         if !isStillThere { try FileManager.default.removeItem(at: rig.store.root) }
@@ -835,7 +835,7 @@ struct ModelManagerLifecycleTests {
         try setReadable(false, rig.store.root)
         let next = rig.makeManager()
         await rig.launch(next)
-        #expect(next.state == .failed(.other))
+        #expect(next.state == .failed(.notWorking))
         try setReadable(true, rig.store.root)
         try FileManager.default.removeItem(at: rig.store.root)
 
@@ -843,7 +843,7 @@ struct ModelManagerLifecycleTests {
         next.startDownload(rig.entry)
         await waitUntil("the install to fail", timeout: ModelInstallRig.coreMLTimeout) { next.lastInstallFailure != nil }
         await next.refresh()
-        #expect(next.state == .failed(.other), "the failure the user just saw was taken away")
+        #expect(next.state == .failed(.notWorking), "the failure the user just saw was taken away")
     }
 
     /// The load failed, and whether the folder is there can't be told: not

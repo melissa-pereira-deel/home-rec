@@ -33,8 +33,8 @@ nonisolated enum ModelInstallState: Equatable, Sendable {
 
 // Exhaustive with no `default`, both of them: a new state has to be decided.
 nonisolated extension ModelInstallState {
-    /// A model was asked for and is still coming, so recordings that end now
-    /// are kept for it. Not after a failure, which only the user can end.
+    /// A model was asked for and is still coming. Not after a failure, which
+    /// only the user can end.
     var isOnItsWay: Bool {
         switch self {
         case .waitingForRecording, .downloading, .preparing: true
@@ -43,12 +43,17 @@ nonisolated extension ModelInstallState {
     }
 
     /// What waiting recordings are waiting for is the setup: it goes on, or it
-    /// failed and waits for the user.
+    /// failed and waits for the user. Recordings that end now are kept for it.
     var isSetupUnfinished: Bool {
         switch self {
         case .waitingForRecording, .downloading, .preparing, .failed: true
         case .unavailable, .notInstalled, .installed: false
         }
+    }
+
+    var hasFailed: Bool {
+        if case .failed = self { return true }
+        return false
     }
 }
 
@@ -60,6 +65,10 @@ nonisolated enum ModelInstallFailure: Equatable, Sendable {
     /// The host answered 404 or 410: it no longer has the file. Apart from
     /// `.other` because asking again can't help, only an update can.
     case downloadNotAvailable
+    /// The model came, or was here already, and can't be used: Core ML or its
+    /// contract refuses it, or its files can't be read or put in place.
+    case notWorking
+    /// Everything else that kept a model from coming.
     case other
 }
 

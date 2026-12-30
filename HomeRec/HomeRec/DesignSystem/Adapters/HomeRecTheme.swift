@@ -72,6 +72,18 @@ extension GlassTheme {
     }
 }
 
+// MARK: - Notices
+
+/// The amber of a notice that something needs the user and nothing is lost: the
+/// "Applications folder" notice, and the strip about a stems model that didn't
+/// download.
+enum NoticeTint {
+    static let ink = Color(glassHex: 0xFFCF99)
+    static let amber = Color(glassHex: 0xFF9F36)
+    /// Of `amber`, behind the words.
+    static let fillOpacity = 0.12
+}
+
 // MARK: - The live indicator
 
 /// The red of "this is recording now": the status label beside the timer, and

@@ -88,9 +88,8 @@ struct StemsFocusTests {
         #expect(shown.focusedButton == "Show in Finder")
     }
 
-    /// Nothing in the app does this. If a macOS stops doing it, the rule needs
-    /// one more row.
-    @Test("After Try again of the line, the ✕ of the same row has the keyboard", arguments: StemsSurface.allCases)
+    /// The whole line goes until the stems begin.
+    @Test("After Try again of the line, Show in Finder has the keyboard", arguments: StemsSurface.allCases)
     func tryStemsAgain(_ surface: StemsSurface) async throws {
         let rig = try await StemsStatusLineRig()
         defer { rig.cleanUp() }
@@ -99,11 +98,8 @@ struct StemsFocusTests {
         defer { shown.close() }
         #expect(await shown.focus(controlAt: try #require(shown.tryAgainButton).frame))
         await shown.pressSpace()
-        #expect(shown.line?.value == "Waiting")
-        #expect(shown.cancelButton != nil, "nothing in the row has the keyboard")
-        // It is the ✕ that has it: this is what Space presses.
-        await shown.pressSpace()
-        #expect(shown.line == nil && rig.queue.jobs.isEmpty)
+        #expect(shown.line == nil && rig.queue.jobs.map(\.phase) == [.queued])
+        #expect(shown.focusedButton == "Show in Finder")
     }
 
     @Test("A press of the ✕ of the line by mouse or VoiceOver leaves the keyboard where it is", arguments: [true, false])

@@ -47,6 +47,7 @@ struct StemsAnnouncementTests {
     nonisolated static let ends: [(StemsSettingsStatus, StemsAnnouncement?)] = [
         (.on(.ready), .setupFinished),
         (.on(.failed(.download)), .setupFailed(.download)),
+        (.on(.failed(.notWorking)), .setupFailed(.notWorking)),
         (.on(.failed(.noConnection)), .setupFailed(.noConnection)),
         (.on(.failed(.notEnoughSpace(requiredBytes: 1))), .setupFailed(.notEnoughSpace(requiredBytes: 1))),
         (.on(.failed(.downloadNotAvailable)), .setupFailed(.downloadNotAvailable)),
@@ -122,10 +123,10 @@ struct StemsAnnouncementTests {
     }
 
     nonisolated static let failures = [
-        Failure(error: .other(.timeout), words: "Stems download failed."),
-        Failure(error: .offline, words: "Stems download failed. No internet connection."),
-        Failure(error: .noSpace(requiredBytes: 224_000_000), words: "Stems download failed. Not enough disk space."),
-        Failure(error: .withdrawn, words: "Stems download not available. Check for an update to Home Rec."),
+        Failure(error: .other(.timeout), words: "Stems model didn't download."),
+        Failure(error: .offline, words: "Stems model didn't download. No internet connection."),
+        Failure(error: .noSpace(requiredBytes: 224_000_000), words: "Stems model didn't download. Not enough space."),
+        Failure(error: .withdrawn, words: "Stems model isn't available. Check for an update to Home Rec."),
     ]
 
     @Test("With everything closed, a failed setup is said once, with its reason, whichever place asked for it",
@@ -173,7 +174,7 @@ struct StemsAnnouncementTests {
         rig.status.confirmDownload()
         await waitUntil("the third download") { rig.downloader.started == 3 }
         await fail(rig)
-        #expect(rig.announced == Array(repeating: "Stems download failed. No internet connection.", count: 3))
+        #expect(rig.announced == Array(repeating: "Stems model didn't download. No internet connection.", count: 3))
     }
 
     @Test("Off says nothing, and neither does the download it stops", arguments: [
@@ -195,7 +196,7 @@ struct StemsAnnouncementTests {
         await agree(rig)
         #expect(rig.downloader.started == before + 1)
         await fail(rig)
-        #expect(rig.announced == ["Stems download failed. No internet connection."])
+        #expect(rig.announced == ["Stems model didn't download. No internet connection."])
     }
 
     @Test("A launch over an earlier failure says nothing, and neither do the terms that Try again asks")
@@ -239,7 +240,7 @@ struct StemsAnnouncementTests {
         await waitUntil("the failure") { rig.status.settings == .on(.failed(.download)) }
         rig.activate()
         await settle()
-        #expect(rig.announced == [Self.termsWait, "Stems download failed."])
+        #expect(rig.announced == [Self.termsWait, "Stems model didn't download."])
     }
 
     @Test("Quitting during the download says nothing, and neither does the next launch")
@@ -509,7 +510,7 @@ struct StemsFinishedSetupAnnouncementTests {
         #expect(rig.status.settings == .on(.settingUp))
         await rig.passLaunchDelay()
         await waitUntil("the end of the warm-up", timeout: ModelInstallRig.coreMLTimeout) {
-            rig.status.settings == .on(works ? .ready : .failed(.download))
+            rig.status.settings == .on(works ? .ready : .failed(.notWorking))
         }
         await settle()
         #expect(rig.announced == [Self.finished])

@@ -39,10 +39,11 @@ struct StemsCopyTests {
         (StemsCopy.downloading(percent), "Downloading 34%"),
         (StemsCopy.settingUp, "Setting up…"),
         (StemsCopy.terms, "Terms"),
-        (StemsCopy.downloadFailed, "Download failed"),
+        (StemsCopy.downloadFailed, "Model didn't download"),
+        (StemsCopy.notWorking, "Model not working"),
         (StemsCopy.noConnection, "No connection"),
         (StemsCopy.notEnoughSpace, "Not enough space"),
-        (StemsCopy.downloadNotAvailable, "Download not available"),
+        (StemsCopy.downloadNotAvailable, "Model not available"),
         (StemsCopy.tryAgain, "Try again"),
         (StemsCopy.notSplitYet(2), "2 recordings aren't split yet."),
         (StemsCopy.lostByTurningOff(2), "If you turn this off, they can't be split later."),
@@ -52,7 +53,7 @@ struct StemsCopyTests {
         (StemsCopy.switchTooltip, "Microphone recordings and recordings under 10 seconds aren't split."),
         (StemsCopy.stopsDownloadTooltip, "Turning this off stops the download."),
         (StemsCopy.downloadNotAvailableAdvice, "Check for an update to Home Rec."),
-        (StemsCopy.notEnoughSpaceTooltip(requiredBytes: 224_000_000),
+        (StemsCopy.notEnoughSpaceAdvice(requiredBytes: 224_000_000),
          "Stems need 224 MB free, plus room for your next recording."),
         (StemsCopy.spokenLabel, "Stems"),
         (StemsCopy.spokenDownloading(percent), "Downloading, 30 percent"),
@@ -61,11 +62,23 @@ struct StemsCopyTests {
         (StemsCopy.spokenNotEnoughSpace, "Not enough disk space"),
         (StemsCopy.spokenLinkHint, "Opens in your browser"),
         (StemsCopy.spokenTryDownloadAgainHint, "Downloads the model again"),
+        // The strip's.
+        (StemsCopy.modelNotDownloaded, "Stems model didn't download."),
+        (StemsCopy.modelNotWorking, "Stems model isn't working."),
+        (StemsCopy.modelNotAvailable, "Stems model isn't available."),
+        (StemsCopy.becauseNoConnection, "No internet connection."),
+        (StemsCopy.becauseNotEnoughSpace, "Not enough space."),
+        (StemsCopy.checkForUpdates, "Check for updates"),
+        (StemsCopy.downloadingModel(percent), "Downloading stems model… 34%"),
+        (StemsCopy.settingUpModel, "Setting up stems model…"),
+        (StemsCopy.spokenDownloadingModel, "Downloading stems model"),
+        (StemsCopy.spokenSettingUpModel, "Setting up stems model"),
         // Said by itself.
-        (StemsCopy.announcedDownloadFailed, "Stems download failed."),
-        (StemsCopy.announcedNoConnection, "Stems download failed. No internet connection."),
-        (StemsCopy.announcedNotEnoughSpace, "Stems download failed. Not enough disk space."),
-        (StemsCopy.announcedDownloadNotAvailable, "Stems download not available. Check for an update to Home Rec."),
+        (StemsCopy.announcedDownloadFailed, "Stems model didn't download."),
+        (StemsCopy.announcedNotWorking, "Stems model isn't working."),
+        (StemsCopy.announcedNoConnection, "Stems model didn't download. No internet connection."),
+        (StemsCopy.announcedNotEnoughSpace, "Stems model didn't download. Not enough space."),
+        (StemsCopy.announcedDownloadNotAvailable, "Stems model isn't available. Check for an update to Home Rec."),
         (StemsCopy.announcedSetupFinished, "Stems setup is finished."),
         (StemsCopy.announcedTermsWaiting, "The stems terms are waiting in Settings, in the Home Rec window."),
         (StemsCopy.announcedOffQuestion(2), "2 recordings aren't split yet. If you turn this off, they can't be split later."),
@@ -73,10 +86,11 @@ struct StemsCopyTests {
         // The menu's.
         (StemsCopy.off, "Off"),
         (StemsCopy.menuTitle, "Split into Stems"),
-        (StemsCopy.menuTitleDownloadFailed, "Split into Stems (download failed)"),
+        (StemsCopy.menuTitleDownloadFailed, "Split into Stems (model didn't download)"),
+        (StemsCopy.menuTitleNotWorking, "Split into Stems (model not working)"),
         (StemsCopy.menuTitleNoConnection, "Split into Stems (no connection)"),
         (StemsCopy.menuTitleNotEnoughSpace, "Split into Stems (not enough space)"),
-        (StemsCopy.menuTitleDownloadNotAvailable, "Split into Stems (download not available)"),
+        (StemsCopy.menuTitleDownloadNotAvailable, "Split into Stems (model not available)"),
         (StemsCopy.menuOffAsks, "Off…"),
         (StemsCopy.menuNewRecordings, "New Recordings"),
         (StemsCopy.menuNewRecordingsAsks, "New Recordings…"),
@@ -85,9 +99,6 @@ struct StemsCopyTests {
         (StemsCopy.menuDownloading, "Downloading…"),
         (StemsCopy.menuNotKnownYet, "Checking whether a model is on this Mac."),
         // The line's.
-        (StemsCopy.waiting, "Stems waiting"),
-        (StemsCopy.waitingTooltip, "Splitting another recording first."),
-        (StemsCopy.waitingForSetupTooltip, "Stems start when setup is finished."),
         (StemsCopy.making(percent), "Stems 34%"),
         (StemsCopy.pausedOnBattery, "Stems paused on battery"),
         (StemsCopy.pausedOnBatteryTooltip, "Stems start again when your Mac is plugged in."),
@@ -102,7 +113,6 @@ struct StemsCopyTests {
         (StemsCopy.spokenCancelStems, "Cancel stems for this recording"),
         (StemsCopy.spokenTryStemsAgainHint, "Makes stems for this recording again"),
         (StemsCopy.spokenSaved, "Stems saved"),
-        (StemsCopy.spokenWaiting, "Waiting"),
         (StemsCopy.spokenPausedOnBattery, "Paused on battery"),
         (StemsCopy.spokenPausedInLowPowerMode, "Paused in Low Power Mode"),
         (StemsCopy.spokenPaused, "Paused"),
@@ -133,7 +143,7 @@ struct StemsCopyTests {
         var text: String?
         /// As the text, where nothing else is said.
         var spoken: String?
-        var tooltip: String?
+        /// A second line, on show like the first.
         var advice: String?
         var retries = false
         var stopsDownload = false
@@ -148,23 +158,23 @@ struct StemsCopyTests {
         SettingsRow(status: .on(.downloading(StemsPercent(fraction: 0.34))), text: "Downloading 34%",
                     spoken: "Downloading, 30 percent", stopsDownload: true),
         SettingsRow(status: .on(.settingUp), text: "Setting up…", spoken: "Setting up"),
-        SettingsRow(status: .on(.failed(.download)), text: "Download failed", retries: true),
+        SettingsRow(status: .on(.failed(.download)), text: "Model didn't download", retries: true),
+        SettingsRow(status: .on(.failed(.notWorking)), text: "Model not working", retries: true),
         SettingsRow(status: .on(.failed(.noConnection)), text: "No connection", spoken: "No internet connection",
                     retries: true),
         SettingsRow(status: .on(.failed(.notEnoughSpace(requiredBytes: 224_000_000))), text: "Not enough space",
                     spoken: "Not enough disk space",
-                    tooltip: "Stems need 224 MB free, plus room for your next recording.", retries: true),
+                    advice: "Stems need 224 MB free, plus room for your next recording.", retries: true),
         // Only an update can bring the file back.
-        SettingsRow(status: .on(.failed(.downloadNotAvailable)), text: "Download not available",
+        SettingsRow(status: .on(.failed(.downloadNotAvailable)), text: "Model not available",
                     advice: "Check for an update to Home Rec."),
     ]
 
-    @Test("Each state has its words, its tooltips and its Try again", arguments: settingsRows)
+    @Test("Each state has its words, its second line and its Try again", arguments: settingsRows)
     func settingsRow(_ row: SettingsRow) {
         #expect(row.status.text == row.text)
         #expect(row.status.spokenValue == row.spoken ?? row.text)
-        #expect(row.status.tooltip?.replacing("\u{a0}", with: " ") == row.tooltip)
-        #expect(row.status.advice == row.advice)
+        #expect(row.status.advice?.replacing("\u{a0}", with: " ") == row.advice)
         #expect(row.status.offersTryAgain == row.retries)
         #expect(row.status.switchTooltip == (row.stopsDownload ? "Turning this off stops the download."
             : "Microphone recordings and recordings under 10 seconds aren't split."))
@@ -221,12 +231,6 @@ struct StemsCopyTests {
     }
 
     static let lineRows: [LineRow] = [
-        LineRow(line: .waiting(for: .anotherRecording), text: "Stems waiting",
-                tooltip: "Splitting another recording first.", spoken: "Waiting"),
-        // Next in line, and about to start: there is no other recording to name.
-        LineRow(line: .waiting(for: .itsTurn), text: "Stems waiting", spoken: "Waiting"),
-        LineRow(line: .waiting(for: .setup), text: "Stems waiting",
-                tooltip: "Stems start when setup is finished.", spoken: "Waiting"),
         LineRow(line: .making(StemsPercent(fraction: 0.34)), text: "Stems 34%", spoken: "30 percent"),
         LineRow(line: .paused(.battery), text: "Stems paused on battery",
                 tooltip: "Stems start again when your Mac is plugged in.", spoken: "Paused on battery"),
@@ -243,7 +247,7 @@ struct StemsCopyTests {
     @Test("Each line has the design's words, tooltip and controls", arguments: lineRows)
     func lineRow(_ row: LineRow) {
         #expect(row.line.text == row.text)
-        #expect(row.line.tooltip == row.tooltip)
+        #expect(row.line.tooltip?.replacing("\u{a0}", with: " ") == row.tooltip?.replacing("\u{a0}", with: " "))
         #expect(row.line.spokenValue == row.spoken)
         #expect(row.line.offersTryAgain == row.retries)
     }
@@ -299,6 +303,7 @@ struct StemsCopyTests {
         (.failed(.noSpace(requiredBytes: 1)), .on(.failed(.notEnoughSpace(requiredBytes: 1))), .off),
         (.failed(.integrity), .on(.failed(.download)), .off),
         (.failed(.other), .on(.failed(.download)), .off),
+        (.failed(.notWorking), .on(.failed(.notWorking)), .off),
         (.failed(.downloadNotAvailable), .on(.failed(.downloadNotAvailable)), .off),
     ] as [(ModelInstallState, StemsSettingsStatus, StemsSettingsStatus)])
     func settingsMapping(model: ModelInstallState, wanted: StemsSettingsStatus, notWanted: StemsSettingsStatus) {
@@ -309,7 +314,7 @@ struct StemsCopyTests {
     @Test("On stays on from the download through setting up and every failure", arguments: [
         ModelInstallState.waitingForRecording, .downloading(received: 0, total: 1), .preparing, .installed(version: "1"),
         .failed(.offline), .failed(.noSpace(requiredBytes: 1)), .failed(.integrity), .failed(.other),
-        .failed(.downloadNotAvailable),
+        .failed(.downloadNotAvailable), .failed(.notWorking),
     ])
     func onStaysLit(_ model: ModelInstallState) {
         #expect(StemsSettingsStatus(Self.facts(model)).isOn == true)
@@ -346,7 +351,7 @@ struct StemsCopyTests {
 
     @Test("The line shows what the recording's job is doing", arguments: [
         (.none, .nothing),
-        (.queued, .line(.waiting(for: .anotherRecording))),
+        (.queued, .nothing),
         (.running(fraction: 0.349), .line(.making(StemsPercent(fraction: 0.34)))),
         (.paused(.recording), .nothing),
         (.paused(.battery), .line(.paused(.battery))),
@@ -360,7 +365,7 @@ struct StemsCopyTests {
         (.done(folder: folder), .saved(folder: folder)),
     ] as [(StemJobStatus, StemsRecordingStatus)])
     func lineMapping(job: StemJobStatus, shown: StemsRecordingStatus) {
-        #expect(StemsRecordingStatus(job: job, waitingFor: .anotherRecording, canSplitStems: true) == shown)
-        #expect(StemsRecordingStatus(job: job, waitingFor: .anotherRecording, canSplitStems: false) == .nothing)
+        #expect(StemsRecordingStatus(job: job, model: .installed(version: "1"), canSplitStems: true) == shown)
+        #expect(StemsRecordingStatus(job: job, model: .installed(version: "1"), canSplitStems: false) == .nothing)
     }
 }

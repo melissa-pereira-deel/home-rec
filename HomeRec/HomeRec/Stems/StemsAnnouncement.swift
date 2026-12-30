@@ -30,6 +30,7 @@ nonisolated enum StemsAnnouncement: Equatable, Sendable {
     var words: String {
         switch self {
         case .setupFailed(.download): StemsCopy.announcedDownloadFailed
+        case .setupFailed(.notWorking): StemsCopy.announcedNotWorking
         case .setupFailed(.noConnection): StemsCopy.announcedNoConnection
         case .setupFailed(.notEnoughSpace): StemsCopy.announcedNotEnoughSpace
         case .setupFailed(.downloadNotAvailable): StemsCopy.announcedDownloadNotAvailable

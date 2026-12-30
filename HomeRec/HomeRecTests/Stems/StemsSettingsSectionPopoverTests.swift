@@ -5,7 +5,8 @@
 //  The gear and the popover it opens, which only a window on screen can have.
 //  What only this can show: that every way of closing it ends the question it
 //  asks, and that the popover follows its content without the panel moving. And
-//  that the menu bar popover holds still as the line under a recording goes.
+//  that the menu bar popover holds still as the line under a recording, or the
+//  strip about a model that didn't download, comes and goes.
 //
 //  Opt-in, because a test host shows no window (`TestHostLaunchTests`). Both
 //  windows here are transparent and let clicks through, so there is nothing to
@@ -168,11 +169,11 @@ struct StemsSettingsSectionPopoverTests {
 
     /// Built as `MenuBarController` builds it, which can't be made in a test:
     /// it puts an icon in the menu bar.
-    @Test("The menu bar popover stays where it is when the stems line comes and goes")
+    @Test("The menu bar popover stays where it is when the stems line and the strip come and go")
     func menuBarPopoverHoldsStill() async throws {
         let rig = try await StemsStatusLineRig()
         defer { rig.cleanUp() }
-        try await rig.showTake()
+        try await rig.showTake(at: .making)
         let anchor = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 40, height: 24),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         anchor.isReleasedWhenClosed = false
@@ -183,6 +184,7 @@ struct StemsSettingsSectionPopoverTests {
         }
         anchor.orderFrontRegardless()
         let popover = NSPopover()
+        rig.status.follow(popover)
         popover.contentViewController = NSHostingController(
             rootView: MenuBarPopoverView(stems: rig.status).environmentObject(rig.recorder as RecorderViewModel))
         popover.contentSize = NSSize(width: 280, height: 240)
@@ -204,17 +206,29 @@ struct StemsSettingsSectionPopoverTests {
         var moved: [CGFloat] = []
         func watch(_ change: () async throws -> Void) async throws -> CGFloat {
             try await change()
-            for _ in 0..<60 {
+            for step in 0..<60 {
                 if let now = top("Start recording") { moved.append(abs(now - start)) }
+                // What has gone gives its height back after a while.
+                if step == 20 { rig.stripClock.advance(by: 1) }
                 try await Task.sleep(for: .milliseconds(10))
             }
             return try #require(content.window?.frame.height)
         }
 
-        let gone = try await watch { _ = try await rig.finishStems() }
+        let gone = try await watch {
+            await rig.finish(try #require(rig.queue.currentAttempt), with: .done(folder: rig.harness.saveDirectory))
+        }
         #expect(gone < height, "the line went and the popover did not shrink")
-        let back = try await watch { try await rig.showTake("recording_2026-12-26_11-00-00.wav") }
+        let back = try await watch { try await rig.showTake("recording_2026-12-26_11-00-00.wav", at: .making) }
         #expect(back == height)
+        let withStrip = try await watch { try await rig.failSetup(.offline) }
+        // The line gives way to it.
+        #expect(withStrip == gone + 40)
+        let tryingAgain = try await watch { rig.status.runStripAction() }
+        #expect(tryingAgain == gone + 40)
+        // The job goes with the choice, and its line with it.
+        let off = try await watch { rig.turnOff() }
+        #expect(off == gone)
         #expect((moved.max() ?? .infinity) < 1)
     }
 }

@@ -32,8 +32,12 @@ nonisolated enum StemsPolicy {
     /// the first, plus two retries. An attempt counts from the moment it
     /// starts, so one that crashes the app still counts and a take that
     /// crashes the engine can't loop forever across launches. An attempt
-    /// that is interrupted (a pause, a quit, an update, a new take) is given
-    /// back: stepping aside is never the job's fault.
+    /// that is interrupted (a new take, a quit, an update, heat, battery) is
+    /// given back: stepping aside is never the job's fault.
+    ///
+    /// Memory pressure is the exception. The split may be what causes it, on a
+    /// Mac with little memory, and would then be stopped and started again
+    /// without end. An attempt that nothing else stopped counts.
     static let maximumAttempts = 3
 
     /// How long a take's identity read (`stat`) may take before the queue
@@ -230,7 +234,7 @@ nonisolated struct StemJob: Codable, Equatable, Sendable, Identifiable {
     let formatRawValue: String
     let enqueuedAt: Date
     /// Attempts counted against `StemsPolicy.maximumAttempts`: started and
-    /// not given back by an interruption.
+    /// not given back.
     var attempts: Int
     var phase: Phase
     var gain: StemJobGain?

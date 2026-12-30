@@ -54,7 +54,7 @@ struct ModelLocalArchiveTests {
         #expect(rig.manager.state == .installed(version: version))
     }
 
-    @Test(arguments: [("corrupt", ModelInstallFailure.other), ("shapeMismatch", .other), ("nan", .other),
+    @Test(arguments: [("corrupt", ModelInstallFailure.notWorking), ("shapeMismatch", .notWorking), ("nan", .notWorking),
                       ("traversal", .integrity)])
     func aBadLocalArchiveIsRefusedLikeADownloadedOne(standIn: String, failure: ModelInstallFailure) async throws {
         let rig = try await rig()
@@ -139,7 +139,7 @@ struct ModelLocalArchiveTests {
         await rig.settled()
         #expect(rig.manager.readyModel == first)
         #expect(rig.manager.state == .installed(version: first.modelID.version))
-        #expect(rig.manager.lastInstallFailure == .other)
+        #expect(rig.manager.lastInstallFailure == .notWorking)
         #expect(rig.names("local") == [first.modelID.version])
 
         rig.manager.installLocalArchive(try archive("gains"))

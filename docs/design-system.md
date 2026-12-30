@@ -32,7 +32,7 @@ and live recording view.
 
 - Center the banner below the header. Use a 328 pt width, 36 pt minimum
   height, 10 pt corners and a 12% `#FF9F36` fill. Use centered 11 pt Inter
-  in `#FFCF99`. Leave 40 pt from its lower edge to the status headline.
+  in `#FFCF99` (`NoticeTint`). Leave 40 pt from its lower edge to the status headline.
 - Use a single trailing `GlassIconButton` with a 9 pt xmark, 28 pt target,
   4 pt trailing inset and accessible name “Dismiss installation notice”.
   Reserve 36 pt on **both** sides of the text. Use 80% of the text color
@@ -101,10 +101,12 @@ here.
   alone under a line of text, so they are tertiary pills on a `surfaceInset` plate,
   10 pt under it.
 - **A failure** is the line in `textPrimary`, with "Try again" under it. The
-  exception is "Download not available": only an update to the app can help, so it
+  exception is "Model not available": only an update to the app can help, so it
   has no button, and a second line says so, 2 pt under it, in `textSecondary`.
-  "Not enough space" has the size that is needed in its tooltip. No bar, badge,
-  colour, animation or ✕; the switch stops a download, and its tooltip says so.
+  "Not enough space" has a second line like it, with the size that is needed,
+  and "Try again" under that. The panel has no bar, badge, colour, animation or
+  ✕; the switch stops a download, and its tooltip says so. Outside the panel the
+  same failure is on the [strip](#the-strip-for-a-stems-model-that-didnt-download).
 - **It grows downwards.** The label, the switch's place and the line never move.
   AppKit animates the popover's new height, and `heldToTop(over:)` keeps the
   content at the top until it gets there. The window keeps its top edge, and moves
@@ -122,6 +124,63 @@ here.
   still work.
 
 `StemsSettingsSectionSnapshots` photographs every state; see the note at its top.
+
+## The strip for a stems model that didn't download
+
+A stems model that failed to download, or can't be used, concerns every recording
+that waits, not the one on show. It has a strip of its own at the bottom of the window and of the
+menu bar popover ([StemsModelStripView](../HomeRec/HomeRec/Stems/StemsModelStripView.swift)).
+What it says is one value, `StemsStatusModel.strip`, the same for both.
+
+- **When.** Only a failure brings it, while Stems is on. Then it stays through the
+  next try, until the model is ready, Stems is off, or nothing of Stems may show.
+  A first download has none. It is hidden with the file controls: during a
+  recording, and without recording permission or a usable place for the app. In
+  the window it also waits for the "Applications folder" notice to go. While it
+  shows, the [line under a recording](action-buttons.md#stems-line) is gone: one
+  message about stems at a time.
+- **Words** come from `StemsCopy`. The reason follows in the window and is on a
+  second line in the popover. A model that is here and can't be used "isn't
+  working"; one that didn't come, or came damaged, "didn't download"
+  (`ModelInstallFailure` tells them apart). "Try again" downloads the model again.
+  A model that is gone from the host gets "Check for updates", where the menu's row
+  is live; elsewhere "Check for an update to Home Rec." takes the button's place.
+  While it downloads or is set up there is no button.
+- **At least 0.6 s of "Downloading…"** after Try again, even if it fails at once,
+  or the click would look like it did nothing. Only the strip waits for that.
+- **Place.** Edge to edge at the very bottom: 36 pt in the window, as an overlay
+  with no part in the layout; 40 pt in the popover, below its 16 pt inset. Nothing
+  else on either surface may move, and without a strip there is no gap. Never put
+  anything in the window's last 36 pt while the file controls are up.
+- **Look.** An 11 pt triangle in `NoticeTint.amber`, Inter 11 pt (10.5 in the
+  popover) in `NoticeTint.ink`, on 12% amber; a capsule button, 22 pt high in a
+  28 pt target, in 16% ink. Increase Contrast raises these fills to 20% and 28%.
+  Downloading is neutral: an arrow and white text on 6% white. No border, ✕ or
+  progress bar. The installation notice shares `NoticeTint`.
+- **Motion.** In the window it slides up from the edge and fades in with `.reveal`,
+  and goes back with `.swap`. In the popover it only fades, in its final place:
+  AppKit animates the height, and `heldToTop(over:)` keeps the rest still. From
+  failure to download the fill cross-fades with `.quick`, but two sentences are
+  never seen through each other: the old words and button go first (`.press`), the
+  new ones come after them (`.quick`, 0.10 s later). The
+  percent is never animated. With Reduce Motion there are only fades. What
+  changed while a surface was closed, or behind a recording, is simply there.
+- **Keyboard and VoiceOver.** The text and the button are two elements, after
+  everything else on the surface. When Try again goes away under the keyboard,
+  Show in Finder gets it. The strip announces nothing; `StemsAnnouncement` already has.
+
+**The popover never dips.** It grows at once for the line under a recording and for
+the strip, and gives the height back only when nothing has needed it for 0.5 s.
+Until then the freed height is plain ground at the bottom
+([StemsPopoverRoom](../HomeRec/HomeRec/Stems/StemsPopoverRoom.swift)); the words
+themselves change at once. A recording that starts or ends, and opening or closing
+the popover, wait for nothing. Whether it is open the views learn from AppKit's
+notifications (`StemsStatusModel.follow(_:)`), not from `onDisappear`, which SwiftUI
+doesn't promise for a popover's views. Anything else about stems that is given a row in the
+popover has to be counted there.
+
+`StemsModelStripSnapshots` photographs every state, and five moments of each way
+it comes, changes and goes.
 
 ## The background colour
 

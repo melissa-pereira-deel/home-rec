@@ -8,6 +8,7 @@
 //
 
 import Foundation
+import SwiftUI
 import Testing
 @testable import HomeRec
 
@@ -33,6 +34,30 @@ extension StemsAppRig {
         offer.server.setHandler { _, _ in
             var reply = StubReply.ok(payload)
             reply.pauseAfter = payload.count / 2
+            return reply
+        }
+    }
+
+    /// How a download can fail with the server's answer.
+    enum DownloadFailure: String, CaseIterable, Sendable {
+        case noConnection, notAvailable
+
+        var problem: StemsModelProblem {
+            switch self {
+            case .noConnection: .noConnection
+            case .notAvailable: .downloadNotAvailable
+            }
+        }
+    }
+
+    /// Fails every download from now on.
+    func failDownloads(_ failure: DownloadFailure) {
+        offer?.server.setHandler { _, _ in
+            var reply = StubReply()
+            switch failure {
+            case .noConnection: reply.failure = .notConnectedToInternet
+            case .notAvailable: reply.status = 404
+            }
             return reply
         }
     }
@@ -201,7 +226,7 @@ struct StemsStatusWiringTests {
         try setReadable(false)
         defer { try? setReadable(true) }
         await rig.launch()
-        #expect(rig.status.settings == .on(.failed(.download)))
+        #expect(rig.status.settings == .on(.failed(.notWorking)))
         #expect(rig.storedPreference == true, "a store that can't be read is not a missing model")
 
         rig.status.tryDownloadAgain(in: place)
@@ -210,13 +235,13 @@ struct StemsStatusWiringTests {
         #expect(rig.status.step == StemsStep(place: place, kind: .terms(offer.entry)))
         #expect(offer.server.requests.isEmpty)
         rig.status.placeDidClose(place)
-        #expect(rig.status.step == nil && rig.status.settings == .on(.failed(.download)))
+        #expect(rig.status.step == nil && rig.status.settings == .on(.failed(.notWorking)))
 
         // Closed before the store was read: no question waits for next time.
         var reading = try #require(rig.status.tryDownloadAgain(in: place))
         rig.status.placeDidClose(place)
         await reading.value
-        #expect(rig.status.step == nil && rig.status.settings == .on(.failed(.download)))
+        #expect(rig.status.step == nil && rig.status.settings == .on(.failed(.notWorking)))
 
         // Nothing is wrong with the store after all, and there is no model in
         // it: Stems is off, and a download is what was asked for.
@@ -239,7 +264,7 @@ struct StemsStatusWiringTests {
     }
 
     /// Plugging the Mac in would start nothing: there is no model yet.
-    @Test("On battery, a recording made during the download says that it waits for the setup")
+    @Test("On battery, a recording made during the download has no line: there is no model yet")
     func onBatteryDuringSetup() async throws {
         let rig = try StemsAppRig.offeringADownload()
         defer { Task { await rig.tearDown() } }
@@ -251,11 +276,11 @@ struct StemsStatusWiringTests {
         try await rig.recordTake()
         await waitUntil("the pause") { rig.queue.pauseReasons == [.battery] }
         await settle()
-        #expect(rig.status.line == .waiting(for: .setup))
+        #expect(rig.queue.unfinishedJobs.count == 1 && rig.status.recording == .nothing)
     }
 
     /// The archive that arrives is no model, so this fails while it is set up.
-    @Test("After a failure Stems stays on and waiting recordings wait on, new ones aren't queued, and nothing starts by itself")
+    @Test("After a failure Stems stays on, recordings from before and after it wait, and nothing starts by itself")
     func afterAFailure() async throws {
         let rig = try StemsAppRig.offeringADownload()
         defer { Task { await rig.tearDown() } }
@@ -266,26 +291,117 @@ struct StemsStatusWiringTests {
         await waitUntil("the transfer") { offer.server.pauses == 1 }
         let before = try await rig.recordTake()
         #expect(rig.queue.jobs.map(\.takePath) == [before.path])
-        await waitUntil("the line") { rig.status.line == .waiting(for: .setup) }
+        await settle()
+        #expect(rig.status.recording == .nothing)
 
         await rig.passDelaysAfterTake()
         offer.server.release()
         await waitUntil("the failure") { rig.status.settings == .on(.failed(.download)) }
         #expect(rig.storedPreference == true)
-        #expect(rig.status.line == .waiting(for: .setup))
+        #expect(rig.status.recording == .nothing)
 
         let after = try await rig.recordTake()
         await settle()
-        #expect(rig.queue.jobs.map(\.takePath) == [before.path])
+        #expect(rig.queue.jobs.map(\.takePath) == [before.path, after.path])
         #expect(rig.status.recording == .nothing)
         #expect(offer.server.requests.count == 1, "it started again by itself")
         #expect(rig.files.mainThreadCallCount == 0)
 
-        // On its way again: the next recording counts, and none is looked back for.
         rig.status.tryDownloadAgain(in: .settings)
         let next = try await rig.recordTake()
-        #expect(rig.queue.jobs.map(\.takePath) == [before.path, next.path])
-        #expect(!rig.queue.jobs.contains { $0.takePath == after.path })
+        #expect(rig.queue.jobs.map(\.takePath) == [before.path, after.path, next.path])
+    }
+
+    @Test("A recording made after a failed setup is split once Try again has worked, for one new request",
+          .enabled(if: StemsCoreMLGate.isEnabled, "HR_COREML=0: Core ML tests are run on the dev Mac"))
+    func recordedAfterAFailure() async throws {
+        let rig = try StemsAppRig()
+        defer { Task { await rig.tearDown() } }
+        let offer = DownloadHarness(payload: try Data(contentsOf: StemFixtures.url(of: "standin-gains.aar")))
+        rig.offer = offer
+        rig.failDownloads(.noConnection)
+        await rig.launch()
+        rig.agreeToTheDownload()
+        await waitUntil("the failure") { rig.status.settings == .on(.failed(.noConnection)) }
+        let requests = offer.server.requests.count
+
+        let take = try await rig.recordTake()
+        #expect(rig.queue.jobs.map(\.takePath) == [take.path])
+        await rig.passDelaysAfterTake()
+        await settle()
+        #expect(offer.server.requests.count == requests && rig.stemsFolders.isEmpty)
+
+        offer.server.setHandler { [payload = offer.payload] _, _ in .ok(payload) }
+        rig.status.showWindow = { Issue.record("there was nothing to ask") }
+        #expect(rig.status.recording == .nothing)
+        rig.status.runStripAction()
+        #expect(rig.status.recording == .nothing && rig.queue.unfinishedJobs.count == 1)
+        await waitUntil("the stems", timeout: StemsAppRig.splitTimeout) { rig.status.savedFolder != nil }
+        #expect(rig.names(in: rig.stemsFolder(of: take))?.count == 4)
+        #expect(offer.server.requests.count == requests + 1)
+        #expect(rig.status.settings == .on(.ready) && rig.status.strip == nil)
+    }
+
+    @Test("A recording made after a failed setup is forgotten when Home Rec quits: Stems is off, the file as it was",
+          arguments: StemsAppRig.DownloadFailure.allCases)
+    func quittingAfterAFailure(_ failure: StemsAppRig.DownloadFailure) async throws {
+        let rig = try StemsAppRig.offeringADownload()
+        defer { Task { await rig.tearDown() } }
+        rig.failDownloads(failure)
+        await rig.launch()
+        rig.agreeToTheDownload()
+        await waitUntil("the failure") { rig.status.settings == .on(.failed(failure.problem)) }
+        let take = try await rig.recordTake()
+        let bytes = try Data(contentsOf: take)
+        await rig.queue.waitUntilSettled()
+        #expect(try rig.readQueueFile().jobs.map(\.takePath) == [take.path])
+        let requests = rig.offer?.server.requests.count
+
+        await rig.startNextLaunch()
+        await rig.launch()
+        await waitUntil("Off") { rig.status.settings == .off }
+        await rig.queue.waitUntilSettled()
+        #expect(rig.storedPreference == false)
+        #expect(rig.queue.jobs.isEmpty && rig.status.recording == .nothing)
+        #expect(try rig.readQueueFile().jobs.isEmpty)
+        #expect(try Data(contentsOf: take) == bytes)
+        #expect(rig.names(in: rig.saveDirectory) == [take.lastPathComponent])
+
+        rig.status.chooseOn(in: .settings)
+        #expect(rig.status.step != nil, "the terms are asked again")
+        #expect(rig.offer?.server.requests.count == requests)
+    }
+
+    /// The strip has no room for the terms, so they are asked where the menu
+    /// asks them.
+    @Test("Try again on the strip, on a failure from before, asks for the terms in the window before any request")
+    func tryAgainOnTheStripAsks() async throws {
+        let rig = try StemsAppRig.offeringADownload(isOn: true)
+        defer { Task { await rig.tearDown() } }
+        let offer = try #require(rig.offer)
+        rig.holdDownloadsHalfway()
+        try FileManager.default.createDirectory(at: rig.modelsFolder, withIntermediateDirectories: true)
+        let folder = rig.modelsFolder.path
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: folder)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder) }
+        await rig.launch()
+        var shown = 0
+        rig.status.showWindow = { shown += 1 }
+        let take = try await rig.recordTake()
+        await waitUntil("the strip") { rig.status.strip != nil }
+
+        rig.status.runStripAction()
+        #expect(rig.status.step == nil && shown == 0, "asked before the disk was read")
+        await waitUntil("the question") { shown > 0 }
+        #expect(rig.status.step == StemsStep(place: .window, kind: .terms(offer.entry)))
+        #expect(shown == 1 && offer.server.requests.isEmpty)
+        #expect(rig.queue.jobs.map(\.takePath) == [take.path])
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: folder)
+        rig.status.confirmDownload()
+        await waitUntil("the transfer") { offer.server.pauses == 1 }
+        #expect(offer.server.requests.count == 1)
+        #expect(rig.status.recording == .nothing)
     }
 
     // MARK: - Turning it off
@@ -447,7 +563,8 @@ struct StemsStatusModelWiringTests {
         let rig = try await rigWithStemsOn()
         defer { Task { await rig.tearDown() } }
         let take = try await rig.recordTake()
-        await waitUntil("the line") { rig.status.line == .waiting(for: .itsTurn) }
+        await settle()
+        #expect(rig.queue.unfinishedJobs.count == 1 && rig.status.recording == .nothing, "it waits, and nothing on screen says so")
         await rig.passDelaysAfterTake()
         await rig.waitForOutcome(.done)
         await waitUntil("the end of the line") { rig.status.savedFolder != nil }
@@ -526,7 +643,7 @@ struct StemsStatusModelWiringTests {
         let rig = try await rigWithStemsOn()
         defer { Task { await rig.tearDown() } }
         try await rig.recordTake()
-        await waitUntil("the line") { rig.status.line != nil }
+        await waitUntil("the job") { rig.status.unfinishedCount == 1 }
 
         rig.status.chooseOff(in: .settings)
         #expect(rig.storedPreference == true && rig.queue.jobs.count == 1, "turned off without asking")
@@ -571,6 +688,111 @@ struct StemsStatusModelWiringTests {
         #expect(!rig.queue.isEnabled)
         rig.status.chooseOn(in: .settings)
         #expect(rig.status.settings == .on(.ready))
+    }
+
+    @Test("A model that stops loading during a split: the recording waits, and one Try again on the strip makes the stems")
+    func modelStopsLoading() async throws {
+        let rig = try await rigWithStemsOn()
+        defer { Task { await rig.tearDown() } }
+        let offer = try #require(rig.offer)
+        rig.status.showWindow = { Issue.record("there was nothing to ask") }
+        rig.spy.set {
+            $0.beforeLoad = { _ in throw SeparationError.modelUnavailable }
+            $0.beforeCompile = { throw SeparationError.modelUnavailable }
+        }
+        let take = try await rig.recordTake()
+        await rig.passDelaysAfterTake()
+        await waitUntil("the split to fail", timeout: StemsAppRig.splitTimeout) {
+            rig.queue.status(for: take) == .failed(.engine)
+        }
+        await settle()
+        #expect(rig.status.settings == .on(.failed(.notWorking)))
+        #expect(rig.status.recording == .nothing && rig.status.strip == .failed(.notWorking))
+
+        rig.spy.set {
+            $0.beforeLoad = nil
+            $0.beforeCompile = nil
+        }
+        rig.status.runStripAction()
+        await waitUntil("the stems", timeout: StemsAppRig.splitTimeout) { rig.status.savedFolder != nil }
+        #expect(rig.names(in: rig.stemsFolder(of: take))?.count == 4)
+        #expect(offer.server.requests.count == 2)
+    }
+
+    /// How Stems is taken back once people have a model: an update that offers
+    /// none and withdraws theirs, with the feature still in it.
+    @Test("An update that withdraws the model removes it, turns Stems off and leaves nothing of it but the finished files")
+    func withdrawn() async throws {
+        let rig = try await rigWithStemsOn()
+        defer { Task { await rig.tearDown() } }
+        let offer = try #require(rig.offer)
+        let split = try await rig.recordTake()
+        await rig.passDelaysAfterTake()
+        await rig.waitForOutcome(.done)
+        #expect(rig.names(in: rig.stemsFolder(of: split))?.count == 4)
+        let waiting = try await rig.recordTake()
+        await rig.queue.waitUntilSettled()
+        #expect(try rig.readQueueFile().jobs.map(\.takePath) == [waiting.path])
+        #expect(rig.names(in: rig.modelsFolder)?.contains(offer.entry.id) == true)
+        let files = try rig.savedFiles()
+        #expect(files.count == 6)
+        let announced = rig.announced
+
+        await rig.startNextLaunch()
+        rig.catalog = ModelCatalog(entries: [], revokedModelIDs: [offer.entry.id])
+        // A second launch finds nothing left to do.
+        for launch in 1...2 {
+            if launch == 2 { await rig.startNextLaunch() }
+            await rig.launch()
+            await rig.queue.waitUntilSettled()
+            await waitUntil("the preference") { rig.storedPreference == false }
+            await settle()
+
+            #expect(rig.names(in: rig.modelsFolder) == [ModelStore.acknowledgmentsName])
+            #expect(rig.models.state == .unavailable && !rig.models.isModelInstalled)
+            #expect(!rig.queue.isEnabled && rig.queue.jobs.isEmpty)
+            #expect(try rig.readQueueFile().jobs.isEmpty)
+
+            #expect(rig.status.settings == .hidden && rig.status.recording == .nothing)
+            #expect(rig.status.menuSnapshot == nil)
+            let menu = OverflowMenu.entries(OverflowContext(stems: rig.status.menuSnapshot))
+            #expect(MenuOutline.everything(menu) == MenuOutline.everything(OverflowMenu.entries(OverflowContext())))
+            let settings = HostedSettings(AnyView(
+                SettingsPopoverContent(stems: rig.status).homeRecTheme().environmentObject(rig.recorder)))
+            #expect(settings.stems() == nil)
+            let window = StemsWindowController(stems: rig.status, place: { .now(icon: nil) }, bringForward: { _ in
+                Issue.record("a window was to be shown")
+            })
+            window.show()
+            #expect(!window.isOpen && window.window == nil)
+
+            #expect(try rig.savedFiles() == files)
+        }
+        // From now on a recording is only a recording.
+        await rig.record(try await rig.writeTake())
+        #expect(rig.queue.jobs.isEmpty && rig.status.recording == .nothing)
+        #expect(try rig.savedFiles().filter { files[$0.key] != nil } == files)
+        #expect(rig.stemsFolders.count == 1)
+        #expect(offer.server.requests.count == 1)
+        #expect(rig.announced == announced)
+    }
+
+    /// The wrong way back, and why: with the feature off nothing of Stems runs at
+    /// launch, the clean-up included. The model stays on people's Macs, and
+    /// Stems is On again by itself in the next update that has the feature.
+    @Test("An update with the feature off leaves the withdrawn model where it is, and Stems turned on")
+    func switchedOffInstead() async throws {
+        let rig = try await rigWithStemsOn()
+        defer { Task { await rig.tearDown() } }
+        let offer = try #require(rig.offer)
+        await rig.startNextLaunch()
+        rig.catalog = ModelCatalog(entries: [], revokedModelIDs: [offer.entry.id])
+        rig.compose(isEnabled: false)
+        rig.delegate.connectStems(to: rig.recorder)
+        await settle()
+        #expect(rig.delegate.stemsComponents == nil)
+        #expect(rig.names(in: rig.modelsFolder)?.contains(offer.entry.id) == true)
+        #expect(rig.storedPreference == true)
     }
 
     @Test("In a developer session On is lit with nothing stored, and Off turns it off")

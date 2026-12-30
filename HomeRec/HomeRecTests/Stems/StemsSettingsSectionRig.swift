@@ -155,6 +155,8 @@ final class StemsSettingsRig {
 
     let status: StemsStatusModel
     let models: ModelManager
+    /// How long the strip shows what it has to.
+    let stripClock = ManualPollClock()
     /// On and off with the preference, as in the app. Nothing runs its jobs.
     let queue: StemJobQueue
     let downloader = ScriptedModelDownloader()
@@ -214,8 +216,10 @@ final class StemsSettingsRig {
         models.bind(recordingGate: mayInstall.eraseToAnyPublisher())
         models.bind(downloadGate: isFileClosed.eraseToAnyPublisher(), isQuitting: { answers.isQuitting })
         queue = harness.makeQueue(isEnabled: false)
-        status = Self.makeStatus(models, queue, answers)
+        status = Self.makeStatus(models, queue, answers, stripClock)
         let defaults = try #require(UserDefaults(suiteName: defaultsDomain))
+        // Else the main window opens with the first-run sheet.
+        defaults.set(true, forKey: "hasCompletedOnboarding")
         saveLocation.configuredDirectory = nil
         recorder = RecorderViewModel(
             controller: MockRecordingControlling(), permissions: MockPermissionProviding(.granted), clock: ManualClock(),
@@ -233,8 +237,8 @@ final class StemsSettingsRig {
         status.refresh()
     }
 
-    private static func makeStatus(_ models: ModelManager, _ queue: StemJobQueue, _ answers: Answers)
-        -> StemsStatusModel {
+    private static func makeStatus(_ models: ModelManager, _ queue: StemJobQueue, _ answers: Answers,
+                                   _ clock: ManualPollClock) -> StemsStatusModel {
         StemsStatusModel(
             models: models, queue: queue,
             preference: .init(isOn: { answers.isOn }, set: {
@@ -243,7 +247,7 @@ final class StemsSettingsRig {
                 queue.setEnabled($0)
             }),
             canSplitStems: { answers.canSplitStems }, openURL: { answers.openedURLs.append($0) },
-            isAppActive: { answers.isAppActive }, announce: { answers.announced.append($0) }
+            isAppActive: { answers.isAppActive }, announce: { answers.announced.append($0) }, clock: clock
         )
     }
 
@@ -253,7 +257,7 @@ final class StemsSettingsRig {
 
     func makeStatus(over queue: StemJobQueue,
                     lastRecording: some Publisher<URL?, Never> = Empty<URL?, Never>()) -> StemsStatusModel {
-        let status = Self.makeStatus(models, queue, answers)
+        let status = Self.makeStatus(models, queue, answers, stripClock)
         status.bind(recordingGate: isFileClosed.eraseToAnyPublisher(), isQuitting: { [answers] in answers.isQuitting })
         status.follow(lastRecording: lastRecording)
         status.refresh()
@@ -300,6 +304,7 @@ final class StemsSettingsRig {
         case offModelHere = "13-off-model-here"
         case downloadNotAvailable = "14-download-not-available"
         case onOldReceipt = "15-on-old-receipt"
+        case notWorking = "16-not-working"
 
         @MainActor fileprivate var installed: ModelReceipt? {
             switch self {
@@ -328,6 +333,10 @@ final class StemsSettingsRig {
         case .noConnection: await rig.failDownload(.offline)
         case .notEnoughSpace: await rig.failDownload(.noSpace(requiredBytes: 224_000_000))
         case .downloadNotAvailable: await rig.failDownload(.withdrawn)
+        case .notWorking:
+            await rig.startDownload(reaching: 1)
+            rig.downloader.end(.success(try .lost(in: rig.store.store)))
+            await waitUntil("the failure") { rig.status.settings.isFailure }
         }
         return rig
     }
@@ -361,6 +370,16 @@ final class StemsSettingsRig {
         await startDownload(reaching: 0.1)
         downloader.end(.failure(error))
         await waitUntil("the failure") { status.settings.isFailure }
+    }
+}
+
+extension DownloadedModelArchive {
+    /// All there, and gone before it was put in place: a model that came and
+    /// can't be used, without Core ML.
+    @MainActor static func lost(in store: ModelStore) throws -> DownloadedModelArchive {
+        let staging = try store.makeStaging()
+        return DownloadedModelArchive(entry: StemsSettingsRig.entry, staging: staging,
+                                      archive: staging.appending(path: "archive.aar", directoryHint: .notDirectory))
     }
 }
 

@@ -91,13 +91,16 @@ struct StemsMenuEntriesTests {
         State(stems: .on(.ready, offAsks: false), row: "✓ Split into Stems >", submenu: ["Off", "✓ New Recordings"]),
         State(stems: .on(.ready, offAsks: true), row: "✓ Split into Stems >", submenu: ["Off…", "✓ New Recordings"]),
         State(stems: .on(.failed(.download, tryAgainAsks: false), offAsks: false),
-              row: "✓ Split into Stems (download failed) >", submenu: ["Off", "✓ New Recordings", "—", "Try Again"]),
+              row: "✓ Split into Stems (model didn't download) >", submenu: ["Off", "✓ New Recordings", "—", "Try Again"]),
+        State(stems: .on(.failed(.notWorking, tryAgainAsks: false), offAsks: false),
+              row: "✓ Split into Stems (model not working) >", submenu: ["Off", "✓ New Recordings", "—", "Try Again"]),
         State(stems: .on(.failed(.noConnection, tryAgainAsks: true), offAsks: true),
               row: "✓ Split into Stems (no connection) >", submenu: ["Off…", "✓ New Recordings", "—", "Try Again…"]),
         State(stems: .on(.failed(.notEnoughSpace(requiredBytes: 224_000_000), tryAgainAsks: false), offAsks: false),
               row: "✓ Split into Stems (not enough space) >", submenu: ["Off", "✓ New Recordings", "—", "Try Again"]),
         State(stems: .on(.failed(.downloadNotAvailable, tryAgainAsks: true), offAsks: false),
-              row: "✓ Split into Stems (download not available) >", submenu: ["Off", "✓ New Recordings"]),
+              row: "✓ Split into Stems (model not available) >",
+              submenu: ["Off", "✓ New Recordings", "—", "(Check for an update to Home Rec.)"]),
     ]
 
     private static let sources = [
@@ -197,7 +200,9 @@ struct StemsMenuEntriesTests {
         // What goes on or went wrong: in brackets in the title, or a grey row.
         let problem = row.title.firstMatch(of: /\((.+)\)$/).map { String($0.1) }
         let notice = row.entries.lazy.compactMap { if case .disabledNotice(let words) = $0 { words } else { nil } }.first
-        #expect(problem == nil || notice == nil)
+        // Both only for a file that is gone, where the row is what helps.
+        #expect((problem != nil && notice != nil) == (scene == .downloadNotAvailable))
+        if problem != nil { #expect(notice == (scene == .downloadNotAvailable ? status.settings.advice : nil)) }
         if scene == .notKnownYet {
             // The panel has nothing to press then, and only the menu says why.
             #expect(buttons.isEmpty && toggle == nil && status.settings.text == nil)
@@ -264,6 +269,7 @@ struct StemsMenuEntriesTests {
         (.downloadNotAvailable, .on(.failed(.downloadNotAvailable, tryAgainAsks: false), offAsks: false)),
         // Agreed to in this launch, so Try Again asks nothing.
         (.downloadFailed, .on(.failed(.download, tryAgainAsks: false), offAsks: false)),
+        (.notWorking, .on(.failed(.notWorking, tryAgainAsks: false), offAsks: false)),
         (.noConnection, .on(.failed(.noConnection, tryAgainAsks: false), offAsks: false)),
         (.notEnoughSpace,
          .on(.failed(.notEnoughSpace(requiredBytes: 224_000_000), tryAgainAsks: false), offAsks: false)),
@@ -288,7 +294,8 @@ struct StemsMenuEntriesTests {
         gone.downloader.end(.failure(.withdrawn))
         await waitUntil("the failure") { gone.models.state == .failed(.downloadNotAvailable) }
         let context = OverflowContext(stems: gone.status.menuSnapshot)
-        #expect(MenuOutline.lines(Self.stemsRow(context)?.entries ?? []) == ["Off", "✓ New Recordings"])
+        #expect(MenuOutline.lines(Self.stemsRow(context)?.entries ?? [])
+                == ["Off", "✓ New Recordings", "—", "(Check for an update to Home Rec.)"])
     }
 
     /// What the row says and what the click does come from the same condition.

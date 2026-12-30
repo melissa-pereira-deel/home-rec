@@ -124,7 +124,7 @@ struct StemJobQueueTests {
         }
         #expect(rig.models.state == .preparing)
         #expect(rig.queue.jobs.map(\.takePath) == [whileWaiting.path, whileDownloading.path, whileSettingUp.path])
-        await waitUntil("the line") { rig.status.line == .waiting(for: .setup) }
+        #expect(rig.status.recording == .nothing)
 
         await rig.passDelaysAfterTake()
         await waitUntil("all to be split", timeout: StemsAppRig.splitTimeout) { rig.status.savedFolder != nil }
