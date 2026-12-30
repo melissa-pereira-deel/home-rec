@@ -331,8 +331,9 @@ def cmd_parity(args) -> int:
 
 
 def level_gain(wav: np.ndarray) -> float:
-    """What the whole track is multiplied by before the network. The app's rule is `Summary.level`."""
-    return 10 ** (TARGET_RMS_DBFS / 20) / np.sqrt(np.mean(wav.astype(np.float64) ** 2))
+    """What the whole track is multiplied by before the network, by the app's rule (`MusicLevel.swift`)."""
+    import loudness
+    return 10 ** (TARGET_RMS_DBFS / 20) / loudness.THE_RULE(*loudness.profile(wav))
 
 
 def cmd_swift_parity(args) -> int:
@@ -368,6 +369,7 @@ def cmd_swift_parity(args) -> int:
 
 def cmd_app_references(args) -> int:
     """What the app's engine is compared with (`StemsReferenceModelTests`): each track and upstream's own stems."""
+    import loudness
     import soundfile as sf
     torch.use_deterministic_algorithms(True)
     out = args.out.resolve()
@@ -377,7 +379,15 @@ def cmd_app_references(args) -> int:
     model = s.build(args.source, weights=args.weights)
     tracks = synthetic_audio.eval_set()
     tracks.append(("band_quiet", tracks[3][1] * np.float32(10 ** (-50 / 20))))
+    # Two where the level isn't the whole track's: silence around a song, and a click before a quieter one.
+    song = synthetic_audio.band_mix(501, 15)[0]
+    around = loudness.around(song, 0.8)
+    clicked = loudness.around(song * np.float32(0.1), 0.5)
+    clicked.clicks = ((clicked.start // 2, 220),)
+    tracks += [(name, rec.read(0, rec.total)) for name, rec in (("silence_around", around), ("click_before", clicked))]
     for name, wav in tracks:
+        if args.only and name not in args.only.split(","):
+            continue
         gain = level_gain(wav)
         ref = separate(Upstream(model, s.SEGMENT_FRAMES), (wav * gain).astype(np.float32), args.overlap) / gain
         sf.write(out / f"{name}.wav", wav.T, SAMPLE_RATE, subtype="FLOAT")
@@ -405,6 +415,7 @@ def main(argv=None) -> int:
             q.add_argument("--overlap", type=float, default=0.25)
             continue
         if name == "app-references":
+            q.add_argument("--only", help="comma-separated track names")
             q.add_argument("--overlap", type=float, default=0.25)
             continue
         q.add_argument("--package", type=Path, required=True)

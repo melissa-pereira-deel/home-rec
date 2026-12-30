@@ -229,6 +229,7 @@ func runPipeline(compiledModel: URL, options: PipelineOptions, track: LoadedTrac
     let statsSource = TrackSource(music: music, track: track, totalFrames: total, pageSize: stride)
     var count = 0.0, mean = 0.0, m2 = 0.0, sumSquares = 0.0
     var peak: Float = 0
+    var musicLevel = MusicLevel()
     do {
         let block = 65_536
         let l = UnsafeMutablePointer<Float>.allocate(capacity: block)
@@ -238,6 +239,7 @@ func runPipeline(compiledModel: URL, options: PipelineOptions, track: LoadedTrac
         while position < total {
             let n = min(block, total - position)
             statsSource.read(start: position, count: n, left: l, right: r)
+            musicLevel.accumulate(left: l, right: r, count: n)
             var blockMean = 0.0
             for i in 0..<n { blockMean += Double(l[i] + r[i]) / 2 }
             blockMean /= Double(n)
@@ -262,7 +264,10 @@ func runPipeline(compiledModel: URL, options: PipelineOptions, track: LoadedTrac
     // The network sees (x − mean) / scale; both are undone on the stems.
     var scale: Float = geometry.normalisesTrack ? Float(std + 1e-8) : 1
     let rms = (sumSquares / Double(2 * max(1, total))).squareRoot()
-    if let target = geometry.targetRMSDBFS, rms > 0 { scale = Float(rms / pow(10, target / 20)) }
+    // The app's rule, unless a level was asked for: the measuring scripts set theirs against the whole track.
+    let levelRMS = options.targetRMSDBFS == nil
+        ? MusicLevel.levelRMS(wholeTrack: rms, music: musicLevel.rootMeanSquare) : rms
+    if let target = geometry.targetRMSDBFS, rms > 0 { scale = Float(levelRMS / pow(10, target / 20)) }
     let trackMean = geometry.normalisesTrack ? Float(mean) : 0
     log("pass 1 done: \(fmt(options.minutes, 0)) min, mix peak \(fmt(20 * log10(Double(peak)), 2)) dBFS")
 
