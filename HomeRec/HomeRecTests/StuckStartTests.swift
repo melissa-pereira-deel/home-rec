@@ -85,6 +85,7 @@ struct StuckStartTests {
         defer { app.remove() }
         let earlier = try await app.earlierTake()
         let starts = app.capture.startCount
+        let setups = app.capture.setupCount
         let gate = hold(app, at: step)
         defer { gate.release() }
         var moves: [RecordingState] = []
@@ -131,6 +132,8 @@ struct StuckStartTests {
         #expect(!app.recorder.recording)
         let capturing = step == .startingCapture || step == .cleaningUp
         #expect(app.capture.startCount == starts + (capturing ? 1 : 0), "capture begun by itself")
+        // Setting up could ask for access again, long after the press.
+        #expect(app.capture.setupCount == setups + (step == .checkingSource ? 0 : 1), "set up after the limit")
         app.expectLastRecording(earlier)
 
         try await expectNextTakeRecords(app)

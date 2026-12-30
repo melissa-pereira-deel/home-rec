@@ -159,5 +159,10 @@ struct FailedStartSoundTests {
         #expect(app.viewModel.permissionStatus == .denied)
         #expect(app.messages.last == Self.kept)
         #expect(app.viewModel.showError)
+
+        // Refused before there was a file: the one just kept is not this start's.
+        app.source.validateError = gone
+        await app.viewModel.startRecording()
+        #expect(app.messages.last == "The selected microphone isn't connected.")
     }
 }
