@@ -131,11 +131,14 @@ nonisolated struct RecordingDrag: Codable, Equatable, Sendable {
         guard let second = time_t(exactly: timestamp.rounded(.down)),
               (0..<1_000_000_000).contains(current.birthNanoseconds) else { return false }
         if second == current.birthSeconds { return true }
-        // FileManager can round the last nanoseconds into the next second.
-        // Accept only that exact conversion, with the matching file number above.
+        // The last nanoseconds can round into the next second, on being counted
+        // from 2001 as `FileManager` does, or from 1970 as above. Accept only
+        // that exact conversion, with the matching file number above.
         guard identity.fileNumber != nil, second > current.birthSeconds,
               second - 1 == current.birthSeconds else { return false }
-        return timestamp == Double(current.birthSeconds) + Double(current.birthNanoseconds) / 1_000_000_000
+        let own = Date(timeIntervalSinceReferenceDate: Double(current.birthSeconds) - Date.timeIntervalBetween1970AndReferenceDate
+            + Double(current.birthNanoseconds) / 1_000_000_000)
+        return timestamp == own.timeIntervalSince1970
     }
 
     /// Call once the encoder has closed the file, away from the main actor.
