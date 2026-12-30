@@ -5,8 +5,8 @@
 //  How the strip about the model comes and goes. SwiftUI animates in a window
 //  that nobody sees as well, so its frames can be read there, in real time.
 //
-//  What must not move is looked for in every frame. What must move can be missed
-//  by a busy machine, so that is given several goes and has to be seen once.
+//  Check slide endpoints directly, and the surrounding layout in every frame.
+//  Give short cross-fades several chances to show an intermediate frame.
 //  AppKit's own part, the popover on its way to a new height, is in
 //  `StemsSettingsSectionPopoverTests`.
 //
@@ -33,28 +33,48 @@ struct StemsModelStripMotionTests {
             seen.append(read())
             try? await Task.sleep(for: .milliseconds(5))
         } while clock.now < end
+        // A slow render can straddle the deadline. Take a fresh frame
+        // after it so the last sample represents the settled surface.
+        await settle()
+        seen.append(read())
         return seen
     }
 
-    /// Has the setup fail with the surface open, and Off take the strip away
-    /// again. Look during both transitions, for up to five attempts.
-    private func failAndTurnOff(_ rig: StemsStatusLineRig, _ watch: () async throws -> Bool) async throws -> Bool {
-        for go in 0..<5 {
-            if go == 0 {
-                try await rig.failSetup(.offline)
+    // An offscreen window can draw just the resting frame even when polled
+    // throughout the animation. Render the production move at each phase,
+    // without the accompanying fade that would hide both endpoints.
+    @Test("The window strip enters and leaves one height below its resting place")
+    func slideEndpoints() async throws {
+        let move = try #require(StemsModelStripSlot.movement(compact: false, reduceMotion: false))
+        let height = StemsModelStripSlot.height(compact: false)
+        let strip = Color.white.frame(width: 40, height: height)
+        let slot = CGRect(x: 0, y: 0, width: 40, height: height)
+        let below = slot.offsetBy(dx: 0, dy: height)
+        var resting: [Data] = []
+        for phase in [TransitionPhase.identity, .willAppear, .didDisappear] {
+            let surface = await UnseenSurface(
+                move.apply(content: strip, phase: phase)
+                    .frame(width: 40, height: 2 * height, alignment: .top)
+                    .background(Color.black)
+            )
+            defer { surface.close() }
+            let picture = surface.render()
+            if phase.isIdentity {
+                #expect(picture.brightest(in: slot) == 1)
+                #expect(picture.brightest(in: below) == 0)
+                resting = picture.part(slot)
             } else {
-                rig.status.chooseOn(in: .settings)
-                await rig.failAgain(.offline) { rig.status.confirmDownload() }
+                #expect(picture.brightest(in: slot) == 0)
+                #expect(picture.part(below) == resting)
             }
-            let entering = try await watch()
-            rig.turnOff()
-            let leaving = try await watch()
-            if entering || leaving { return true }
         }
-        return false
+        #expect(StemsModelStripSlot.movement(compact: false, reduceMotion: true) == nil)
+        for reduced in [false, true] {
+            #expect(StemsModelStripSlot.movement(compact: true, reduceMotion: reduced) == nil)
+        }
     }
 
-    @Test("In the window it slides up from the edge and back down; with Reduce Motion it doesn't travel",
+    @Test("The window strip stays within its slot and does not travel with Reduce Motion",
           arguments: [false, true])
     func windowSlides(reduceMotion: Bool) async throws {
         let rig = try await StemsStatusLineRig()
@@ -62,33 +82,35 @@ struct StemsModelStripMotionTests {
         let shown = await UnseenSurface(.window, rig, stems: rig.status, reduceMotion: reduceMotion)
         defer { shown.close() }
         let before = shown.render()
-        // Accessibility can report the resting frame throughout a transition.
-        // Watch the rendered fill at the left margin as well. A fade changes
-        // the whole column at once. A slide uncovers only part of it.
         let height = StemsModelStripSlot.height(compact: false)
         let top = before.size.height - height
         let margin = CGRect(x: 3, y: top, width: 1, height: height)
         let empty = before.part(margin)
         var places: Set<CGFloat> = []
-        var edges: Set<Int> = []
-        let hasTravelled = try await failAndTurnOff(rig) {
+        func checkFrames() async throws {
             let end = ContinuousClock.now + Self.longest
             repeat {
                 let picture = shown.render()
                 #expect(picture.isSame(as: before, above: top), "something else moved with it")
                 if let strip = shown.strip { places.insert(strip.frame.minY) }
-                let rows = picture.part(margin)
-                if let edge = rows.indices.first(where: { rows[$0] != empty[$0] }) {
-                    edges.insert(edge)
+                if reduceMotion {
+                    let rows = picture.part(margin)
+                    if let edge = rows.indices.first(where: { rows[$0] != empty[$0] }) {
+                        #expect(edge == 0, "the strip moved with Reduce Motion")
+                    }
                 }
                 try await Task.sleep(for: .milliseconds(5))
             } while ContinuousClock.now < end
-            return edges.count > 1 || places.count > 1
         }
-        let atRest = try #require(places.min())
-        #expect(edges.contains(0), "the strip never filled its slot")
-        #expect(hasTravelled == !reduceMotion, "edges \(edges.sorted()), text at \(places.sorted())")
-        #expect(places.allSatisfy { $0 - atRest <= height }, "further than its own height: \(places.sorted())")
+        try await rig.failSetup(.offline)
+        try await checkFrames()
+        let atRest = try #require(shown.strip?.frame.minY)
+        #expect(shown.render().part(margin) != empty)
+        rig.turnOff()
+        try await checkFrames()
+        let travel = reduceMotion ? 0 : height
+        #expect(places.allSatisfy { (atRest...(atRest + travel)).contains($0) }, "text at \(places.sorted())")
+        #expect(shown.strip == nil)
         #expect(shown.render().isSame(as: before))
     }
 
@@ -101,14 +123,17 @@ struct StemsModelStripMotionTests {
         defer { shown.close() }
         let height = shown.hosting.fittingSize.height
         var places: Set<CGFloat> = [], heights: Set<CGFloat> = []
-        let isDone = try await failAndTurnOff(rig) {
+        func checkFrames() async {
             for (y, now) in await frames({ (shown.strip?.frame, shown.hosting.fittingSize.height) }) {
                 if let y { places.insert(y.minY - now) }
                 heights.insert(now)
             }
-            return true
         }
-        #expect(isDone && places.count == 1, "seen at \(places.sorted())")
+        try await rig.failSetup(.offline)
+        await checkFrames()
+        rig.turnOff()
+        await checkFrames()
+        #expect(places.count == 1, "seen at \(places.sorted())")
         #expect(heights.isSubset(of: [height, height + 40]), "in between: \(heights.sorted())")
     }
 
@@ -151,14 +176,14 @@ struct StemsModelStripMotionTests {
         for _ in 0..<5 {
             let failed = shown.render(), started = rig.downloader.started
             let pictures = await frames(after: { rig.status.runStripAction() }) { shown.render() }
-            let downloading = try #require(pictures.last)
+            await waitUntil("the least time and the download") {
+                rig.stripClock.sleeperCount == 1 && rig.downloader.started == started + 1
+            }
+            let downloading = shown.render()
             let old = failed.ink(inLowest: height, notIn: downloading), new = downloading.ink(inLowest: height, notIn: failed)
             #expect(failed.shows(old) && downloading.shows(new) && !downloading.shows(old) && !failed.shows(new))
             both += pictures.filter { $0.shows(old) && $0.shows(new) }.count
             inBetween += pictures.filter { !$0.isSame(as: failed) && !$0.isSame(as: downloading) }.count
-            await waitUntil("the least time and the download") {
-                rig.stripClock.sleeperCount == 1 && rig.downloader.started == started + 1
-            }
             rig.stripClock.advance(by: 1)
             await rig.failDownload(.offline)
             _ = await frames {}
