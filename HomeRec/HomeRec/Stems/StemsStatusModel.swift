@@ -428,8 +428,8 @@ final class StemsStatusModel {
     /// is one: whether a surface has room for it is for the surface.
     private(set) var strip: StemsModelStrip?
     /// Goes up when the stems of the recording on show are finished, while this
-    /// app watched. The moment to call `claimSavedAnnouncement()`.
-    private(set) var savedCount = 0
+    /// app watched. The moment to call `claimEndAnnouncement()`.
+    private(set) var endCount = 0
 
     /// Whether the menu-bar popover is open, once it has opened all the way. Its
     /// views learn it here: they are kept while it is closed, and SwiftUI doesn't
@@ -677,7 +677,7 @@ final class StemsStatusModel {
         case .done where isUnderWay:
             isUnderWay = false
             isSavedUnclaimed = true
-            savedCount += 1
+            endCount += 1
         case .none, .failed, .done:
             isUnderWay = false
         }
@@ -944,9 +944,9 @@ final class StemsStatusModel {
     }
 
     /// What VoiceOver should say now that the stems are finished: once for each
-    /// `savedCount`, whichever surface asks first, and nil after that. Call it
-    /// when `savedCount` changes, and only from a surface that is on screen.
-    func claimSavedAnnouncement() -> String? {
+    /// `endCount`, whichever surface asks first, and nil after that. Call it
+    /// when `endCount` changes, and only from a surface that is on screen.
+    func claimEndAnnouncement() -> String? {
         guard isSavedUnclaimed else { return nil }
         isSavedUnclaimed = false
         return StemsCopy.spokenSaved

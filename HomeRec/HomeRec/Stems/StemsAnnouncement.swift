@@ -14,7 +14,7 @@
 //  record VoiceOver. What the user has just asked for doesn't wait.
 //
 //  "Stems saved" isn't among these. The surface on screen says that one, and
-//  with none on screen nobody does (`StemsSavedAnnouncer`).
+//  with none on screen nobody does (`StemsEndAnnouncer`).
 //
 
 import Accessibility

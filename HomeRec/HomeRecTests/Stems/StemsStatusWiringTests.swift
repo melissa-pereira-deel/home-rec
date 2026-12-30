@@ -569,8 +569,8 @@ struct StemsStatusModelWiringTests {
         await rig.waitForOutcome(.done)
         await waitUntil("the end of the line") { rig.status.savedFolder != nil }
         #expect(rig.status.savedFolder?.path == rig.stemsFolder(of: take).path)
-        #expect(rig.status.savedCount == 1)
-        #expect(rig.status.claimSavedAnnouncement() == "Stems saved")
+        #expect(rig.status.endCount == 1)
+        #expect(rig.status.claimEndAnnouncement() == "Stems saved")
 
         // The next take's row says nothing of this one's, from its first moment.
         await rig.record(try await rig.writeTake(seconds: 2), seconds: 2)

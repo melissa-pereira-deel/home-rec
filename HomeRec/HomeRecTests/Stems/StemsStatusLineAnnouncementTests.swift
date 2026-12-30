@@ -20,7 +20,7 @@ struct StemsStatusLineAnnouncementTests {
     private final class Listener {
         let window = UnseenWindow(contentRect: CGRect(x: 0, y: 0, width: 10, height: 10),
                                   styleMask: [.borderless], backing: .buffered, defer: false)
-        let view = StemsSavedAnnouncerView()
+        let view = StemsEndAnnouncerView()
         private(set) var heard: [String] = []
 
         init(_ stems: StemsStatusModel, isOnScreen: Bool) {
@@ -109,7 +109,7 @@ struct StemsStatusLineAnnouncementTests {
         shown.window.claimsToBeOnScreen = isOnScreen
         try await rig.finishStems()
         await shown.update()
-        #expect(rig.status.savedCount == 1)
-        #expect(rig.status.claimSavedAnnouncement() == (isOnScreen ? nil : "Stems saved"))
+        #expect(rig.status.endCount == 1)
+        #expect(rig.status.claimEndAnnouncement() == (isOnScreen ? nil : "Stems saved"))
     }
 }
