@@ -10,6 +10,8 @@ case "$1" in
     perl -0pi -e 's/\n        self\.receiver = receiver\n/\n/; s/\n        objc_setAssociatedObject\([^\n]*\n/\n/' "$file" ;;
   late) # The last buffer of a recording also enters the next one.
     perl -0pi -e 's/\n        audioCallback\?\(normalized\)\n/\n        if !hasSent, let late = Self.last { audioCallback?(late) }\n        hasSent = true\n        Self.last = normalized\n        audioCallback?(normalized)\n/; s/(    private let audioNormalizer = )/    private var hasSent = false\n    nonisolated(unsafe) private static var last: AVAudioPCMBuffer?\n$1/' "$file" ;;
+  lossy) # One buffer in forty is dropped.
+    perl -0pi -e 's/\n        audioCallback\?\(normalized\)\n/\n        count += 1\n        if count % 40 != 0 { audioCallback?(normalized) }\n/; s/(    private let audioNormalizer = )/    private var count = 0\n$1/' "$file" ;;
   before) # The capture code as it was before BL-186c.
     git fetch -q --depth 1 origin main
     git show FETCH_HEAD:HomeRec/HomeRec/ScreenCaptureAudioManager.swift > "$file" ;;

@@ -22,9 +22,11 @@ import AVFoundation
 import os
 
 /// The tones a recording can have, and the one another app plays throughout.
-/// Far enough apart that none leaks into another's measurement.
-let tones: [Double] = [500, 1100, 1900]
-let otherTone = 3100.0
+/// Far enough apart that none leaks into another's measurement, and none has a
+/// whole number of cycles in 20 ms: ScreenCaptureKit's buffers are that long, and
+/// a lost one would leave a tone that has one running on as if nothing happened.
+let tones: [Double] = [515, 1115, 1915]
+let otherTone = 3115.0
 let toneAppID = "com.example.homerec-tone"
 let recordingLength = 2.0
 
@@ -242,54 +244,108 @@ extension Take {
             problems.append("the two channels are not the same")
         }
 
+        // Holes: digital silence in the middle of the tone. A busy virtual machine
+        // makes them before the sound reaches the app: they begin and end anywhere,
+        // while everything the app does to the sound, it does to whole buffers. So
+        // a hole that is exactly a number of buffers is the app's, and wrong.
+        let holes = Self.silences(in: left, from: firstSound)
+        let lost = holes.reduce(0) { $0 + $1.count }
+        for hole in holes
+        where hole.lowerBound.isMultiple(of: Tones.window) && hole.count.isMultiple(of: Tones.window) {
+            problems.append("whole buffers are silent at \(milliseconds(Double(hole.lowerBound) / 48000))")
+        }
+        if Double(lost) > Double(left.count) * 0.25 {
+            problems.append("more than a quarter of it is silent")
+        }
+
         // The next tone begins when Stop is pressed, so it may be in the end.
-        let end = length - (stopReturned - stopPressed) - 0.1
-        var gaps = 0
+        let end = Int((length - (stopReturned - stopPressed) - 0.1) * 48000)
+        let window = Tones.window
+        func isWhole(_ range: Range<Int>) -> Bool { !holes.contains { $0.overlaps(range) } }
+        var weak: [Int] = [], jumps: [Int] = []
         var strongest: [Double: Double] = [:]
-        for start in stride(from: firstSound, to: left.count - Tones.window, by: Tones.window / 4) {
-            let time = Double(start) / 48000
-            let isBeforeStop = time + Tones.windowLength < end
-            if isBeforeStop, Tones.level(of: tone, in: left, at: start) < 0.2 { gaps += 1 }
-            for foreign in (tones + [otherTone]) where foreign != tone {
+        for start in stride(from: firstSound, to: left.count - window, by: window / 4) {
+            let isBeforeStop = start + 2 * window < end
+            if isBeforeStop, isWhole(start..<start + window) {
+                let own = Tones.measure(tone, in: left, at: start)
+                if own.level < 0.2 { weak.append(start) }
+                // The wave must run on from one piece to the next, or something
+                // between them is missing.
+                if isWhole(start..<start + 2 * window) {
+                    let turn = Tones.measure(tone, in: left, at: start + window).phase - own.phase
+                    if abs(turn - turn.rounded()) > 0.1 { jumps.append(start) }
+                }
+            }
+            for foreign in tones + [otherTone] where foreign != tone {
                 if foreign == nextTone, !isBeforeStop { continue }
-                let level = Tones.level(of: foreign, in: left, at: start)
+                let level = Tones.measure(foreign, in: left, at: start).level
                 if level > Self.trace, strongest[foreign, default: 0] <= Self.trace {
                     let origin = foreign == previousTone ? "the recording before"
                         : foreign == otherTone ? "another app" : "somewhere else"
-                    problems.append("\(Int(foreign)) Hz from \(origin) at \(milliseconds(time))")
+                    problems.append("\(Int(foreign)) Hz from \(origin) at \(milliseconds(Double(start) / 48000))")
                 }
                 strongest[foreign] = max(level, strongest[foreign, default: 0])
             }
         }
-        if gaps > 0 { problems.append("its own tone is missing or weak in \(gaps) places") }
+        if let first = weak.first {
+            problems.append("its own tone is weak in \(weak.count) places, first at \(milliseconds(Double(first) / 48000))")
+        }
+        if let first = jumps.first {
+            problems.append("sound is missing in \(jumps.count) places, first at \(milliseconds(Double(first) / 48000))")
+        }
 
-        let steady = left[firstSound..<max(firstSound, Int(end * 48000))]
+        // The pitch, from the longest stretch without a hole.
+        let edges = [firstSound..<firstSound] + holes.filter { $0.upperBound < end } + [end..<end]
+        let stretch = zip(edges, edges.dropFirst()).map { $0.upperBound..<max($0.upperBound, $1.lowerBound) }
+            .max { $0.count < $1.count } ?? 0..<0
+        let steady = left[stretch.clamped(to: 0..<left.count)]
         let rises = zip(steady, steady.dropFirst()).count { $0 < 0 && $1 >= 0 }
         let pitch = steady.isEmpty ? 0 : Double(rises) * 48000 / Double(steady.count)
         if abs(pitch - tone) > tone * 0.01 { problems.append(String(format: "the pitch is %.0f Hz", pitch)) }
 
-        return (String(
+        var facts = String(
             format: "%.2f s, sound after %@, %.1f Hz, strongest other tone %.4f, start took %@, stop took %@",
             length, milliseconds(silence), pitch, strongest.values.max() ?? 0,
-            milliseconds(startReturned - startPressed), milliseconds(stopReturned - stopPressed)), problems)
+            milliseconds(startReturned - startPressed), milliseconds(stopReturned - stopPressed))
+        if !holes.isEmpty { facts += ", \(holes.count) holes from the machine (\(milliseconds(Double(lost) / 48000)))" }
+        return (facts, problems)
+    }
+
+    /// Runs of digital silence longer than 1 ms. A tone has none: it passes
+    /// through zero, it doesn't stay there.
+    private static func silences(in samples: [Float], from start: Int) -> [Range<Int>] {
+        var found: [Range<Int>] = []
+        var begin: Int?
+        for index in start...samples.count {
+            if index < samples.count, abs(samples[index]) < 1e-4 {
+                begin = begin ?? index
+            } else if let first = begin {
+                if index - first > 48 { found.append(first..<index) }
+                begin = nil
+            }
+        }
+        return found
     }
 }
 
-/// How much of one tone is in a 20 ms piece of sound (the length of one buffer
-/// from ScreenCaptureKit), as the amplitude it would have on its own.
+/// Measures one tone in a 20 ms piece of sound, the length of one buffer from
+/// ScreenCaptureKit.
 nonisolated enum Tones {
     static let window = 960
-    static let windowLength = Double(window) / 48000
     private static let shape = (0..<window).map { 0.5 - 0.5 * cos(2 * Double.pi * Double($0) / Double(window)) }
 
-    static func level(of hertz: Double, in samples: [Float], at start: Int) -> Double {
+    /// The level is the amplitude the tone would have on its own. The phase is in
+    /// cycles, against a wave that began with the file, so a steady tone keeps it.
+    static func measure(_ hertz: Double, in samples: [Float], at start: Int) -> (level: Double, phase: Double) {
         var real = 0.0, imaginary = 0.0
         let step = 2 * Double.pi * hertz / 48000
         for offset in 0..<window {
             let sample = Double(samples[start + offset]) * shape[offset]
-            real += sample * cos(step * Double(offset))
-            imaginary += sample * sin(step * Double(offset))
+            real += sample * cos(step * Double(start + offset))
+            imaginary += sample * sin(step * Double(start + offset))
         }
-        return 4 * (real * real + imaginary * imaginary).squareRoot() / Double(window)
+        return (
+            4 * (real * real + imaginary * imaginary).squareRoot() / Double(window),
+            atan2(-imaginary, real) / (2 * Double.pi))
     }
 }
