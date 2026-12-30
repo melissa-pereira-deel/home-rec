@@ -957,6 +957,7 @@ released() {
   commit "before Stems"
   [ "$#" -eq 1 ] || { flip_on; commit "switch Stems on"; }
   in_case tag v9.8.0
+  in_case remote add origin .
   printf 'More.\n' > "$case_dir/docs/seeded.md"
   commit "work after it"
 }
@@ -1018,6 +1019,23 @@ in_case tag v9.9.0
 in_case checkout -q -
 run_check "${candidate[@]}"
 expect "nor is one on another branch" any "$kept" "$lost"
+
+run_check "${release[@]}"
+expect "a published tag on another branch is ignored too" any "$kept" "$lost"
+
+# Freeze the remote before changing the local tags. The commit remains reachable.
+released published-history with-the-model
+in_case tag -a v9.8.1 -m "published release" HEAD^
+git clone -q --bare "$case_dir" "$work/published.git" || exit 2
+in_case remote set-url origin "$work/published.git"
+run_check "${release[@]}"
+expect "an annotated tag is compared by commit" any "✓ The list of shipped models still has all that v9.8.1 had"
+in_case tag -d v9.8.1 >/dev/null
+run_check "${release[@]}"
+expect "an older local tag cannot hide a missing newer tag" 1 "local v9.8.1 is missing or differs from origin" "$kept"
+in_case tag v9.8.1 HEAD
+run_check "${release[@]}"
+expect "a local tag at a different commit also stops publication" 1 "local v9.8.1 is missing or differs from origin" "$kept"
 
 released shipped-not-in-the-tag
 in_case checkout -q v9.8.0
