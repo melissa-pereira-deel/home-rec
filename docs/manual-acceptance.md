@@ -516,6 +516,11 @@ before it matters:
 - [ ] Tamper check: change one character of the staging entry's `edSignature`
       — Sparkle must **refuse** it. A signature check nobody has seen reject
       anything is not known to work.
+- [ ] **When Sparkle itself changed, also rehearse N+1 → N+2.** The old Sparkle
+      installs N+1, so a fault in the new one shows only at the update after it,
+      when nobody can be sent a repair. Do it with a copy that carries the
+      quarantine mark, as a downloaded one does, and once with automatic updates
+      on: that one installs at quit and does not reopen the app.
 
 > ⚠️ **Installing the scratch N anywhere but `/Applications` silently voids two
 > of those checks.** Putting it in `~/Desktop` protects the real install, which

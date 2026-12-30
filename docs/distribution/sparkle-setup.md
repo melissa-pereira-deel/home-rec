@@ -150,7 +150,12 @@ dangerous: that is when the file is being finalized.
 
 ## Testing an update end-to-end
 
-The only meaningful test is a real one, and it cannot be faked locally:
+Before publishing, rehearse it against a feed on this Mac, which offers nothing
+to anyone: `scripts/staging-feed.sh`, with the steps under "N → N+1" in
+`docs/manual-acceptance.md`. Found after publishing, a broken updater has
+already reached people, and no update can repair it for them.
+
+After publishing, do it once more against the real feed:
 
 1. Install version N-1 from its DMG into `/Applications`.
 2. Publish version N through the steps above.
