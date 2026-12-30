@@ -28,7 +28,8 @@ artifact to validate against. Nothing here is part of the app build.
 | `convert.py` | Traces and converts V1–V4, stamps the metadata, writes `.mlpackage`, `.aar`, `contract.json` and `<variant>.convert.json` (sizes, SHA-256s, compute plan) |
 | `parity.py` | Runs every variant through `demucs.apply.apply_model` via a shim and scores per-stem waveform SNR against PyTorch; NaN/Inf scan; non-binding timing; `--self-test`; `--check-contract`; `--perturb` |
 | `synthetic_audio.py` | The deterministic eval and adversarial audio; `--out` writes WAVs for listening |
-| `detect_discontinuity.py` | Proves whether a take has a glitch (BL-189a4, last section); needs only numpy |
+| `loud_songs.py` | Synthetic songs at three loudnesses, and the count of those the app splits twice (last section) |
+| `detect_discontinuity.py` | Proves whether a take has a glitch (BL-189a4, its own section); needs only numpy |
 | `detect_discontinuity_selftest.py` | Its `--self-test`: every fault caught, no false alarms |
 | `requirements.txt` | Exact versions used |
 
@@ -310,3 +311,16 @@ python compare_quality.py --tool <stems-spike> --model <name>=<pkg>@<overlap> ..
   (`levels` needs no model, `check` tests its two assumptions, `run` separates). Synthetic songs only.
   `loudness_make_fixtures.py` writes the numbers `MusicLevelTests` compares the app's rule with.
 - **`compare_quality.py`** finds faults. It cannot say which model sounds better: the "voice" is a synthesiser.
+
+## How often is a loud recording split twice?
+
+When a stem goes over full scale, the app splits the whole recording again, a little quieter. `loud_songs.py`
+makes 20 synthetic songs at three loudnesses, splits them with the Swift tool and counts. `StemsLoudSongTests`
+checks the count with the app's own engine, render job and writer; a debug build is slow, so give it a few songs.
+They aren't real masters: read the script's header before quoting a number.
+
+```
+python loud_songs.py write --out <dir outside git>
+python loud_songs.py measure --songs <dir> --tool <stems-spike> --work <dir outside git> --model <name>=<pkg> --out <json>
+# then StemsLoudSongTests with TEST_RUNNER_HR_STEMS_MODEL_ARCHIVE=<aar> TEST_RUNNER_HR_STEMS_SONGS_FOLDER=<dir>
+```
