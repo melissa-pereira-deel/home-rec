@@ -71,11 +71,12 @@ CASES = {
     "10.5 dB above doesn't": (levels(-19.7, -19.7, *[-30.2] * 9), []),
     # The floor, and both ends of the bins.
     "above the floor": (levels(*[-99.9] * 9, *[-120] * 9), []),
-    "below the floor": (levels(*[-100.1] * 9), []),
+    "below the floor doesn't count": (levels(-99.9, *[-100.1] * 9), []),
+    "all below the floor": (levels(*[-100.1] * 9), []),
     "far beyond full scale": (levels(*[40] * 6, *[-8] * 9), []),
     # Within a decibel, today's level stays.
     "a fifth silent": (levels(*[-10.2] * 40) + [[10 * BLOCK, 0, "constant"]], []),
-    "a little more silent": (levels(*[-10.2] * 39) + [[11 * BLOCK, 0, "constant"]], []),
+    "a little more silent": (levels(*[-10.2] * 34) + [[9 * BLOCK, 0, "constant"]], []),
 }
 
 
