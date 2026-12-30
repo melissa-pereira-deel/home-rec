@@ -146,6 +146,31 @@ struct FailedStartSoundTests {
     @Test("Whatever the reason a start failed, the sound is mentioned")
     func otherReasons() async throws {
         let app = try App()
+    /// A real WAV that stores its first buffer and then reports that it failed.
+    private final class FailsAfterStoring: AudioFileEncoder {
+        private let wav = WAVWriter()
+        private struct DiskGone: Error {}
+        var createdFile: RecordingDrag? { wav.createdFile }
+        func createFile(at url: URL, sampleRate: Double, channels: Int) throws {
+            try wav.createFile(at: url, sampleRate: sampleRate, channels: channels)
+        }
+        func writeBuffer(_ buffer: AVAudioPCMBuffer) throws -> AVAudioFrameCount {
+            _ = try wav.writeBuffer(buffer)
+            throw DiskGone()
+        }
+        func finalize() throws { try wav.finalize() }
+    }
+
+    /// The recorder counts none of it, so to it the file is empty.
+    @Test("A first write that failed halfway leaves sound, and that is mentioned", arguments: Failure.allCases)
+    func partlyStored(failure: Failure) async throws {
+        let app = try App { _ in FailsAfterStoring() }
+        defer { app.remove() }
+        let url = try await failStart(failure, .wav, in: app) { _ in app.play() }
+        #expect(app.messages == ["\(Self.couldNotStart) \(Self.kept)"])
+        #expect(try AVAudioFile(forReading: url).length == 1_024)
+    }
+
         defer { app.remove() }
         let gone = AudioSourceError.micNotAvailable("usb-mic")
         _ = try await failStart(.atOnce, .wav, in: app, with: gone) { _ in app.play() }
