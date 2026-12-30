@@ -15,29 +15,11 @@ import Testing
 @Suite(.serialized)
 struct StemsStatusLineAnnouncementTests {
 
-    /// One surface's announcer, in a window that is or isn't on screen, and
-    /// what it said.
-    @MainActor
-    private final class Listener {
-        let window = UnseenWindow(contentRect: CGRect(x: 0, y: 0, width: 10, height: 10),
-                                  styleMask: [.borderless], backing: .buffered, defer: false)
-        let view = StemsEndAnnouncerView()
-        private(set) var heard: [String] = []
-
-        init(_ stems: StemsStatusModel, isOnScreen: Bool) {
-            window.isReleasedWhenClosed = false
-            window.claimsToBeOnScreen = isOnScreen
-            window.contentView?.addSubview(view)
-            view.announce = { [weak self] in self?.heard.append($0) }
-            view.stems = stems
-        }
-    }
-
     @Test("Said once when two surfaces are on screen, and once more for the next recording")
     func saidOnce() async throws {
         let rig = try await StemsStatusLineRig()
         defer { rig.cleanUp() }
-        let listeners = [Listener(rig.status, isOnScreen: true), Listener(rig.status, isOnScreen: true)]
+        let listeners = [StemsEndListener(rig.status, isOnScreen: true), StemsEndListener(rig.status, isOnScreen: true)]
         defer { listeners.forEach { $0.window.close() } }
         func heard() -> [String] { listeners.flatMap(\.heard) }
         try await rig.showTake("first.wav")
@@ -57,7 +39,7 @@ struct StemsStatusLineAnnouncementTests {
     func hiddenSurfaceLeavesItToTheOther(visible: Int) async throws {
         let rig = try await StemsStatusLineRig()
         defer { rig.cleanUp() }
-        let listeners = (0..<2).map { Listener(rig.status, isOnScreen: $0 == visible) }
+        let listeners = (0..<2).map { StemsEndListener(rig.status, isOnScreen: $0 == visible) }
         defer { listeners.forEach { $0.window.close() } }
         try await rig.showTake()
         try await rig.finishStems()
@@ -71,7 +53,7 @@ struct StemsStatusLineAnnouncementTests {
     func neverLate() async throws {
         let rig = try await StemsStatusLineRig()
         defer { rig.cleanUp() }
-        let listener = Listener(rig.status, isOnScreen: false)
+        let listener = StemsEndListener(rig.status, isOnScreen: false)
         defer { listener.window.close() }
         try await rig.showTake("first.wav")
         try await rig.finishStems()
@@ -89,7 +71,7 @@ struct StemsStatusLineAnnouncementTests {
     func cancelledIsNoNews() async throws {
         let rig = try await StemsStatusLineRig()
         defer { rig.cleanUp() }
-        let listener = Listener(rig.status, isOnScreen: true)
+        let listener = StemsEndListener(rig.status, isOnScreen: true)
         defer { listener.window.close() }
         try await rig.showTake(at: .making)
         rig.status.cancelStems()
@@ -103,7 +85,7 @@ struct StemsStatusLineAnnouncementTests {
     func failureSaidOnce(_ failure: (StemsLineCase, String)) async throws {
         let rig = try await StemsStatusLineRig()
         defer { rig.cleanUp() }
-        let listeners = [Listener(rig.status, isOnScreen: true), Listener(rig.status, isOnScreen: true)]
+        let listeners = [StemsEndListener(rig.status, isOnScreen: true), StemsEndListener(rig.status, isOnScreen: true)]
         defer { listeners.forEach { $0.window.close() } }
         // Sorted, because either surface may be the one that speaks.
         func heard() -> [String] { listeners.flatMap(\.heard).sorted() }
@@ -132,7 +114,7 @@ struct StemsStatusLineAnnouncementTests {
     func failureIsNeverLate(_ failure: (StemsLineCase, String)) async throws {
         let rig = try await StemsStatusLineRig()
         defer { rig.cleanUp() }
-        let listener = Listener(rig.status, isOnScreen: false)
+        let listener = StemsEndListener(rig.status, isOnScreen: false)
         defer { listener.window.close() }
         try await rig.showTake(at: failure.0)
         listener.window.claimsToBeOnScreen = true
@@ -149,7 +131,7 @@ struct StemsStatusLineAnnouncementTests {
     func failedWithItsModel() async throws {
         let rig = try await StemsStatusLineRig()
         defer { rig.cleanUp() }
-        let listener = Listener(rig.status, isOnScreen: true)
+        let listener = StemsEndListener(rig.status, isOnScreen: true)
         defer { listener.window.close() }
         try await rig.failSetup(.other(.timeout))
         try await rig.showTake()

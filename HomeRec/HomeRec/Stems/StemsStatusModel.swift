@@ -964,8 +964,12 @@ final class StemsStatusModel {
     /// What VoiceOver should say now that the split has ended: once for each
     /// `endCount`, whichever surface asks first, and nil after that. Call it
     /// when `endCount` changes, and only from a surface that is on screen.
+    ///
+    /// Nil too while a recording's file is open, or about to be: VoiceOver would
+    /// be heard in it. Dropped and not kept for later, when it would be about a
+    /// recording that is no longer on show.
     func claimEndAnnouncement() -> String? {
         defer { unclaimedWords = nil }
-        return unclaimedWords
+        return isRecordingFileOpen ? nil : unclaimedWords
     }
 }

@@ -9,6 +9,7 @@
 
 import Foundation
 import SwiftUI
+import os
 import Testing
 @testable import HomeRec
 
@@ -575,6 +576,50 @@ struct StemsStatusModelWiringTests {
         // The next take's row says nothing of this one's, from its first moment.
         await rig.record(try await rig.writeTake(seconds: 2), seconds: 2)
         #expect(rig.status.recording == .nothing)
+    }
+
+    /// The rename fails on an external drive, and the runner waits a moment to
+    /// see whether the drive has gone. With Record pressed in that moment the
+    /// split ends as failed while the recording starts, and what VoiceOver says
+    /// then is in it.
+    @Test("A split that fails as the next recording starts is not announced, then or later", arguments: [true, false])
+    func failsAsARecordingStarts(isRecordPressed: Bool) async throws {
+        let rig = try await rigWithStemsOn()
+        defer { Task { await rig.tearDown() } }
+        rig.files.setExternal()
+        let listener = StemsEndListener(rig.status, isOnScreen: true)
+        defer { listener.window.close() }
+        let next = try await rig.writeTake()
+        let take = try await rig.recordTake()
+        let drive = rig.saveDirectory.path
+        rig.performer.afterPerform.withLock {
+            $0 = { try? FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: drive) }
+        }
+        await rig.passDelaysAfterTake()
+        await waitUntil("the look at whether the drive has gone", timeout: StemsAppRig.splitTimeout) {
+            rig.performer.works.count == 1 && rig.clock.nextDeadline == rig.clock.now + 2
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: drive)
+        #expect(rig.status.endCount == 0)
+
+        let fail = {
+            rig.clock.advance(by: 2)
+            await waitUntil("the failure") { rig.queue.status(for: take) == .failed(.writeFailed) }
+            await settle()
+        }
+        if isRecordPressed {
+            rig.controller.onStart = {
+                #expect(rig.recorder.state == .starting)
+                await fail()
+                #expect(rig.status.line == .failed, "the last recording is still the one on show")
+            }
+            await rig.record(next)
+        } else {
+            await fail()
+        }
+        await settle()
+        #expect(rig.status.endCount == 1)
+        #expect(listener.heard == (isRecordPressed ? [] : ["Stems failed"]))
     }
 
     /// The jobs in `queue.json` are lost by Off as much as the ones made since.

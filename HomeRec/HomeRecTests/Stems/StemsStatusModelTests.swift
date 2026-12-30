@@ -21,6 +21,8 @@ private final class LineRig {
     let runner = SpyStemJobRunner()
     let store = TemporaryModelStore()
     let lastRecording = CurrentValueSubject<URL?, Never>(nil)
+    /// The recorder's: closed from the moment a recording starts.
+    let recordingGate = CurrentValueSubject<Bool, Never>(true)
     let status: StemsStatusModel
     private let answers: Answers
 
@@ -49,7 +51,7 @@ private final class LineRig {
             isAppActive: { true },
             announce: { Issue.record("announced: \($0)") }
         )
-        status.bind(recordingGate: Just(true).eraseToAnyPublisher(), isQuitting: { false })
+        status.bind(recordingGate: recordingGate.eraseToAnyPublisher(), isQuitting: { false })
         status.follow(lastRecording: lastRecording)
         lastRecording.send(url)
         await queue.load()
@@ -357,6 +359,25 @@ struct StemsStatusModelTests {
         default: rig.lastRecording.send(try rig.harness.makeTakeFile())
         }
         #expect(rig.status.claimEndAnnouncement() == nil)
+    }
+
+    /// VoiceOver would be in the recording.
+    @Test("No end is announced while a recording's file is open, nor afterwards", arguments: [
+        StemAttemptResult.done(folder: URL(fileURLWithPath: "/tmp/x stems", isDirectory: true)),
+        .failed(.engine), .failed(.insufficientSpace(requiredBytes: 1_200_000_000)),
+    ], [true, false])
+    func silentDuringARecording(_ end: StemAttemptResult, endsBeforeItStarts: Bool) async throws {
+        let rig = try await LineRig()
+        defer { rig.cleanUp() }
+        let attempt = try rig.beginAttempt(on: try await rig.finishTake())
+        if !endsBeforeItStarts { rig.recordingGate.send(false) }
+        await rig.finish(attempt, with: end)
+        if endsBeforeItStarts { rig.recordingGate.send(false) }
+        #expect(rig.status.endCount == 1)
+        #expect(rig.status.claimEndAnnouncement() == nil)
+        rig.recordingGate.send(true)
+        await settle()
+        #expect(rig.status.claimEndAnnouncement() == nil, "held for later")
     }
 
     // MARK: - The buttons

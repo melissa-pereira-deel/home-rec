@@ -14,8 +14,8 @@
 //  record VoiceOver. What the user has just asked for doesn't wait.
 //
 //  How a split ended isn't among these: "Stems saved", "Stems failed" and "No
-//  space for stems". The surface on screen says that, and with none on screen
-//  nobody does (`StemsEndAnnouncer`).
+//  space for stems". The surface on screen says that, and with none on screen,
+//  or with a recording's file open, nobody does (`StemsEndAnnouncer`).
 //
 
 import Accessibility

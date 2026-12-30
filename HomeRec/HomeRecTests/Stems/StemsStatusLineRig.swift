@@ -777,6 +777,26 @@ struct RenderedSurface {
     }
 }
 
+// MARK: - What VoiceOver is given
+
+/// One surface's announcer, in a window that is or isn't on screen, and what it
+/// said.
+@MainActor
+final class StemsEndListener {
+    let window = UnseenWindow(contentRect: CGRect(x: 0, y: 0, width: 10, height: 10),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+    let view = StemsEndAnnouncerView()
+    private(set) var heard: [String] = []
+
+    init(_ stems: StemsStatusModel, isOnScreen: Bool) {
+        window.isReleasedWhenClosed = false
+        window.claimsToBeOnScreen = isOnScreen
+        window.contentView?.addSubview(view)
+        view.announce = { [weak self] in self?.heard.append($0) }
+        view.stems = stems
+    }
+}
+
 // MARK: - Contrast
 
 /// WCAG's contrast of two luminances.
