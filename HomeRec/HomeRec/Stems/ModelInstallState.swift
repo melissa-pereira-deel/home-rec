@@ -18,6 +18,9 @@ nonisolated enum ModelInstallState: Equatable, Sendable {
     /// A model can be downloaded; the consent row shows its size from
     /// `ModelCatalog.bundledDownloadBytes`, with no network.
     case notInstalled
+    /// Download was pressed while a recording was open, or the app quitting.
+    /// The request is made once the recording's file is closed.
+    case waitingForRecording
     /// Bytes received of the archive's pinned size.
     case downloading(received: Int64, total: Int64)
     /// Extracting, compiling and warming up, including any wait for a take to
@@ -26,6 +29,27 @@ nonisolated enum ModelInstallState: Equatable, Sendable {
     /// Ready for separation. The only state in which stems are made.
     case installed(version: String)
     case failed(ModelInstallFailure)
+}
+
+// Exhaustive with no `default`, both of them: a new state has to be decided.
+nonisolated extension ModelInstallState {
+    /// A model was asked for and is still coming, so recordings that end now
+    /// are kept for it. Not after a failure, which only the user can end.
+    var isOnItsWay: Bool {
+        switch self {
+        case .waitingForRecording, .downloading, .preparing: true
+        case .unavailable, .notInstalled, .installed, .failed: false
+        }
+    }
+
+    /// What waiting recordings are waiting for is the setup: it goes on, or it
+    /// failed and waits for the user.
+    var isSetupUnfinished: Bool {
+        switch self {
+        case .waitingForRecording, .downloading, .preparing, .failed: true
+        case .unavailable, .notInstalled, .installed: false
+        }
+    }
 }
 
 /// Why an install failed, at the granularity the UI distinguishes.
@@ -60,16 +84,17 @@ protocol ModelInstalling: AnyObject {
     /// The user pressed Download under `entry`'s terms.
     ///
     /// Records that acknowledgment (id, version, the terms hash shown, the
-    /// date) before anything else, then starts the download. Passing the
-    /// entry the row displayed, rather than re-reading the catalog, ties the
-    /// acknowledgment to the exact terms the user saw. Ignored unless the
-    /// state is `.notInstalled` or `.failed`, and unless `entry` is still
-    /// offered.
+    /// date) before anything else, then starts the download, or while a
+    /// recording is open waits for its file to be closed first. The state has
+    /// changed when this returns. Passing the entry the row displayed, rather
+    /// than re-reading the catalog, ties the acknowledgment to the exact terms
+    /// the user saw. Ignored unless the state is `.notInstalled` or `.failed`,
+    /// and unless `entry` is still offered.
     func startDownload(_ entry: ModelEntry)
 
-    /// Stops a download or preparation. The state returns to `.notInstalled`
-    /// at once, even if a compile in flight finishes later; its result is
-    /// discarded.
+    /// Stops a download, the wait for one, or a preparation. The state returns
+    /// to `.notInstalled` at once, even if a compile in flight finishes later;
+    /// its result is discarded.
     ///
     /// If a usable model was already there, it is kept, and the state returns
     /// to `.installed` once the cancelled work has ended rather than at once:

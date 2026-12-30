@@ -50,6 +50,15 @@ struct StemsSettingsSectionSnapshots {
         try write(scene.rawValue, rig)
     }
 
+    @Test("Settings, the Off question", .enabled(if: outputPath != nil), arguments: [1, 12])
+    func offQuestion(waiting: Int) async throws {
+        let rig = try await StemsSettingsRig.showing(.on)
+        defer { rig.cleanUp() }
+        try await rig.finishTakes(waiting)
+        rig.status.chooseOff(in: .settings)
+        try write("off-question-\(waiting)", rig)
+    }
+
     @Test("Settings with no stems", .enabled(if: outputPath != nil))
     func withoutStems() async throws {
         let rig = try await StemsSettingsRig()

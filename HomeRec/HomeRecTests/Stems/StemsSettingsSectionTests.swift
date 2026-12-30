@@ -8,6 +8,7 @@
 //
 
 import AppKit
+import Combine
 import Observation
 import SwiftUI
 import Testing
@@ -37,6 +38,10 @@ struct StemsSettingsSectionTests {
             "text Splits each new recording into vocals, drums, bass and other, on this Mac.",
             "text MIT license",
             "button Read the terms (Opens in your browser)", "button Download 84.3 megabytes",
+        ]
+        case .waitingForRecording: [
+            "Downloads after this recording", "button Off", onSelected, "text Downloads after this recording",
+            "button Cancel download",
         ]
         case .downloading: [
             "Downloading, 30 percent", "button Off", onSelected, "text Downloading, 30 percent", "button Cancel download",
@@ -121,6 +126,24 @@ struct StemsSettingsSectionTests {
         #expect(!rig.isOn)
     }
 
+    @Test("While a download waits for a recording, Off and the ✕ both end the wait", arguments: ["Off", "Cancel download"])
+    func waitingCanBeEnded(button: String) async throws {
+        let rig = try await StemsSettingsRig.showing(.consent)
+        defer { rig.cleanUp() }
+        rig.isFileClosed.send(false)
+        let shown = HostedSettings(rig)
+        try shown.press("Download 84.3 megabytes")
+        #expect(shown.stems()?.value == "Downloads after this recording")
+        #expect(rig.isOn)
+        await settle()
+        try shown.press(button)
+        #expect(shown.stems()?.value == "Off")
+        #expect(!rig.isOn && rig.models.state == .notInstalled)
+        rig.isFileClosed.send(true)
+        await settle()
+        #expect(rig.downloader.started == 0)
+    }
+
     @Test("Try again downloads again")
     func tryAgain() async throws {
         let rig = try await StemsSettingsRig.showing(.noConnection)
@@ -155,7 +178,7 @@ struct StemsSettingsSectionTests {
         // Declined after reading: the next consent closes like any other.
         rig.status.chooseOn(in: .settings)
         rig.status.openTerms()
-        rig.status.chooseOff()
+        rig.status.chooseOff(in: .settings)
         rig.status.chooseOn(in: .settings)
         rig.status.placeDidClose(.settings)
         #expect(!isAsking)
@@ -219,7 +242,7 @@ struct StemsSettingsSectionTests {
         #expect(try chips() == start)
         #expect(shown.size == CGSize(width: off.width, height: off.height + 28))
 
-        rig.status.chooseOff()
+        rig.status.chooseOff(in: .settings)
         #expect(try chips() == start)
         #expect(shown.size == off)
     }
@@ -237,6 +260,21 @@ struct StemsSettingsSectionTests {
             #expect(inside.contains(frame), "\(element.summary) at \(frame)")
             if element.isButton { #expect(min(frame.width, frame.height) >= 28, "\(element.summary) at \(frame)") }
         }
+    }
+
+    /// The longest status, and the one with the least room beside its ✕. Cut
+    /// off, it would have a frame that fits all the same.
+    @Test("The words of a download that waits are whole beside the ✕, in both places", arguments: StemsPlace.allCases)
+    func waitingWordsAreWhole(place: StemsPlace) async throws {
+        let words = "Downloads after this recording"
+        let rig = try await StemsSettingsRig.showing(.waitingForRecording)
+        defer { rig.cleanUp() }
+        let shown = place == .settings ? HostedSettings(rig)
+            : HostedSettings(AnyView(StemsWindowController.section(rig.status, notNow: {}).homeRecTheme()))
+        #expect(shown.size.width == 250)
+        let whole = NSHostingView(rootView: Text(words).glassText(.meta).fixedSize().homeRecTheme()).fittingSize.width
+        let text = try #require(shown.stems()?.children.first { $0.label == words || $0.value == words })
+        #expect(text.frame.width >= whole - 0.5, "\(text.frame.width) of \(whole)")
     }
 
     /// A model's own sentence may be longer than the design's.

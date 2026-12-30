@@ -64,7 +64,7 @@ nonisolated final class StemJobStore: Sendable {
     }
 
     /// Reads the file, after every write scheduled before the call. Blocking:
-    /// call it off the main actor, as `StemJobQueue.load()` does.
+    /// call it off the main actor, as `StemJobQueue.readFile()` does.
     func load() -> LoadResult {
         io.sync { readFile() }
     }

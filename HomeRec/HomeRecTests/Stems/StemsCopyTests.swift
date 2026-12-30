@@ -36,6 +36,8 @@ struct StemsCopyTests {
         SettingsRow(status: .off, spoken: "Off"),
         SettingsRow(status: .consent(StemsConsent(entry())), spoken: "Off. Download available, 84.3 megabytes"),
         SettingsRow(status: .on(.ready), spoken: "On"),
+        SettingsRow(status: .on(.waitingForRecording), text: "Downloads after this recording",
+                    spoken: "Downloads after this recording", cancels: true),
         SettingsRow(status: .on(.downloading(StemsPercent(fraction: 0.34))), text: "downloading 34%",
                     spoken: "Downloading, 30 percent", cancels: true),
         SettingsRow(status: .on(.settingUp), text: "setting up…", spoken: "Setting up"),
@@ -75,6 +77,18 @@ struct StemsCopyTests {
         #expect(StemsConsent(Self.entry(bytes: 131_000_000)).downloadTitle == "Download 131 MB")
     }
 
+    @Test("The Off question counts the recordings it is about, and says what they lose", arguments: [
+        (1, "1 recording isn't split yet.", "If you turn this off, it can't be split later."),
+        (2, "2 recordings aren't split yet.", "If you turn this off, they can't be split later."),
+        (50, "50 recordings aren't split yet.", "If you turn this off, they can't be split later."),
+    ])
+    func offQuestion(count: Int, notSplit: String, lost: String) {
+        #expect(StemsCopy.notSplitYet(count) == notSplit)
+        #expect(StemsCopy.lostByTurningOff(count) == lost)
+        #expect(StemsCopy.keepOn == "Keep on")
+        #expect(StemsCopy.turnOff == "Turn off")
+    }
+
     // MARK: - The line
 
     struct LineRow: Sendable, CustomTestStringConvertible {
@@ -87,10 +101,12 @@ struct StemsCopyTests {
     }
 
     static let lineRows: [LineRow] = [
-        LineRow(line: .waiting(isBehindAnother: true), text: "Stems waiting",
-                tooltip: "Another recording's stems are being made first.", spoken: "Waiting"),
+        LineRow(line: .waiting(for: .anotherRecording), text: "Stems waiting",
+                tooltip: "Splitting another recording first.", spoken: "Waiting"),
         // Next in line, and about to start: there is no other recording to name.
-        LineRow(line: .waiting(isBehindAnother: false), text: "Stems waiting", spoken: "Waiting"),
+        LineRow(line: .waiting(for: .itsTurn), text: "Stems waiting", spoken: "Waiting"),
+        LineRow(line: .waiting(for: .setup), text: "Stems waiting",
+                tooltip: "Stems start when setup is finished.", spoken: "Waiting"),
         LineRow(line: .making(StemsPercent(fraction: 0.34)), text: "Stems 34%", spoken: "30 percent"),
         LineRow(line: .paused(.battery), text: "Stems paused on battery",
                 tooltip: "Stems start again when your Mac is plugged in.", spoken: "Paused on battery"),
@@ -166,6 +182,7 @@ struct StemsCopyTests {
     @Test("Settings shows what the model is doing", arguments: [
         (.unavailable, .hidden, .hidden),
         (.notInstalled, .off, .off),
+        (.waitingForRecording, .on(.waitingForRecording), .off),
         (.downloading(received: 34, total: 100), .on(.downloading(StemsPercent(fraction: 0.34))), .off),
         (.preparing, .on(.settingUp), .off),
         (.installed(version: "1.0.0"), .on(.ready), .off),
@@ -189,7 +206,8 @@ struct StemsCopyTests {
                 #expect(status == .consent(StemsConsent(asking)))
                 #expect(status.isOn == false)
             }
-            for model in [ModelInstallState.preparing, .installed(version: "1"), .downloading(received: 0, total: 1)] {
+            for model in [ModelInstallState.waitingForRecording, .preparing, .installed(version: "1"),
+                          .downloading(received: 0, total: 1)] {
                 let status = StemsSettingsStatus(Self.facts(model, isWanted: isWanted, asking: asking))
                 #expect(status.isOn == isWanted, "\(model)")
             }
@@ -197,7 +215,7 @@ struct StemsCopyTests {
     }
 
     @Test("On stays lit from the download through setting up and every failure", arguments: [
-        ModelInstallState.downloading(received: 0, total: 1), .preparing, .installed(version: "1"),
+        ModelInstallState.waitingForRecording, .downloading(received: 0, total: 1), .preparing, .installed(version: "1"),
         .failed(.offline), .failed(.noSpace(requiredBytes: 1)), .failed(.integrity), .failed(.other),
         .failed(.downloadNotAvailable),
     ])
@@ -236,7 +254,7 @@ struct StemsCopyTests {
 
     @Test("The line shows what the recording's job is doing", arguments: [
         (.none, .nothing),
-        (.queued, .line(.waiting(isBehindAnother: true))),
+        (.queued, .line(.waiting(for: .anotherRecording))),
         (.running(fraction: 0.349), .line(.making(StemsPercent(fraction: 0.34)))),
         (.paused(.recording), .nothing),
         (.paused(.battery), .line(.paused(.battery))),
@@ -250,7 +268,7 @@ struct StemsCopyTests {
         (.done(folder: folder), .saved(folder: folder)),
     ] as [(StemJobStatus, StemsRecordingStatus)])
     func lineMapping(job: StemJobStatus, shown: StemsRecordingStatus) {
-        #expect(StemsRecordingStatus(job: job, isBehindAnother: true, canSplitStems: true) == shown)
-        #expect(StemsRecordingStatus(job: job, isBehindAnother: true, canSplitStems: false) == .nothing)
+        #expect(StemsRecordingStatus(job: job, waitingFor: .anotherRecording, canSplitStems: true) == shown)
+        #expect(StemsRecordingStatus(job: job, waitingFor: .anotherRecording, canSplitStems: false) == .nothing)
     }
 }

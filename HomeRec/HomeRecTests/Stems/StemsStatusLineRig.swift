@@ -111,7 +111,7 @@ enum StemsLineCase: String, CaseIterable, Sendable {
 
     var line: StemsLine {
         switch self {
-        case .waiting: .waiting(isBehindAnother: true)
+        case .waiting: .waiting(for: .anotherRecording)
         case .making: .making(StemsPercent(fraction: 0.34))
         case .paused: .paused(.busyOrHot)
         case .battery: .paused(.battery)
