@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Recording fixes
 
+- Each recording now receives its sound separately. If some sound from one recording arrives late, it can't end up in the next one. This is a precaution: we know of no recording where it happened.
 - Home Rec now records to exFAT and FAT32 drives, common on USB sticks. Before, it said there wasn't enough free space, even on an empty drive. The finished recording keeps its filename, drag and **Show in Finder**.
 - Home Rec remembers your last recording after you unplug its drive and plug it back in, even if you reopened the app in between.
 
