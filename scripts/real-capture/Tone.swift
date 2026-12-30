@@ -1,45 +1,59 @@
 //
 //  Tone.swift
 //
-//  Plays one sine tone and nothing else: Tone <hertz> <seconds> [window].
-//  With `window` it is an ordinary app with a small window, as a player is.
+//  A small app that plays one tone: Tone <log file> <seconds> <hertz>...
+//  SIGUSR1 moves it on to the next tone in the list, and round again.
 //
-//  A process of its own, because Home Rec leaves its own sound out of a
-//  recording (`excludesCurrentProcessAudio`). It prints one line when the
-//  output has really asked for sound, so the caller knows the tone has begun.
+//  It has to be an app of its own, opened by the system: macOS counts a tool
+//  started by the capture check as the check's own sound, and Home Rec leaves
+//  its own sound out of a recording. It has a window because ScreenCaptureKit
+//  lists only apps that have one.
+//
+//  Each tone is logged with the time its first sample was handed to the output,
+//  on the clock the capture check uses.
 //
 
 import AppKit
 import AVFoundation
-import Foundation
-
-setvbuf(stdout, nil, _IOLBF, 0)
 
 let arguments = CommandLine.arguments
-guard arguments.count >= 3, let hertz = Double(arguments[1]), let seconds = Double(arguments[2]) else {
-    print("usage: Tone <hertz> <seconds>")
+guard arguments.count >= 4, let seconds = Double(arguments[2]) else {
+    FileHandle.standardError.write(Data("usage: Tone <log file> <seconds> <hertz>...\n".utf8))
     exit(64)
 }
+let tones = arguments.dropFirst(3).compactMap(Double.init)
+FileManager.default.createFile(atPath: arguments[1], contents: nil)
+let log = FileHandle(forWritingAtPath: arguments[1])
 
-// A hung audio system must not keep the job alive.
-DispatchQueue.global().asyncAfter(deadline: .now() + seconds + 10) {
-    print("TONE gave up")
-    exit(70)
+func report(_ line: String) {
+    try? log?.write(contentsOf: Data((line + "\n").utf8))
 }
 
+// Never outlives the job step that opened it.
+DispatchQueue.global().asyncAfter(deadline: .now() + seconds) { exit(0) }
+
+/// Which tone is wanted. An aligned word, written by the signal handler's queue
+/// and read by the render callback; being one callback late changes nothing.
+let wanted = UnsafeMutablePointer<Int>.allocate(capacity: 1)
+wanted.initialize(to: 0)
+
 let engine = AVAudioEngine()
-let outputFormat = engine.outputNode.outputFormat(forBus: 0)
-print("TONE output format: \(outputFormat.channelCount) ch, \(outputFormat.sampleRate) Hz")
-guard outputFormat.channelCount > 0, outputFormat.sampleRate > 0,
-      let format = AVAudioFormat(standardFormatWithSampleRate: outputFormat.sampleRate, channels: 2) else {
-    print("TONE no usable output device")
+let sampleRate = engine.outputNode.outputFormat(forBus: 0).sampleRate
+guard sampleRate > 0, let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2) else {
+    report("no usable output device")
     exit(69)
 }
 
 nonisolated(unsafe) var phase = 0.0
-nonisolated(unsafe) var hasStarted = false
-let step = 2 * Double.pi * hertz / format.sampleRate
+nonisolated(unsafe) var playing = -1
 let source = AVAudioSourceNode(format: format) { _, _, frameCount, buffers in
+    let tone = wanted.pointee
+    if tone != playing {
+        playing = tone
+        let now = DispatchTime.now().uptimeNanoseconds
+        DispatchQueue.global().async { report("\(now) \(tones[tone])") }
+    }
+    let step = 2 * Double.pi * tones[tone] / sampleRate
     let channels = UnsafeMutableAudioBufferListPointer(buffers)
     for frame in 0..<Int(frameCount) {
         let sample = Float(sin(phase) * 0.25)
@@ -48,10 +62,6 @@ let source = AVAudioSourceNode(format: format) { _, _, frameCount, buffers in
             channel.mData!.assumingMemoryBound(to: Float.self)[frame] = sample
         }
     }
-    if !hasStarted {
-        hasStarted = true
-        DispatchQueue.global().async { print("TONE playing \(hertz) Hz") }
-    }
     return noErr
 }
 engine.attach(source)
@@ -59,20 +69,20 @@ engine.connect(source, to: engine.mainMixerNode, format: format)
 do {
     try engine.start()
 } catch {
-    print("TONE could not start: \(error)")
+    report("could not play: \(error)")
     exit(69)
 }
-DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { exit(0) }
 
-if arguments.dropFirst(3).first == "window" {
-    let app = NSApplication.shared
-    app.setActivationPolicy(.regular)
-    let window = NSWindow(
-        contentRect: NSRect(x: 100, y: 100, width: 200, height: 100), styleMask: [.titled],
-        backing: .buffered, defer: false)
-    window.title = "Tone"
-    window.orderFrontRegardless()
-    app.run()
-} else {
-    RunLoop.main.run()
-}
+signal(SIGUSR1, SIG_IGN)
+let next = DispatchSource.makeSignalSource(signal: SIGUSR1, queue: .global(qos: .userInteractive))
+next.setEventHandler { wanted.pointee = (wanted.pointee + 1) % tones.count }
+next.resume()
+
+let app = NSApplication.shared
+app.setActivationPolicy(.regular)
+let window = NSWindow(
+    contentRect: NSRect(x: 100, y: 100, width: 200, height: 100),
+    styleMask: [.titled], backing: .buffered, defer: false)
+window.title = "Tone"
+window.orderFrontRegardless()
+app.run()

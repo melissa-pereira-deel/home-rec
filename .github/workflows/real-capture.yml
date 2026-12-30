@@ -1,9 +1,8 @@
 name: Real capture
 
-# An experiment: can a GitHub runner make a real recording? The image grants
-# screen recording to the runner's agent, and a tool started from a job step
-# belongs to that agent. This workflow only uses that grant. It never changes
-# the runner's permission database.
+# An experiment, on this branch only: real recordings on a GitHub runner, with
+# the app's own recording code. It uses the permission GitHub's image already
+# gives the runner's agent and never changes the runner's permission database.
 
 on:
   push:
@@ -17,56 +16,57 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  probe:
-    name: Probe (${{ matrix.os }})
+  build:
+    name: Build
+    runs-on: macos-26
+    timeout-minutes: 10
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.4.1.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          scripts/real-capture/build.sh out/good
+          for kind in unheld late before; do
+            scripts/real-capture/break.sh "$kind" "broken-$kind"
+            scripts/real-capture/build.sh "out/$kind" "broken-$kind"
+          done
+          # A tar, because an artifact loses the permission to execute.
+          tar -cf check.tar -C out .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: check
+          path: check.tar
+
+  record:
+    name: ${{ matrix.kind }}, ${{ matrix.os }}
+    needs: build
     strategy:
       fail-fast: false
       matrix:
         os: [macos-15, macos-26]
+        kind: [good, unheld, late, before]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-
-      - name: System
-        run: |
-          sw_vers
-          uname -m
-          swift --version
-          system_profiler SPAudioDataType
-
-      - name: Build
-        run: |
-          swiftc scripts/real-capture/Tone.swift -o tone
-          swiftc scripts/real-capture/Probe.swift -o probe
-          mkdir -p Tone.app/Contents/MacOS
-          cp tone Tone.app/Contents/MacOS/Tone
-          plutil -create xml1 Tone.app/Contents/Info.plist
-          plutil -insert CFBundleIdentifier -string com.example.tone Tone.app/Contents/Info.plist
-          plutil -insert CFBundleExecutable -string Tone Tone.app/Contents/Info.plist
-          plutil -insert CFBundleName -string Tone Tone.app/Contents/Info.plist
-          plutil -insert CFBundlePackageType -string APPL Tone.app/Contents/Info.plist
-          codesign --force --sign - Tone.app
-
-      - name: Which sound arrives
+      - uses: actions/download-artifact@v4
+        with:
+          name: check
+      - name: Record
         timeout-minutes: 5
         run: |
-          osascript -e 'get volume settings' || true
-          yes=0
-          try() { echo "=== $1"; shift; if ./probe "$@"; then yes=1; fi; }
-
-          ./tone 440 600 &
-          tone=$!
-          sleep 3
-          try "tool, own sound left out" 440
-          try "tool, own sound included" 440 own
-          kill "$tone"; sleep 1
-
-          open -n Tone.app --stdout "$PWD/tone-app.log" --args 440 600 window
-          sleep 5
-          cat tone-app.log
-          try "app, own sound left out" 440
-          try "app, own sound included" 440 own
-          try "app, only that app" 440 com.example.tone
-          pkill -x Tone || true
-          [ "$yes" = 1 ]
+          sw_vers -productVersion
+          tar -xf check.tar
+          cd "${{ matrix.kind }}"
+          status=0
+          for source in system app; do
+            echo "=== $source"
+            ./CaptureCheck "$source" 12 "files/$source" Tone.app Other.app || status=1
+          done
+          exit "$status"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: files-${{ matrix.kind }}-${{ matrix.os }}
+          path: ${{ matrix.kind }}/files
+          retention-days: 3
