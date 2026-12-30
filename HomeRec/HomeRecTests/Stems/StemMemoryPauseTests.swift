@@ -100,7 +100,9 @@ struct StemMemoryPauseTests {
         let rig = try await StemRunnerRig()
         defer { Task { await rig.tearDown() } }
         // At its first unit: each unit is real work for a processor that a busy
-        // Mac gives this priority late, and none of it matters here.
+        // Mac gives this priority late, and none of it matters here. With units
+        // to compute, a step once took more than 10 s (2026-12-29), most likely
+        // for that reason. If one still does, look for a delay in the app.
         rig.engine.park(beforeBlock: 0)
         let take = try await rig.files.finalizeNewTake(into: rig.queue)
 
