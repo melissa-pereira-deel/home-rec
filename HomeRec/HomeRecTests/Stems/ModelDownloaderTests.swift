@@ -399,6 +399,78 @@ struct ModelDownloaderTests {
         #expect(h.server.requests.count == 1)
     }
 
+    // MARK: - Resume through a redirect
+
+    /// GitHub's shape: the pinned address only ever answers 302, each time to
+    /// another address, because the CDN's are signed and expire. The first
+    /// one's connection drops at 40 %, once those bytes are on disk;
+    /// `second` answers for the other.
+    nonisolated private func redirectedResume(second: @escaping @Sendable (URLRequest, Data) -> StubReply)
+        -> (harness: DownloadHarness, dropped: StubServer, resumed: StubServer) {
+        let payload = syntheticArchive(3 << 20)
+        let cut = payload.count * 4 / 10
+        let h = DownloadHarness(payload: payload)
+        let written = h.largestFile
+        let dropped = StubServer.register { _, _ in
+            var reply = StubReply.ok(payload, headers: ["ETag": "\"v1\""])
+            reply.cutAfter = cut
+            reply.endError = .networkConnectionLost
+            reply.holdEndUntil = { written.withLock { $0 } >= Int64(cut) }
+            return reply
+        }
+        let resumed = StubServer.register { request, _ in second(request, payload) }
+        h.server.setHandler { _, index in
+            var reply = StubReply()
+            reply.redirect = index == 0 ? dropped.url("/asset?signature=1") : resumed.url("/asset?signature=2")
+            return reply
+        }
+        return (h, dropped, resumed)
+    }
+
+    /// The headers a resume carries, at the pinned address and past it.
+    nonisolated private static func resumeHeaders(from start: Int) -> [String: String] {
+        ["User-Agent": ModelDownloader.userAgent(bundle: .main), "Accept-Encoding": "identity",
+         "Accept-Language": "en", "Range": "bytes=\(start)-", "If-Range": "\"v1\""]
+    }
+
+    @Test func aResumeAsksThePinnedAddressAgainAndFollowsItsNewRedirect() async throws {
+        let (h, dropped, resumed) = redirectedResume { request, payload in Self.partialContent(payload, for: request) }
+        defer { h.cleanup(); dropped.unregister(); resumed.unregister() }
+        let cut = h.payload.count * 4 / 10
+
+        let archive = try await h.download()
+
+        #expect(try Data(contentsOf: archive.archive) == h.payload)
+        // Twice to the pinned address, and once to each it named: never again
+        // to the first of those, whose signature may be over by then.
+        #expect(h.server.requests.map(\.url) == [h.entry.url, h.entry.url])
+        #expect(dropped.requests.map(\.url) == [dropped.url("/asset?signature=1")])
+        #expect(resumed.requests.map(\.url) == [resumed.url("/asset?signature=2")])
+        #expect(h.server.requests.last?.allHTTPHeaderFields == Self.resumeHeaders(from: cut))
+        #expect(resumed.requests.last?.allHTTPHeaderFields == Self.resumeHeaders(from: cut))
+        // Nothing is downloaded twice.
+        #expect(dropped.bytesSent == Int64(cut))
+        #expect(resumed.bytesSent == Int64(h.payload.count - cut))
+        #expect(h.sleeps.recorded == [.seconds(1)])
+    }
+
+    @Test func aRedirectedServerThatSends200InsteadIsRestartedFromZero() async throws {
+        let (h, dropped, resumed) = redirectedResume { _, payload in .ok(payload, headers: ["ETag": "\"v2\""]) }
+        defer { h.cleanup(); dropped.unregister(); resumed.unregister() }
+        let log = ProgressLog()
+
+        let archive = try await h.download(log: log)
+
+        #expect(try Data(contentsOf: archive.archive) == h.payload)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: archive.staging.path) == [ModelDownloader.archiveName])
+        #expect(h.server.requests.count == 2)
+        #expect(resumed.requests.map { $0.value(forHTTPHeaderField: "Range") } == ["bytes=\(h.payload.count * 4 / 10)-"])
+        // All of it once more, over the bytes of the first try, not after them.
+        #expect(resumed.bytesSent == Int64(h.payload.count))
+        #expect(h.largestFile.withLock { $0 } == Int64(h.payload.count))
+        #expect(zip(log.reports, log.reports.dropFirst()).allSatisfy { $0.received < $1.received })
+    }
+
     // MARK: - Status and network errors
 
     @Test(arguments: [404, 410])
