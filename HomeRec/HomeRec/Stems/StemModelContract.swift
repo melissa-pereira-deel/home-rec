@@ -278,9 +278,14 @@ nonisolated struct StemModelContract: Equatable, Sendable {
             sourceCount: sources.count,
             audioChannels: 2
         )
+        // Staged predictions return their own arrays alongside the runner's
+        // output buffers. Both sets live until the results have been copied.
+        let outputs = Array(outputShapes.values)
+        var buffers = Array(inputShapes.values) + outputs
+        if !family.hasWaveform { buffers.append(audioShape) }
+        if isStaged { buffers += outputs }
         guard geometry.audioChannels <= Limits.maxAudioChannels,
-              let bytes = Self.bufferBytes(Array(inputShapes.values) + Array(outputShapes.values)
-                                           + (family.hasWaveform ? [] : [audioShape])),
+              let bytes = Self.bufferBytes(buffers),
               bytes <= Limits.maxBufferBytes
         else { throw Violation.buffersTooLarge }
     }

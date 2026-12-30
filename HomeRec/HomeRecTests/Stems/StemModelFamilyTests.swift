@@ -40,6 +40,19 @@ struct StemModelFamilyContractTests {
         #expect(contract.isStaged)
     }
 
+    @Test func stagedOutputsAndTheirCopiesMustFitTogether() throws {
+        // 32 MiB of audio, 64 MiB of input and 256 MiB per output set.
+        // Check the metadata alone, without allocating these buffers.
+        var metadata = StagedStandIn.metadata
+        metadata["homerec.segmentFrames"] = "4194304"
+        #expect(throws: StemModelContract.Violation.buffersTooLarge) {
+            try StemModelContract(metadata: metadata, families: [StagedStandIn.family])
+        }
+        metadata["homerec.stages"] = nil
+        let single = try StemModelContract(metadata: metadata, families: [StagedStandIn.family])
+        #expect(!single.isStaged)
+    }
+
     @Test func aFamilyOnlyTakesItsOwnFraming() {
         #expect(throws: StemModelContract.Violation.unsupportedFraming("htdemucs")) {
             try contract("homerec.framing", "htdemucs")
