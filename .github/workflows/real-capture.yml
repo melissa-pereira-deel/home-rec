@@ -37,16 +37,36 @@ jobs:
 
       - name: Build
         run: |
-          swiftc -O scripts/real-capture/Tone.swift -o tone
-          swiftc -O scripts/real-capture/Probe.swift -o probe
+          swiftc scripts/real-capture/Tone.swift -o tone
+          swiftc scripts/real-capture/Probe.swift -o probe
+          mkdir -p Tone.app/Contents/MacOS
+          cp tone Tone.app/Contents/MacOS/Tone
+          plutil -create xml1 Tone.app/Contents/Info.plist
+          plutil -insert CFBundleIdentifier -string com.example.tone Tone.app/Contents/Info.plist
+          plutil -insert CFBundleExecutable -string Tone Tone.app/Contents/Info.plist
+          plutil -insert CFBundleName -string Tone Tone.app/Contents/Info.plist
+          plutil -insert CFBundlePackageType -string APPL Tone.app/Contents/Info.plist
+          codesign --force --sign - Tone.app
 
-      - name: Probe while a tone plays
-        timeout-minutes: 3
+      - name: Which sound arrives
+        timeout-minutes: 5
         run: |
-          ./tone 440 60 &
+          osascript -e 'get volume settings' || true
+          yes=0
+          try() { echo "=== $1"; shift; if ./probe "$@"; then yes=1; fi; }
+
+          ./tone 440 600 &
           tone=$!
           sleep 3
-          status=0
-          ./probe 440 || status=$?
-          kill "$tone" || true
-          exit "$status"
+          try "tool, own sound left out" 440
+          try "tool, own sound included" 440 own
+          kill "$tone"; sleep 1
+
+          open -n Tone.app --stdout "$PWD/tone-app.log" --args 440 600 window
+          sleep 5
+          cat tone-app.log
+          try "app, own sound left out" 440
+          try "app, own sound included" 440 own
+          try "app, only that app" 440 com.example.tone
+          pkill -x Tone || true
+          [ "$yes" = 1 ]

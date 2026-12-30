@@ -12,7 +12,11 @@ import ScreenCaptureKit
 
 setvbuf(stdout, nil, _IOLBF, 0)
 
+// Probe <hertz> [own] [bundle ID]: `own` also records this process's own sound,
+// a bundle ID records that one app.
 let expectedHertz = Double(CommandLine.arguments.dropFirst().first ?? "") ?? 440
+let recordsOwnSound = CommandLine.arguments.contains("own")
+let bundleID = CommandLine.arguments.dropFirst(2).first { $0.contains(".") }
 nonisolated(unsafe) var stage = "starting"
 DispatchQueue.global().asyncAfter(deadline: .now() + 40) {
     print("PROBE TIMEOUT while \(stage)")
@@ -80,12 +84,12 @@ Task {
     do {
         stage = "asking for shareable content"
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
-        print("PROBE displays: \(content.displays.count), apps: \(content.applications.count)")
+        print("PROBE displays: \(content.displays.count), apps: \(content.applications.map(\.bundleIdentifier))")
         guard let display = content.displays.first else { exit(1) }
 
         let configuration = SCStreamConfiguration()
         configuration.capturesAudio = true
-        configuration.excludesCurrentProcessAudio = true
+        configuration.excludesCurrentProcessAudio = !recordsOwnSound
         configuration.sampleRate = 48000
         configuration.channelCount = 2
         configuration.width = 100
@@ -93,8 +97,16 @@ Task {
         configuration.minimumFrameInterval = CMTime(value: 1, timescale: 1)
 
         let receiver = Receiver()
+        var filter = SCContentFilter(display: display, excludingWindows: [])
+        if let bundleID {
+            guard let app = content.applications.first(where: { $0.bundleIdentifier == bundleID }) else {
+                print("PROBE ANSWER: no, \(bundleID) is not among the apps")
+                exit(1)
+            }
+            filter = SCContentFilter(display: display, including: [app], exceptingWindows: [])
+        }
         let stream = SCStream(
-            filter: SCContentFilter(display: display, excludingWindows: []),
+            filter: filter,
             configuration: configuration, delegate: receiver)
         try stream.addStreamOutput(receiver, type: .screen, sampleHandlerQueue: DispatchQueue(label: "probe.screen"))
         try stream.addStreamOutput(receiver, type: .audio, sampleHandlerQueue: receiver.queue)
