@@ -16,12 +16,27 @@ import Combine
 /// Poll clock that moves only when told to, and shows what is still waiting.
 @MainActor
 final class ManualPollClock: PollClock {
-    private var now: TimeInterval = 0
-    private var waits: [UUID: (due: TimeInterval, continuation: CheckedContinuation<Void, any Error>)] = [:]
+    private struct Wait {
+        var left: TimeInterval
+        let countsSleep: Bool
+        let continuation: CheckedContinuation<Void, any Error>
+    }
+
+    private var waits: [UUID: Wait] = [:]
 
     var pendingWaits: Int { waits.count }
+    /// What the longest of them still has to go.
+    var longestWait: TimeInterval? { waits.values.map(\.left).max() }
 
     func sleep(for interval: TimeInterval) async throws {
+        try await wait(interval, countsSleep: true)
+    }
+
+    func sleepWhileAwake(for interval: TimeInterval) async throws {
+        try await wait(interval, countsSleep: false)
+    }
+
+    private func wait(_ interval: TimeInterval, countsSleep: Bool) async throws {
         let id = UUID()
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
@@ -29,18 +44,23 @@ final class ManualPollClock: PollClock {
                     continuation.resume(throwing: CancellationError())
                     return
                 }
-                waits[id] = (now + interval, continuation)
+                waits[id] = Wait(left: interval, countsSleep: countsSleep, continuation: continuation)
             }
         } onCancel: {
             Task { @MainActor in self.waits.removeValue(forKey: id)?.continuation.resume(throwing: CancellationError()) }
         }
     }
 
-    func advance(by seconds: TimeInterval) {
-        now += seconds
-        for (id, wait) in waits where wait.due <= now {
-            waits[id] = nil
-            wait.continuation.resume()
+    func advance(by seconds: TimeInterval) { pass(seconds, asleep: false) }
+
+    /// The Mac sleeps for this long.
+    func macSleeps(for seconds: TimeInterval) { pass(seconds, asleep: true) }
+
+    private func pass(_ seconds: TimeInterval, asleep: Bool) {
+        for (id, var wait) in waits where wait.countsSleep || !asleep {
+            wait.left -= seconds
+            waits[id] = wait.left <= 0 ? nil : wait
+            if wait.left <= 0 { wait.continuation.resume() }
         }
     }
 }

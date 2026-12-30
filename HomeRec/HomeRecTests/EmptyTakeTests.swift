@@ -26,37 +26,45 @@ struct EmptyTakeTests {
 
     /// The app from its view model down to the disk. Only the sound is fake.
     @MainActor
-    private final class App {
+    final class App {
         let folder: URL
         let defaults: UserDefaults
         let capture = MockAudioCapturing()
+        let source: MockAudioSourceProviding
+        let permissions = MockPermissionProviding(.granted)
         let pollClock = ManualPollClock()
         let recorder: AudioRecorder
         let controller: RecordingController
         let viewModel: RecorderViewModel
         private(set) var messages: [String] = []
+        /// What VoiceOver was given to say.
+        private(set) var spoken: [String] = []
         private var subscription: AnyCancellable?
         private let domain = "EmptyTakeTests-\(UUID().uuidString)"
 
-        init(encoder: @escaping (AudioFormat) throws -> any AudioFileEncoder = { try $0.makeEncoder() }) throws {
+        init(source selected: AudioSource = .systemAll, files: SavedFileCheck = SavedFileCheck(),
+             encoder: @escaping (AudioFormat) throws -> any AudioFileEncoder = { try $0.makeEncoder() }) throws {
             folder = FileManager.default.temporaryDirectory
                 .appendingPathComponent("EmptyTakeTests-\(UUID().uuidString)", isDirectory: true)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             defaults = try #require(UserDefaults(suiteName: domain))
             let location = MockSaveLocationProviding(directory: folder)
-            let source = MockAudioSourceProviding()
+            source = MockAudioSourceProviding(selectedSource: selected)
             recorder = AudioRecorder(encoderFactory: encoder)
             controller = RecordingController(
                 captureManager: capture, audioRecorder: recorder,
                 saveLocation: location, audioSource: source
             )
+            var say: (String) -> Void = { _ in }
             viewModel = RecorderViewModel(
-                controller: controller, permissions: MockPermissionProviding(.granted),
+                controller: controller, permissions: permissions,
                 clock: ManualClock(), saveLocation: location, audioSource: source,
                 installLocation: MockInstallLocationProviding(), defaults: defaults,
                 notificationCenter: NotificationCenter(), driveNotifications: NotificationCenter(),
-                pollClock: pollClock, lastRecordingStore: LastRecordingStore(defaults: defaults)
+                pollClock: pollClock, lastRecordingStore: LastRecordingStore(defaults: defaults, files: files),
+                announce: { say($0) }
             )
+            say = { [weak self] in self?.spoken.append($0) }
             subscription = viewModel.$errorMessage.sink { [weak self] in if let text = $0 { self?.messages.append(text) } }
         }
 

@@ -109,7 +109,7 @@ struct MenuBarPopoverView: View {
                 ) {
                     viewModel.revealAppInFinder()
                 }
-            } else if viewModel.permissionStatus != .granted && !viewModel.isStillSaving {
+            } else if viewModel.permissionStatus != .granted && viewModel.longWaitMessage == nil {
                 if viewModel.permissionStatus != .checkFailed {
                     Text(PermissionKind.screenCapture.navigationHint)
                         .font(.caption)
@@ -119,8 +119,8 @@ struct MenuBarPopoverView: View {
                 PermissionActions(size: .medium)
                     .frame(maxWidth: .infinity)
             } else {
-                if viewModel.isStillSaving {
-                    Text(RecorderViewModel.stillSavingMessage)
+                if let message = viewModel.longWaitMessage {
+                    Text(message)
                         .font(.custom("Inter-Regular", size: 12, relativeTo: .caption))
                         .foregroundColor(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -128,7 +128,7 @@ struct MenuBarPopoverView: View {
                 GlassPillButton(
                     viewModel.isRecording ? "Stop recording" : "Start recording",
                     systemImage: viewModel.isRecording ? "stop.circle.fill" : "record.circle",
-                    emphasis: viewModel.isStillSaving ? .blocked : .primary,
+                    emphasis: viewModel.longWaitMessage != nil ? .blocked : .primary,
                     size: .medium,
                     isFullWidth: true
                 ) {
@@ -136,7 +136,7 @@ struct MenuBarPopoverView: View {
                         await viewModel.toggleRecording()
                     }
                 }
-                .disabled(viewModel.isStillSaving)
+                .disabled(viewModel.longWaitMessage != nil)
             }
 
             if viewModel.showsRecordingControls {

@@ -12,6 +12,8 @@ import os
 enum RecordingControllerError: Error {
     case insufficientDiskSpace
     case sessionInProgress
+    /// The caller stopped waiting before the start was through (BL-199).
+    case startedTooLate
 }
 
 /// Controller that coordinates audio recording workflow
@@ -55,12 +57,13 @@ class RecordingController: RecordingControlling {
     /// - Returns: URL where the recording is being saved
     /// - Throws: Error if recording cannot start
     @MainActor
-    func startRecording(format: AudioFormat) async throws -> URL {
+    func startRecording(format: AudioFormat, mayGoOn: @MainActor () -> Bool) async throws -> URL {
         // Pre-flight: fail before touching disk if the selected source isn't
         // capturable right now (BL-100 — e.g. the chosen app isn't running).
         let source = audioSource.selectedSource
         try await audioSource.validate(source)
 
+        guard mayGoOn() else { throw RecordingControllerError.startedTooLate }
         // Validation suspends. A take that acquired ownership meanwhile must
         // keep it until teardown completes, even if the UI has entered error.
         guard session == nil else { throw RecordingControllerError.sessionInProgress }
@@ -97,9 +100,12 @@ class RecordingController: RecordingControlling {
                 recorder.processAudioSample(pcmBuffer)
             }
 
+            guard mayGoOn() else { throw RecordingControllerError.startedTooLate }
             // Start capturing system audio
             try await captureManager.startCapture()
         } catch {
+            // Nothing may suspend from here to the return: see the protocol.
+            guard mayGoOn() else { throw RecordingControllerError.startedTooLate }
             await rollbackFailedStart(fileURL: fileURL)
             throw error
         }

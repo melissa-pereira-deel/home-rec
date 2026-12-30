@@ -246,6 +246,20 @@ class RecorderViewModel: ObservableObject {
         + "What was recorded so far should still be in your save folder."
     private var closeWatch: Task<Void, Never>?
 
+    /// Set once a start has spent `stuckStartDelay` on its way, until it ends.
+    /// Like `isStillSaving`, it opens no gate. It does decide that this start
+    /// can no longer become a recording: see `startWithinLimit()`.
+    @Published private(set) var isStartStuck = false
+    static let stuckStartDelay: TimeInterval = 30
+    static let stuckStartMessage = "Home Rec can't start recording right now. "
+        + "Quit Home Rec, open it again, then try once more."
+
+    /// Shown, with Record off, while a start or a close takes this long.
+    var longWaitMessage: String? {
+        if isStartStuck { return Self.stuckStartMessage }
+        return isStillSaving ? Self.stillSavingMessage : nil
+    }
+
     /// A failure reported while a start or stop was in flight, waiting for that
     /// operation to land. See `handleTakeFailure`.
     private var pendingFailure: RecorderError?
@@ -627,7 +641,7 @@ class RecorderViewModel: ObservableObject {
                 }
             }
             // Start recording in the selected format (captured here, at start).
-            let fileURL = try await controller.startRecording(format: selectedFormat)
+            let fileURL = try await startWithinLimit()
             previousRecording = (lastRecordingURL, completedRecording)
             lastRecordingURL = fileURL
             // Cleared only once a new take really exists. A start that fails
@@ -687,6 +701,28 @@ class RecorderViewModel: ObservableObject {
             Log.recorder.error("Failed to start recording: \(error.localizedDescription, privacy: .public)")
             transition(to: .error(.startFailed(error.localizedDescription)))
         }
+    }
+
+    /// The start itself, timed: macOS can keep it waiting for ever, and so can
+    /// the clean-up after one that failed (BL-199).
+    ///
+    /// Once the user has been told, this start may only end. The controller asks
+    /// before each step, and a capture that comes on late is turned off again.
+    /// The state stays `.starting` until then, so everything a start forbids
+    /// stays forbidden.
+    private func startWithinLimit() async throws -> URL {
+        let watch = Task { [weak self, pollClock] in
+            do { try await pollClock.sleepWhileAwake(for: Self.stuckStartDelay) } catch { return }
+            // The start may have ended after the wait did, before this ran.
+            guard let self, !Task.isCancelled else { return }
+            isStartStuck = true
+            announce("\(statusText). \(Self.stuckStartMessage)")
+        }
+        defer {
+            watch.cancel()
+            isStartStuck = false
+        }
+        return try await controller.startRecording(format: selectedFormat) { [self] in !isStartStuck }
     }
 
     /// Drain an open take for explicit Quit. The termination coordinator
@@ -1226,7 +1262,7 @@ class RecorderViewModel: ObservableObject {
     /// encoder has a limit, in any format.
     private func watchClose() {
         closeWatch = Task { [weak self, pollClock] in
-            do { try await pollClock.sleep(for: Self.stillSavingDelay) } catch { return }
+            do { try await pollClock.sleepWhileAwake(for: Self.stillSavingDelay) } catch { return }
             // The close may have ended after the wait did, before this ran.
             guard let self, !Task.isCancelled else { return }
             isStillSaving = true
@@ -1369,7 +1405,7 @@ class RecorderViewModel: ObservableObject {
             if let name = captureSourceName { return "Recording \(name)" }
             return "Recording"
         case .starting:
-            return "Starting…"
+            return isStartStuck ? "Something went wrong" : "Starting…"
         case .stopping:
             return isStillSaving ? "Still saving…" : "Stopping…"
         case .recovering:

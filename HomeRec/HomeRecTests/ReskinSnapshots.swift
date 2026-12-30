@@ -174,6 +174,16 @@ struct ReskinSnapshots {
         return viewModel
     }
 
+    /// A start that has gone on past the limit (BL-199). Release `gate` after.
+    private func stuckStart(gate: Gate) async -> RecorderViewModel {
+        let controller = MockRecordingControlling()
+        controller.onStart = { await gate.wait() }
+        let viewModel = makeViewModel(controller: controller, pollClock: ImmediatePollClock())
+        Task { await viewModel.startRecording() }
+        await waitUntil("the stuck-start message") { viewModel.isStartStuck }
+        return viewModel
+    }
+
     private static let scratchDefaults: UserDefaults = {
         let suite = UserDefaults(suiteName: "com.mdebritto.HomeRec.snapshots")!
         suite.removePersistentDomain(forName: "com.mdebritto.HomeRec.snapshots")
@@ -299,6 +309,13 @@ struct ReskinSnapshots {
         write("window-11-still-saving", size: Self.windowSize, contrast: contrast) {
             RecorderView().environmentObject(saving)
         }
+
+        let startGate = Gate()
+        defer { startGate.release() }
+        let stuck = await stuckStart(gate: startGate)
+        write("window-12-start-stuck", size: Self.windowSize, contrast: contrast) {
+            RecorderView().environmentObject(stuck)
+        }
     }
 
     /// Standard palette only, unlike the main window.
@@ -347,6 +364,13 @@ struct ReskinSnapshots {
         let saving = await stillSaving(gate: gate)
         write("popover-06-still-saving", size: Self.popoverSize, contrast: contrast) {
             MenuBarPopoverView().environmentObject(saving)
+        }
+
+        let startGate = Gate()
+        defer { startGate.release() }
+        let stuck = await stuckStart(gate: startGate)
+        write("popover-07-start-stuck", size: Self.popoverSize, contrast: contrast) {
+            MenuBarPopoverView().environmentObject(stuck)
         }
     }
 

@@ -61,6 +61,8 @@ final class MockAudioCapturing: AudioCapturing {
     func cleanup() async {
         cleanupCount += 1
         await onCleanup?()
+        // The real one stops a stream that is still running.
+        capturing = false
     }
 
     /// Deliver a buffer the way a live stream would, through whatever callback
@@ -208,8 +210,12 @@ final class MockPermissionProviding: PermissionProviding {
     /// make the existing probe assertions answer a different question.
     private(set) var requestedPermissionKinds: [PermissionKind] = []
 
+    /// Suspends `requestPermission`, as an open system prompt does.
+    var onRequest: (() async -> Void)?
+
     func requestPermission(_ kind: PermissionKind = .screenCapture) async -> Bool {
         requestedPermissionKinds.append(kind)
+        await onRequest?()
         return status(for: kind) == .granted
     }
     func openSystemPreferences(for kind: PermissionKind = .screenCapture) { openSettingsCount += 1 }
@@ -220,6 +226,11 @@ final class MockPermissionProviding: PermissionProviding {
         pending = []
         held.forEach { $0.resume() }
     }
+}
+
+/// Only `ManualPollClock` tells the two apart.
+extension PollClock {
+    func sleepWhileAwake(for interval: TimeInterval) async throws { try await sleep(for: interval) }
 }
 
 /// Poll clock that never returns from a wait, so a deadline built on it never
@@ -251,6 +262,8 @@ final class MockAudioSourceProviding: AudioSourceProviding {
     var availableAppsResult: [RunningAppInfo] = []
     /// If set, `validate(_:)` throws this instead of succeeding.
     var validateError: Error?
+    /// Suspends `validate(_:)` before it returns or throws.
+    var onValidate: (() async -> Void)?
     private(set) var setCount = 0
     private(set) var validateCount = 0
 
@@ -265,6 +278,7 @@ final class MockAudioSourceProviding: AudioSourceProviding {
 
     func validate(_ source: AudioSource) async throws {
         validateCount += 1
+        await onValidate?()
         if let validateError { throw validateError }
     }
 
@@ -390,12 +404,15 @@ final class MockRecordingControlling: RecordingControlling {
     /// that lands while the view model is `.stopping`.
     var onStop: (() async -> Void)?
 
-    func startRecording(format: AudioFormat) async throws -> URL {
+    struct ToldNotToGoOn: Error {}
+
+    func startRecording(format: AudioFormat, mayGoOn: @MainActor () -> Bool) async throws -> URL {
         startCount += 1
         lastStartFormat = format
         await onStart?()
         if let startError { throw startError }
         isRecording = true
+        guard mayGoOn() else { throw ToldNotToGoOn() }
         recordingURL = fileURL
         return fileURL
     }
