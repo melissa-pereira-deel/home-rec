@@ -565,6 +565,9 @@ final class StemJobRunner: StemJobRunning {
         /// A take, a drive or another machine state asked it to stop too, or
         /// its drive has gone.
         var hasCauseBesidesMemory = false
+        var stoppedByMemoryAlone: Bool {
+            cancelReason == .pause(.memoryPressure) && !hasCauseBesidesMemory
+        }
         var pauseStartedAt: TimeInterval?
         var pauseSignpost: OSSignpostIntervalState?
         var throttle: StemProgressThrottle
@@ -657,7 +660,7 @@ final class StemJobRunner: StemJobRunning {
         }
 
         switch end {
-        case .ended(.interrupted, _) where context.cancelReason == .pause(.memoryPressure) && !context.hasCauseBesidesMemory:
+        case .ended(.interrupted, _) where context.stoppedByMemoryAlone:
             let result = StemAttemptResult.stoppedByMemoryPressure
             finish(attempt, with: result, reason: StemAttemptEnding.reason(for: result))
         case .ended(let result, let reason):
@@ -825,11 +828,20 @@ final class StemJobRunner: StemJobRunning {
     /// Only for one that has really gone. A drive that is here and fails would
     /// otherwise be tried for ever.
     private func forgivingLostDrive(_ end: AttemptEnd, job: StemJob, context: RunningAttempt) async -> AttemptEnd {
-        guard case .ended(let result, _) = end, result != .interrupted else { return end }
+        guard case .ended(let result, _) = end else { return end }
         if case .done = result { return end }
         let interrupted = AttemptEnd.ended(.interrupted, reason: "")
         let fileSystem = dependencies.fileSystem
         let path = job.takePath
+        // The drive can be gone before its notification arrives. Only a
+        // memory-only interruption could still cost the job an attempt.
+        if result == .interrupted {
+            if context.stoppedByMemoryAlone, fileSystem.isOnExternalDrive(path),
+               await StemsBackgroundIO.run({ fileSystem.isUnplugged(path) }) {
+                context.hasCauseBesidesMemory = true
+            }
+            return end
+        }
         if await StemsBackgroundIO.run({ fileSystem.isUnplugged(path) }) {
             context.hasCauseBesidesMemory = true
             return interrupted

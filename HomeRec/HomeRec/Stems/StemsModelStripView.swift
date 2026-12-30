@@ -52,9 +52,14 @@ struct StemsModelStripSlot: View {
         .onDisappear { hasAppeared = false }
     }
 
+    // The popover moves by itself while AppKit gives it its new height.
+    static func movement(compact: Bool, reduceMotion: Bool) -> MoveTransition? {
+        compact || reduceMotion ? nil : MoveTransition(edge: .bottom)
+    }
+
     private var transition: AnyTransition {
-        // The popover moves by itself while AppKit gives it its new height.
-        compact || reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity)
+        guard let move = Self.movement(compact: compact, reduceMotion: reduceMotion) else { return .opacity }
+        return AnyTransition(move).combined(with: .opacity)
     }
 
     private func animation(_ token: GlassMotionToken) -> Animation? {

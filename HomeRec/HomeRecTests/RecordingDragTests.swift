@@ -53,6 +53,25 @@ struct RecordingDragTests {
         #expect(try drag(info(number: 9, seconds: 0, nanoseconds: 0)) != undated)
     }
 
+    @Test("A queued take survives its birth time rounding into the next second only for the same file")
+    func roundedBirthTime() throws {
+        let url = URL(fileURLWithPath: "/Volumes/Drive/take.wav")
+        let seconds = 1_798_593_671
+        func drag(_ nanos: Int) throws -> RecordingDrag {
+            try #require(RecordingDrag(url: url, info: info(seconds: seconds, nanoseconds: nanos)))
+        }
+        let next = Date(timeIntervalSince1970: Double(seconds + 1))
+        let observed = FileIdentity(fileNumber: 8, creationDate: next)
+        let take = try drag(999_999_900)
+        #expect(take.isSameFile(as: observed))
+        #expect(!take.isSameFile(as: FileIdentity(fileNumber: 9, creationDate: next)))
+        #expect(!take.isSameFile(as: FileIdentity(fileNumber: nil, creationDate: next)))
+        #expect(!take.isSameFile(as: FileIdentity(fileNumber: 8, creationDate: next.addingTimeInterval(0.5))))
+        #expect(try !drag(500).isSameFile(as: observed))
+        #expect(try !drag(1_000_000_000).isSameFile(as: observed))
+        #expect(!take.isSameFile(as: FileIdentity(fileNumber: 8, creationDate: Date(timeIntervalSince1970: 1e30))))
+    }
+
     @Test("The last recording is remembered when its drive comes back with another device number")
     func reconnectedDrive() throws {
         let folder = try Folder()

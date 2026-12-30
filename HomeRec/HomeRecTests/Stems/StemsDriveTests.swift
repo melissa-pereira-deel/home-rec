@@ -542,6 +542,24 @@ struct StemRunnerDriveTests {
         await waitUntil("the stems of both") { rig.stemsFolders().count == 2 }
     }
 
+    @Test("Memory pressure before the unplug notification costs an attempt only on a connected drive",
+          arguments: [true, false])
+    func pressureDuringPrediction(hasGone: Bool) async throws {
+        let rig = try await StemRunnerRig()
+        defer { Task { await rig.tearDown() } }
+        rig.files.probe.setExternal()
+        rig.engine.park(beforeBlock: 2, ignoresCancellation: true)
+        try await rig.files.finalizeNewTake(into: rig.queue)
+        await waitUntil("an active prediction") { rig.engine.isParked }
+
+        if hasGone { rig.files.probe.setUnplugged(true, drive: rig.files.saveDirectory) }
+        rig.runner.setMachinePauseReasons([.memoryPressure])
+        rig.engine.release()
+        await rig.waitForRunnerIdle()
+        #expect(rig.queue.jobs.first?.phase == .queued)
+        #expect(rig.queue.jobs.first?.attempts == (hasGone ? 0 : 1))
+    }
+
     @Test("Memory that runs short while a lost drive is being noticed costs an attempt only if the drive is still here",
           arguments: [true, false])
     func memoryRunsShortBeforeTheDriveIsMissed(hasGone: Bool) async throws {

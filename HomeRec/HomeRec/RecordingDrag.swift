@@ -126,10 +126,16 @@ nonisolated struct RecordingDrag: Codable, Equatable, Sendable {
     func isSameFile(as identity: FileIdentity) -> Bool {
         guard let current else { return false }
         if let number = identity.fileNumber, number != UInt64(current.inode) { return false }
-        // To the second: the two types keep the rest at different precision.
-        if let created = identity.creationDate,
-           time_t(created.timeIntervalSince1970.rounded(.down)) != current.birthSeconds { return false }
-        return true
+        guard let created = identity.creationDate else { return true }
+        let timestamp = created.timeIntervalSince1970
+        guard let second = time_t(exactly: timestamp.rounded(.down)),
+              (0..<1_000_000_000).contains(current.birthNanoseconds) else { return false }
+        if second == current.birthSeconds { return true }
+        // FileManager can round the last nanoseconds into the next second.
+        // Accept only that exact conversion, with the matching file number above.
+        guard identity.fileNumber != nil, second > current.birthSeconds,
+              second - 1 == current.birthSeconds else { return false }
+        return timestamp == Double(current.birthSeconds) + Double(current.birthNanoseconds) / 1_000_000_000
     }
 
     /// Call once the encoder has closed the file, away from the main actor.

@@ -178,11 +178,16 @@ final class StemsSettingsRig {
         var isOn = false
         var isQuitting = false
         var preferenceWrites: [Bool] = []
-        var openedURLs: [URL] = []
         var isAppActive = true
         var announced: [String] = []
+        var onOpenURL: (() -> Void)?
+        var openedURLs: [URL] = [] { didSet { onOpenURL?() } }
     }
 
+    var onOpenURL: (() -> Void)? {
+        get { answers.onOpenURL }
+        set { answers.onOpenURL = newValue }
+    }
     var openedURLs: [URL] { answers.openedURLs }
     /// What VoiceOver was given to say with no window open.
     var announced: [String] { answers.announced }

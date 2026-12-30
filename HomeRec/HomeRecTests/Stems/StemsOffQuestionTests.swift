@@ -81,10 +81,12 @@ struct StemsOffQuestionTests {
         let two = try await rig.finishTakes(2)
         try await rig.finish(two[1], with: .done(folder: rig.harness.saveDirectory))
         #expect(rig.queue.jobs.count == 2)
+        #expect(Array(rig.queue.unfinishedJobs.map(\.id)) == [two[0].id])
         rig.status.chooseOff(in: .settings)
         #expect(rig.status.unfinishedCount == 1)
         rig.status.confirmOff()
         #expect(rig.queue.jobs.map(\.id) == [two[1].id])
+        #expect(rig.queue.unfinishedJobs.isEmpty)
     }
 
     @Test("The recording in progress isn't counted until it stops, and then the number follows")
