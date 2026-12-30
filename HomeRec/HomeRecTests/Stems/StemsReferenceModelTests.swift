@@ -21,8 +21,14 @@ import Testing
 @Suite(.serialized)
 struct StemsReferenceModelTests {
 
-    /// Every stem of every track (a5's G1).
+    /// Every stem of every track (a5's G1). The worst are nearly empty stems,
+    /// where Core ML's own rounding on the CPU comes within a few decibels of
+    /// it: just under 60 on another Mac may be that, if the songs pass.
     private static let thresholdDB = 60.0
+    /// Every stem of a full song. Rounding is far below this; a window one
+    /// sample off isn't.
+    private static let songThresholdDB = 80.0
+    private static let songs = 101...105
 
     private static func path(_ name: String) -> String? {
         ProcessInfo.processInfo.environment[name].flatMap { $0.isEmpty ? nil : $0 }
@@ -47,7 +53,9 @@ struct StemsReferenceModelTests {
         let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
         let tracks = files.map { $0.deletingPathExtension().lastPathComponent }.filter { !$0.contains("-") }.sorted()
         try #require(!tracks.isEmpty)
-        var worst = Double.infinity
+        let songs = Set(Self.songs.map { "band_\($0)" })
+        #expect(songs.isSubset(of: tracks), "the folder lacks some of the songs")
+        var (worst, worstOfSongs) = (Double.infinity, Double.infinity)
         for track in tracks {
             let request = try EngineFixtures.request(for: folder.appendingPathComponent("\(track).wav"))
             let result = try await EngineFixtures.collect(engine.separate(request), engine: engine, request: request)
@@ -59,11 +67,15 @@ struct StemsReferenceModelTests {
                                                test: try #require(result.stems[source]))
                 #expect(snr >= Self.thresholdDB, "\(track), \(source.rawValue): \(snr) dB")
                 worst = min(worst, snr)
+                if songs.contains(track) {
+                    #expect(snr >= Self.songThresholdDB, "\(track), a full song, \(source.rawValue): \(snr) dB")
+                    worstOfSongs = min(worstOfSongs, snr)
+                }
                 line.append("\(source.rawValue) \(String(format: "%.1f", snr))")
             }
             print("[reference] \(units) \(track): \(line.joined(separator: ", ")) dB; "
                   + "\(report.outputCopies) copies in \(report.predictions) predictions")
         }
-        print("[reference] \(units) worst of \(tracks.count) tracks: \(String(format: "%.1f", worst)) dB")
+        print("[reference] \(units) worst of \(tracks.count) tracks: \(String(format: "%.1f", worst)) dB, of the songs: \(String(format: "%.1f", worstOfSongs)) dB")
     }
 }
