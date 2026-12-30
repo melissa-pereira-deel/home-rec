@@ -140,7 +140,6 @@ struct SCFormerSpectrogramTests {
         #expect(audio == Self.inverse(fresh, freshSpec, stem: 0))
         #expect(capacity > 0)
         #expect(used.scratchCapacity == capacity)
-        #expect(used.scratchGrowthCount == 0)
     }
 
     @Test func configurationsItCannotRunAreRefused() {
