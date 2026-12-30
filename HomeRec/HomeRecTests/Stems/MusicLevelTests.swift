@@ -223,7 +223,9 @@ struct MusicLevelTests {
         let summary = try Self.summary(name)
         let gain = 1 / summary.level(targetRMSDBFS: -16).scale
         #expect(gain.isFinite && gain > 0)
-        // The floor is what bounds it: nothing quieter than −100 dBFS is music.
+        // The floor bounds it, because each of these has a block above −100 dBFS.
+        // With none the whole track sets the gain, and nothing limits that: 132 dB
+        // for one sample at −60 dBFS in two silent hours.
         #expect(20 * log10(gain) <= 84)
     }
 
