@@ -205,15 +205,17 @@ below. A Debug build cannot answer it.
 - [ ] **Per-app** — play audio in the selected app *and* another app
       simultaneously; the file contains **only** the selected one
 - [ ] **Microphone** — record; correct pitch and speed
-- [ ] **Two recordings right after each other (BL-186c)** — with something
-      audible all the time, record about 5 seconds, stop, and press record again
-      at once for another 5. Do it from **All System Audio**, from one app and
-      from a microphone. All six files have sound, from the start to the end, and
-      no second file begins with sound from the first. Each recording has a
-      receiver of its own; if macOS did not find it, the file would be silent.
-      The suite connects the receiver to a real stream and hands it buffers
-      itself. No test reaches macOS delivering the sound, or the setup that needs
-      the permission to record.
+- [ ] **Two recordings right after each other (BL-186c)** — on macOS 26 **and**
+      macOS 15. Play a video of someone counting aloud, or count aloud yourself
+      for the microphone. Record about 5 seconds, stop, and press record again
+      at once for another 5; note the number you heard as you pressed it. Do it
+      from **All System Audio**, from one app and from a microphone. All six
+      files have sound from the start to the end, and no second file starts with
+      a number from before you pressed record again.
+      *Why by hand:* each recording has a receiver of its own, and if macOS did
+      not find it, the file would be silent. The suite connects the receiver to a
+      real stream and hands it buffers itself; it does not reach macOS delivering
+      the sound, or the setup that needs the permission to record.
 - [ ] **Microphone at 44.1 kHz** — the *sample-rate* path. BL-150 fixed the
       channel path and explicitly did not cover this one, and 44.1 kHz is the
       likely majority configuration for the hardware this app targets.
