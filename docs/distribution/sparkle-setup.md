@@ -7,6 +7,17 @@ Manager. `Package.resolved` is committed on purpose: it is the only record of
 which version of the updater a given release shipped with, and the updater is
 the one component that can replace the app on someone's disk.
 
+The project asks for one exact version, not a range. With a range, "Update to
+Latest Package Versions" in Xcode could change the updater while somebody was
+doing something else. To move to a new version, change the number in the project,
+then compare the SHA-256 of the downloaded zip with the `checksum` in Sparkle's
+`Package.swift` at that tag and with the digest on its GitHub release.
+`InfoPlistTests` checks the version inside the built app.
+
+A fault in a new Sparkle shows only at the update **after** the release that
+ships it, because the old Sparkle installs that release. So rehearse both
+updates: into the new version, and out of it.
+
 ---
 
 ## One-time setup

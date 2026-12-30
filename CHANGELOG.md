@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Updates
+
+- Home Rec now uses Sparkle 2.11.1 to install its updates. It includes security fixes made since the version used before. You update Home Rec the same way as always.
+
 ## [1.3.1] - 2026-12-28
 
 ### Recording fixes
