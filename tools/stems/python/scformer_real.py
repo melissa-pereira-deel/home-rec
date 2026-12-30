@@ -5,6 +5,7 @@
     python scformer_real.py parity  --source <src> --weights <ckpt> --package <pkg> --out <results dir>
     python scformer_real.py swift-parity --source <src> --weights <ckpt> --package <pkg> --out <results dir> \
                             --tool <stems-spike> --work <dir>
+    python scformer_real.py app-references --source <src> --weights <ckpt> --out <dir outside git>
     python scformer_real.py parity  ... --units cpu --skip-nan --perturb swap-stems    # must FAIL
 
 `<src>` is the folder with upstream's `sc_former.py`. Nothing is downloaded.
@@ -329,6 +330,11 @@ def cmd_parity(args) -> int:
     return status
 
 
+def level_gain(wav: np.ndarray) -> float:
+    """What the whole track is multiplied by before the network. The app's rule is `Summary.level`."""
+    return 10 ** (TARGET_RMS_DBFS / 20) / np.sqrt(np.mean(wav.astype(np.float64) ** 2))
+
+
 def cmd_swift_parity(args) -> int:
     """The whole Swift path (its own STFT, level, overlap-add) against upstream PyTorch, GPU, G1."""
     import subprocess
@@ -346,7 +352,7 @@ def cmd_swift_parity(args) -> int:
             sf.write(source, wav.T, SAMPLE_RATE, subtype="FLOAT")
             subprocess.run([str(args.tool), "separate", "--model", str(args.package), "--in", str(source),
                             "--out", str(folder), "--overlap", overlap], check=True)
-            gain = 10 ** (TARGET_RMS_DBFS / 20) / np.sqrt(np.mean(wav.astype(np.float64) ** 2))
+            gain = level_gain(wav)
             ref = separate(Upstream(model, s.SEGMENT_FRAMES), (wav * gain).astype(np.float32), float(overlap)) / gain
             got = [sf.read(folder / f"{stem}.wav", dtype="float64")[0].T for stem in s.SOURCES]
             row = {stem: p.snr_db(ref[k], got[k]) for k, stem in enumerate(s.SOURCES)}
@@ -360,10 +366,31 @@ def cmd_swift_parity(args) -> int:
     return 0 if ok else 1
 
 
+def cmd_app_references(args) -> int:
+    """What the app's engine is compared with (`StemsReferenceModelTests`): each track and upstream's own stems."""
+    import soundfile as sf
+    torch.use_deterministic_algorithms(True)
+    out = args.out.resolve()
+    if c._inside_git_repo(out):
+        raise SystemExit(f"{out} is inside a git work tree; separated stems come from the weights and stay out of git")
+    out.mkdir(parents=True, exist_ok=True)
+    model = s.build(args.source, weights=args.weights)
+    tracks = synthetic_audio.eval_set()
+    tracks.append(("band_quiet", tracks[3][1] * np.float32(10 ** (-50 / 20))))
+    for name, wav in tracks:
+        gain = level_gain(wav)
+        ref = separate(Upstream(model, s.SEGMENT_FRAMES), (wav * gain).astype(np.float32), args.overlap) / gain
+        sf.write(out / f"{name}.wav", wav.T, SAMPLE_RATE, subtype="FLOAT")
+        for k, stem in enumerate(s.SOURCES):
+            sf.write(out / f"{name}-{stem}.wav", ref[k].T, SAMPLE_RATE, subtype="FLOAT")
+        print(name, wav.shape[-1], f"x{gain:.3f}", flush=True)
+    return 0
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("convert", "parity", "swift-parity"):
+    for name in ("convert", "parity", "swift-parity", "app-references"):
         q = sub.add_parser(name)
         q.add_argument("--source", type=Path, required=True)
         q.add_argument("--weights", type=Path, required=True)
@@ -375,6 +402,9 @@ def main(argv=None) -> int:
             q.add_argument("--fused-attention", action="store_true", help="keep Core ML's own attention op")
             q.add_argument("--stages", help="cut the transformer before these blocks, e.g. 2,4, and ship a pipeline")
             q.add_argument("--segment-frames", type=int, default=s.SEGMENT_FRAMES)
+            q.add_argument("--overlap", type=float, default=0.25)
+            continue
+        if name == "app-references":
             q.add_argument("--overlap", type=float, default=0.25)
             continue
         q.add_argument("--package", type=Path, required=True)
@@ -389,7 +419,8 @@ def main(argv=None) -> int:
             q.add_argument("--skip-nan", action="store_true")
             q.add_argument("--cache", type=Path, help="keeps PyTorch references between runs; never in git")
     args = parser.parse_args(argv)
-    return {"convert": cmd_convert, "parity": cmd_parity, "swift-parity": cmd_swift_parity}[args.command](args)
+    return {"convert": cmd_convert, "parity": cmd_parity, "swift-parity": cmd_swift_parity,
+            "app-references": cmd_app_references}[args.command](args)
 
 
 if __name__ == "__main__":

@@ -295,6 +295,9 @@ python compare_quality.py --tool <stems-spike> --model <name>=<pkg>@<overlap> ..
 
 - **`parity`** separates whole tracks with overlap, against upstream's own forward pass: G1 for FP32
   packages, G2 for the rest, plus G3. `--perturb` damages the pipeline on purpose, and the gate must fail.
+- **`app-references`** writes what `StemsReferenceModelTests` compares the app's own engine with: each test
+  song and upstream's stems of it, as WAV files outside git. With the archive in the test host's reach:
+  `TEST_RUNNER_HR_STEMS_MODEL_ARCHIVE=<aar> TEST_RUNNER_HR_STEMS_REFERENCE_FOLDER=<folder>`.
 - **`--stages 2,4`** cuts the transformer before those blocks and ships a Core ML pipeline. The values are
   the same; the peak memory is much lower, because a stage's memory is returned before the next one runs.
   Core ML refuses `outputBackings` for pipelines, so the output is copied once per segment.
