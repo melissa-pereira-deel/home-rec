@@ -5,8 +5,13 @@
 //  How the strip about the model comes and goes. SwiftUI animates in a window
 //  that nobody sees as well, so its frames can be read there, in real time.
 //
-//  Check slide endpoints directly, and the surrounding layout in every frame.
-//  Give short cross-fades several chances to show an intermediate frame.
+//  The slide is stepped by hand, so that no frame of it is missed, and the
+//  surrounding layout is checked in every frame. Short cross-fades get several
+//  chances to show an intermediate frame.
+//
+//  With Reduce Motion on in the Mac's settings, SwiftUI makes a fade of every
+//  slide, whatever the environment says. GitHub's Macs have it on, so there
+//  only the fade is checked. The slide itself is proved on a Mac without it.
 //  AppKit's own part, the popover on its way to a new height, is in
 //  `StemsSettingsSectionPopoverTests`.
 //
@@ -19,6 +24,9 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct StemsModelStripMotionTests {
+
+    /// Whether a strip that is told to slide does so on this Mac.
+    private static var macAllowsSlides: Bool { !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
     /// Longer than any token the strip uses.
     private static let longest = Duration.milliseconds(350)
@@ -40,9 +48,61 @@ struct StemsModelStripMotionTests {
         return seen
     }
 
-    // An offscreen window can draw just the resting frame even when polled
-    // throughout the animation. Render the production move at each phase,
-    // without the accompanying fade that would hide both endpoints.
+    /// The strip's upper edge at every step of what `change` starts, in rows of
+    /// `area` from its top, and nil where nothing is drawn. SwiftUI's clock is
+    /// moved by hand and nothing is awaited, so no frame can be missed.
+    private func steppedEdges(_ shown: UnseenSurface, in area: CGRect, without empty: [Data],
+                              after change: () -> Void) -> [Int?] {
+        change()
+        return (0..<20).map { _ in
+            shown.hosting._renderForTest(interval: 0.02)
+            let rows = shown.render().part(area)
+            return rows.indices.first { rows[$0] != empty[$0] }
+        }
+    }
+
+    @Observable
+    final class Cover { var isOn = true }
+
+    /// The slot alone. Another notice can cover it and leave it, which brings
+    /// the strip in without waiting for a download to fail.
+    private struct CoveredSlot: View {
+        let stems: StemsStatusModel
+        let cover: Cover
+        var body: some View {
+            StemsModelStripSlot(stems: stems, compact: false, isCovered: cover.isOn).frame(width: 300)
+        }
+    }
+
+    @Test("The window strip rises from the lower edge and sinks behind it; with Reduce Motion it only fades",
+          arguments: [false, true])
+    func steppedSlide(reduceMotion: Bool) async throws {
+        let rig = try await StemsStatusLineRig()
+        defer { rig.cleanUp() }
+        try await rig.failSetup(.offline)
+        let cover = Cover()
+        let shown = await UnseenSurface(CoveredSlot(stems: rig.status, cover: cover)
+            .background(Color.black)
+            .homeRecTheme()
+            .environment(\._accessibilityReduceMotion, reduceMotion))
+        defer { shown.close() }
+        let area = CGRect(x: 3, y: 0, width: 1, height: StemsModelStripSlot.height(compact: false))
+        let empty = shown.render().part(area)
+        let coming = steppedEdges(shown, in: area, without: empty) { cover.isOn = false }
+        let going = steppedEdges(shown, in: area, without: empty) { cover.isOn = true }
+        #expect(coming.last == .some(0) && going.last == .some(nil), "came \(coming), went \(going)")
+        let up = coming.compactMap { $0 }, down = going.compactMap { $0 }
+        if reduceMotion || !Self.macAllowsSlides {
+            #expect(Set(up + down) == [0], "it moved: \(up), \(down)")
+        } else {
+            #expect(up == up.sorted(by: >) && Set(up).count > 4, "up through \(up)")
+            #expect(down == down.sorted() && Set(down).count > 4, "down through \(down)")
+        }
+    }
+
+    // Unlike the slide, its two ends are the same with Reduce Motion on in the
+    // Mac's settings. Render the production move at each phase, without the
+    // accompanying fade that would hide both endpoints.
     @Test("The window strip enters and leaves one height below its resting place")
     func slideEndpoints() async throws {
         let move = try #require(StemsModelStripSlot.movement(compact: false, reduceMotion: false))
@@ -106,7 +166,11 @@ struct StemsModelStripMotionTests {
         try await checkFrames()
         let atRest = try #require(shown.strip?.frame.minY)
         #expect(shown.render().part(margin) != empty)
-        rig.turnOff()
+        // At rest first, however slowly it came in.
+        shown.hosting._renderForTest(interval: 1)
+        let going = steppedEdges(shown, in: margin, without: empty) { rig.turnOff() }.compactMap { $0 }
+        #expect(going == going.sorted(), "down through \(going)")
+        #expect((Set(going).count > 4) == (!reduceMotion && Self.macAllowsSlides), "down through \(going)")
         try await checkFrames()
         let travel = reduceMotion ? 0 : height
         #expect(places.allSatisfy { (atRest...(atRest + travel)).contains($0) }, "text at \(places.sorted())")
