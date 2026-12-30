@@ -769,6 +769,23 @@ struct StemRunnerTests {
         check(CocoaError(.fileWriteUnknown), .failed(.writeFailed), "write")
     }
 
+    @Test("The line about finished stems says how often the engine ran, with and without clamped samples", arguments: [(0, 1), (0, 2), (7, 2)])
+    func doneLineHasTheRuns(clamped: Int, runs: Int) async throws {
+        let rig = try await StemRunnerRig()
+        defer { Task { await rig.tearDown() } }
+        rig.performer.update {
+            $0.clampedSamples = clamped
+            $0.engineRuns = runs
+        }
+        try await rig.files.finalizeNewTake(into: rig.queue)
+        let job = try #require(rig.queue.jobs.first?.id)
+        await waitUntil("the stems") { rig.queue.lastOutcome?.outcome == .done }
+        let line = try #require(try rig.files.logLines(about: job).first { $0.hasPrefix("stems.done ") })
+        let fields = line.split(separator: " ").map(String.init)
+        #expect(fields.contains("runs=\(runs)"), "\(line)")
+        #expect(fields.contains("clamped=\(clamped)") == (clamped > 0), "\(line)")
+    }
+
     @Test("Progress is published at most four times a second, for changes of at least 1 %, and always at completion")
     func progressThrottle() {
         var throttle = StemProgressThrottle()

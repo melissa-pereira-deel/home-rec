@@ -27,6 +27,7 @@ nonisolated final class FakeStemAttemptPerformer: StemAttemptPerforming {
         /// measuring pass, so a paused attempt still leaves a gain behind.
         var gainBeforeRun: Float?
         var clampedSamples = 0
+        var engineRuns = 1
         /// Thrown after the run has ended cleanly.
         var errorAfterRun: (any Error)?
         var writesFiles = true
@@ -147,7 +148,8 @@ nonisolated final class FakeStemAttemptPerformer: StemAttemptPerforming {
         return StemAttemptOutput(
             prepared: PreparedStems(verifiedLayout: work.layout),
             outputGain: work.knownGain ?? script.gainBeforeRun ?? 1,
-            clampedSamples: script.clampedSamples
+            clampedSamples: script.clampedSamples,
+            engineRuns: script.engineRuns
         )
     }
 

@@ -47,15 +47,10 @@ struct SettingsPopover: View {
             isPresented.toggle()
         }
         .popover(isPresented: $isPresented, arrowEdge: .bottom) {
-            SettingsPopoverContent(stems: stems)
-                // This had no ground at all and fell back to the system popover
-                // material, which is why it did not match anything. It gets the same
-                // glass as every other surface.
-                //
+            SettingsPopoverSurface(stems: stems)
                 // A popover is hosted in its own window, so both the ground and the
                 // theme have to be applied here: neither is inherited from the view
                 // that presented it.
-                .heldToTop(over: GlassWindowGround())
                 .homeRecTheme()
         }
         .onPopoverClose(isPresented: isPresented) { stems?.placeDidClose(.settings) }
@@ -76,6 +71,30 @@ private struct SettingsButton: View {
             accessibilityHint: SettingsPopoverContent.accessibilityHint(stems: stems?.settings),
             action: action
         )
+    }
+}
+
+/// What the popover holds, on its ground.
+///
+/// This had no ground at all and fell back to the system popover material, which
+/// is why it did not match anything. It gets the same glass as every other surface.
+///
+/// Only the stems panel changes height while the popover is open, so without it
+/// the ground is a plain background. Whether there is one never changes while the
+/// app runs.
+struct SettingsPopoverSurface: View {
+
+    /// Nil while stems are off.
+    let stems: StemsStatusModel?
+
+    var body: some View {
+        if stems == nil {
+            SettingsPopoverContent(stems: nil)
+                .background(GlassWindowGround())
+        } else {
+            SettingsPopoverContent(stems: stems)
+                .heldToTop(over: GlassWindowGround())
+        }
     }
 }
 

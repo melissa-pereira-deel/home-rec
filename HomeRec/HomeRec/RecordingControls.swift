@@ -32,7 +32,7 @@ struct RecordingControls: View {
                 }
                 .background {
                     if let stems {
-                        StemsSavedAnnouncer(stems: stems)
+                        StemsEndAnnouncer(stems: stems)
                             .frame(width: 0, height: 0)
                             .accessibilityHidden(true)
                     }

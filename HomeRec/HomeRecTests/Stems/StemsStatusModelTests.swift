@@ -21,6 +21,8 @@ private final class LineRig {
     let runner = SpyStemJobRunner()
     let store = TemporaryModelStore()
     let lastRecording = CurrentValueSubject<URL?, Never>(nil)
+    /// The recorder's: closed from the moment a recording starts.
+    let recordingGate = CurrentValueSubject<Bool, Never>(true)
     let status: StemsStatusModel
     private let answers: Answers
 
@@ -49,7 +51,7 @@ private final class LineRig {
             isAppActive: { true },
             announce: { Issue.record("announced: \($0)") }
         )
-        status.bind(recordingGate: Just(true).eraseToAnyPublisher(), isQuitting: { false })
+        status.bind(recordingGate: recordingGate.eraseToAnyPublisher(), isQuitting: { false })
         status.follow(lastRecording: lastRecording)
         lastRecording.send(url)
         await queue.load()
@@ -261,16 +263,16 @@ struct StemsStatusModelTests {
         let take = try await rig.finishTake()
         let attempt = try rig.beginAttempt(on: take)
         await settle()
-        #expect(rig.status.savedCount == 0)
-        #expect(rig.status.claimSavedAnnouncement() == nil)
+        #expect(rig.status.endCount == 0)
+        #expect(rig.status.claimEndAnnouncement() == nil)
 
         await rig.finish(attempt, with: .done(folder: folder))
-        #expect(rig.status.savedCount == 1)
-        #expect(rig.status.claimSavedAnnouncement() == "Stems saved")
-        #expect(rig.status.claimSavedAnnouncement() == nil)
+        #expect(rig.status.endCount == 1)
+        #expect(rig.status.claimEndAnnouncement() == "Stems saved")
+        #expect(rig.status.claimEndAnnouncement() == nil)
         rig.status.refresh()
-        #expect(rig.status.savedCount == 1)
-        #expect(rig.status.claimSavedAnnouncement() == nil)
+        #expect(rig.status.endCount == 1)
+        #expect(rig.status.claimEndAnnouncement() == nil)
     }
 
     @Test("An announcement nobody made is gone once another recording is on show")
@@ -279,9 +281,9 @@ struct StemsStatusModelTests {
         defer { rig.cleanUp() }
         let take = try await rig.finishTake()
         await rig.finish(try rig.beginAttempt(on: take), with: .done(folder: folder))
-        #expect(rig.status.savedCount == 1)
+        #expect(rig.status.endCount == 1)
         rig.lastRecording.send(try rig.harness.makeTakeFile())
-        #expect(rig.status.claimSavedAnnouncement() == nil)
+        #expect(rig.status.claimEndAnnouncement() == nil)
     }
 
     /// The queue keeps the finished job when the recording on show was never
@@ -297,7 +299,7 @@ struct StemsStatusModelTests {
             rig.lastRecording.send(try rig.harness.makeTakeFile())
         }
         await rig.finish(try rig.beginAttempt(on: first), with: .done(folder: folder))
-        #expect(rig.status.savedCount == 0)
+        #expect(rig.status.endCount == 0)
         #expect(rig.status.savedFolder == nil)
     }
 
@@ -315,8 +317,67 @@ struct StemsStatusModelTests {
         let rig = try await LineRig(loading: StemQueueFile(jobs: [job]), showing: take, harness: harness)
         defer { rig.cleanUp() }
         #expect(rig.status.savedFolder?.path == folder.path)
-        #expect(rig.status.savedCount == 0)
-        #expect(rig.status.claimSavedAnnouncement() == nil)
+        #expect(rig.status.endCount == 0)
+        #expect(rig.status.claimEndAnnouncement() == nil)
+    }
+
+    @Test("A recording that failed in an earlier launch keeps its line and is not announced", arguments: [
+        StemsFailure.engine, .writeFailed, .insufficientSpace(requiredBytes: 1_200_000_000),
+    ])
+    func restoredFailureIsNotAnnounced(_ failure: StemsFailure) async throws {
+        let harness = try StemJobQueueHarness()
+        let take = try harness.makeTakeFile()
+        let job = StemJob(id: UUID(), takePath: StemPath.canonical(take), identity: FileIdentity(atPath: take.path),
+                          formatRawValue: "wav", enqueuedAt: Date(), attempts: 3, phase: .failed(failure), gain: nil)
+        let rig = try await LineRig(loading: StemQueueFile(jobs: [job]), showing: take, harness: harness)
+        defer { rig.cleanUp() }
+        #expect(rig.status.line?.offersTryAgain == true)
+        rig.status.refresh()
+        #expect(rig.status.endCount == 0)
+        #expect(rig.status.claimEndAnnouncement() == nil)
+    }
+
+    @Test("Another recording's failed stems are not announced")
+    func othersFailuresAreNotAnnounced() async throws {
+        let rig = try await LineRig()
+        defer { rig.cleanUp() }
+        let first = try await rig.finishTake()
+        rig.lastRecording.send(try rig.harness.makeTakeFile())
+        await rig.finish(try rig.beginAttempt(on: first), with: .failed(.engine))
+        #expect(rig.status.endCount == 0)
+        #expect(rig.status.claimEndAnnouncement() == nil)
+    }
+
+    @Test("A failure that nobody announced is no news once it is gone from the row", arguments: ["✕", "Try again", "another recording"])
+    func failureIsNotAnnouncedOnceItIsGone(_ how: String) async throws {
+        let (rig, _) = try await rigWithAFailure()
+        defer { rig.cleanUp() }
+        #expect(rig.status.endCount == 1)
+        switch how {
+        case "✕": rig.status.cancelStems()
+        case "Try again": rig.status.tryStemsAgain()
+        default: rig.lastRecording.send(try rig.harness.makeTakeFile())
+        }
+        #expect(rig.status.claimEndAnnouncement() == nil)
+    }
+
+    /// VoiceOver would be in the recording.
+    @Test("No end is announced while a recording's file is open, nor afterwards", arguments: [
+        StemAttemptResult.done(folder: URL(fileURLWithPath: "/tmp/x stems", isDirectory: true)),
+        .failed(.engine), .failed(.insufficientSpace(requiredBytes: 1_200_000_000)),
+    ], [true, false])
+    func silentDuringARecording(_ end: StemAttemptResult, endsBeforeItStarts: Bool) async throws {
+        let rig = try await LineRig()
+        defer { rig.cleanUp() }
+        let attempt = try rig.beginAttempt(on: try await rig.finishTake())
+        if !endsBeforeItStarts { rig.recordingGate.send(false) }
+        await rig.finish(attempt, with: end)
+        if endsBeforeItStarts { rig.recordingGate.send(false) }
+        #expect(rig.status.endCount == 1)
+        #expect(rig.status.claimEndAnnouncement() == nil)
+        rig.recordingGate.send(true)
+        await settle()
+        #expect(rig.status.claimEndAnnouncement() == nil, "held for later")
     }
 
     // MARK: - The buttons
@@ -338,7 +399,7 @@ struct StemsStatusModelTests {
         rig.status.cancelStems()
         #expect(rig.queue.jobs.isEmpty)
         #expect(rig.runner.cancelled == [attempt])
-        #expect(rig.status.savedCount == 0)
+        #expect(rig.status.endCount == 0)
     }
 
     private func rigWithAFailure(_ failure: StemsFailure = .engine) async throws -> (LineRig, URL) {
@@ -372,7 +433,8 @@ struct StemsStatusModelTests {
         #expect(rig.runner.runnableCount == wakes + 1)
 
         await rig.finish(try rig.beginAttempt(on: take), with: .done(folder: folder))
-        #expect(rig.status.savedCount == 1)
+        #expect(rig.status.endCount == 2)
+        #expect(rig.status.claimEndAnnouncement() == "Stems saved")
     }
 
     @Test("A failure stays until the next recording")

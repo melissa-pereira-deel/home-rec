@@ -127,30 +127,30 @@ private struct StemsStatusRow: View {
     }
 }
 
-// MARK: - Saying that they are finished
+// MARK: - Saying how a split ended
 
-/// Has VoiceOver say that the stems are saved, once, if this surface is on
-/// screen when they are. The line is gone by then, which is why this is not
-/// part of it.
-struct StemsSavedAnnouncer: NSViewRepresentable {
+/// Has VoiceOver say that the stems are saved, or that they failed, once, if
+/// this surface is on screen when it happens. The line of saved stems is gone by
+/// then, which is why this is not part of it.
+struct StemsEndAnnouncer: NSViewRepresentable {
     let stems: StemsStatusModel
 
-    func makeNSView(context: Context) -> StemsSavedAnnouncerView { StemsSavedAnnouncerView() }
-    func updateNSView(_ view: StemsSavedAnnouncerView, context: Context) { view.stems = stems }
+    func makeNSView(context: Context) -> StemsEndAnnouncerView { StemsEndAnnouncerView() }
+    func updateNSView(_ view: StemsEndAnnouncerView, context: Context) { view.stems = stems }
 }
 
 /// A view only for the window it is in, which is what knows whether the user
 /// can see this surface.
 ///
 /// It follows the model by itself. SwiftUI may leave a closed popover's views
-/// alone until it is opened again, and `onChange` would then announce stems
-/// that were finished long before.
-final class StemsSavedAnnouncerView: NSView {
+/// alone until it is opened again, and `onChange` would then announce a split
+/// that ended long before.
+final class StemsEndAnnouncerView: NSView {
     var announce: (String) -> Void = { AccessibilityNotification.Announcement($0).post() }
 
     var stems: StemsStatusModel? {
         didSet {
-            if stems !== oldValue { waitForSaved() }
+            if stems !== oldValue { waitForEnd() }
         }
     }
 
@@ -161,15 +161,15 @@ final class StemsSavedAnnouncerView: NSView {
         return window.isVisible && window.occlusionState.contains(.visible)
     }
 
-    private func waitForSaved() {
+    private func waitForEnd() {
         guard let stems else { return }
         withObservationTracking {
-            _ = stems.savedCount
+            _ = stems.endCount
         } onChange: { [weak self, weak stems] in
             // Called just before the count goes up, and only the first time.
             Task { @MainActor in
                 guard let self, let stems, self.stems === stems else { return }
-                self.waitForSaved()
+                self.waitForEnd()
                 self.announceIfOnScreen(stems)
             }
         }
@@ -178,7 +178,7 @@ final class StemsSavedAnnouncerView: NSView {
     /// Asks the model only when it can speak: asking takes the announcement
     /// away from the other surface.
     private func announceIfOnScreen(_ stems: StemsStatusModel) {
-        guard isOnScreen, let words = stems.claimSavedAnnouncement() else { return }
+        guard isOnScreen, let words = stems.claimEndAnnouncement() else { return }
         announce(words)
     }
 }

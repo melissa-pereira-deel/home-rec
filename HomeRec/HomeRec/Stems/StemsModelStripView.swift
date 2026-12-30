@@ -162,7 +162,11 @@ private struct StemsModelStripRow: View {
     }
 
     private var buttonFill: Double {
-        let atRest = contrast == .increased ? 0.28 : 0.16
-        return isPointedAt ? atRest + 0.08 : atRest
+        // The label is light, so a denser fill costs contrast: with Increase
+        // Contrast the pointer may add only half as much.
+        switch contrast {
+        case .increased: isPointedAt ? 0.32 : 0.28
+        default: isPointedAt ? 0.24 : 0.16
+        }
     }
 }

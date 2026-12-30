@@ -80,6 +80,8 @@ struct StemsEnvironment {
     /// Free space, for the check before each attempt.
     var availableBytes: @Sendable (URL) -> Int64? = { DiskSpace.availableBytes(at: $0) }
     var fileSystem: StemQueueFileSystem = .live
+    /// Keeps the Mac from falling asleep by itself; returns the matching end.
+    var blockIdleSleep: @MainActor () -> (@MainActor () -> Void) = { StemJobRunner.beginIdleSleepBlock() }
     var watchEjects: StemsDriveWatcher.WatchEjects = { DriveEjectApproval(prepare: $0) }
     /// The engine's prediction. Nil calls Core ML directly, as the app does.
     var predictionCall: CoreMLSeparationEngine.PredictionCall?
@@ -145,6 +147,10 @@ final class StemsComponents {
     private let processLock: StemsProcessLock
     /// `processLock` was asked for. Once: it is then kept until the process ends.
     private var hasAskedForFolder = false
+    /// Another copy of the app had the folder when `processLock` was asked for.
+    /// Set on some other thread, and only ever to true: once this copy has the
+    /// folder, `Links.hasFolderToItself` says so.
+    private let wasFolderTaken: OSAllocatedUnfairLock<Bool>
     private var modelStates: AnyCancellable?
     private var activationObserver: (any NSObjectProtocol)?
     #if DEBUG
@@ -222,7 +228,10 @@ final class StemsComponents {
         self.models = models
 
         let stemsDirectory = StemJobStore.directory(inAppDataFolder: dataFolder)
+        let wasFolderTaken = OSAllocatedUnfairLock(initialState: false)
+        self.wasFolderTaken = wasFolderTaken
         processLock = StemsProcessLock(directory: stemsDirectory) {
+            wasFolderTaken.withLock { $0 = true }
             Log.stems.notice("Another running copy of the app is using Stems; waiting for it to quit")
         }
         queue = StemJobQueue(
@@ -235,7 +244,8 @@ final class StemsComponents {
                 sessionURL: { [links] in links.recordingURL() },
                 recoveredPaths: { Self.recoveredPaths(in: defaults) },
                 saveDirectory: { Self.saveDirectory(in: defaults) },
-                fileSystem: environment.fileSystem
+                fileSystem: environment.fileSystem,
+                clock: environment.clock
             )
         )
 
@@ -249,6 +259,7 @@ final class StemsComponents {
         dependencies.clock = environment.clock
         dependencies.uptime = environment.uptime
         dependencies.notificationCenter = environment.notificationCenter
+        dependencies.blockIdleSleep = environment.blockIdleSleep
         dependencies.resumeDelay = { policy.resumeDelay(at: $0) }
         runner = StemJobRunner(queue: queue, dependencies: dependencies)
         links.runner = runner
@@ -315,7 +326,8 @@ final class StemsComponents {
             apply: { [weak runner, weak models] reasons in
                 runner?.setMachinePauseReasons(reasons)
                 models?.setMachinePauseReasons(reasons)
-            }
+            },
+            applyPowerSource: { [weak runner] in runner?.setPowerSource($0) }
         )
         self.machinePolicy = machinePolicy
         machinePolicy.start()
@@ -474,11 +486,13 @@ final class StemsComponents {
 
     private var diagnostics: StemsDiagnosticsSnapshot {
         .current(
+            isTurnedOn: isStemsWanted(),
             capability: capability,
             modelReference: models.modelReference,
             installState: models.isStateKnown ? models.state : nil,
             lastInstallFailure: models.lastInstallFailure,
-            queue: queue
+            queue: queue,
+            isFolderInUseElsewhere: wasFolderTaken.withLock { $0 } && !links.hasFolderToItself
         )
     }
 

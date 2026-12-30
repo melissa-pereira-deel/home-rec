@@ -170,6 +170,8 @@ final class StemJobQueueHarness {
     let saveDirectory: URL
     let stemsDirectory: URL
     let probe: FileSystemProbe
+    /// The queue's own: it waits only for a file that can't be read.
+    let clock = ManualPollClock()
     private let started = Date()
 
     var modelInstalled = true
@@ -211,7 +213,8 @@ final class StemJobQueueHarness {
             recoveredPaths: { [weak self] in self?.recoveredPaths ?? [] },
             saveDirectory: { [weak self, saveDirectory] in self?.saveDirectory ?? saveDirectory },
             fileSystem: probe.seam(),
-            now: { [weak self] in self?.now ?? Date(timeIntervalSinceReferenceDate: 0) }
+            now: { [weak self] in self?.now ?? Date(timeIntervalSinceReferenceDate: 0) },
+            clock: clock
         )
     }
 

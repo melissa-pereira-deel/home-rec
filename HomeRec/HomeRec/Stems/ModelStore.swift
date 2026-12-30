@@ -400,7 +400,9 @@ nonisolated struct ModelStore: Sendable {
         }
     }
 
-    private static func isAbsence(_ error: any Error) -> Bool {
+    /// Whether a read failed because there is nothing there, rather than because
+    /// it could not be read now.
+    static func isAbsence(_ error: any Error) -> Bool {
         let error = error as NSError
         switch error.domain {
         case NSCocoaErrorDomain where error.code == CocoaError.fileReadNoSuchFile.rawValue

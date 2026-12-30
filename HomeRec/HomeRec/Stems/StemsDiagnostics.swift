@@ -9,8 +9,8 @@
 //  process's last hour, and the e-mail keeps 40 lines of it, so a split that
 //  failed in an earlier launch would never reach support. The queue keeps its
 //  last outcome in `queue.json` for exactly this reason, and the rest
-//  (capability, model, install state, queue length) is in memory whenever the
-//  feature is built.
+//  (on or off, capability, model, install state, queue length, what holds the
+//  queue) is in memory whenever the feature is built.
 //
 //  Privacy: the report is e-mailed, so the section must never name a take.
 //  It takes no free text at all, no error description, path or file name.
@@ -41,11 +41,21 @@ nonisolated struct StemsDiagnosticsSnapshot: Equatable, Sendable {
         var isAttemptRunning: Bool
         /// `queue.json` came from a newer version, so Stems is off here.
         var isLockedByNewerVersion: Bool
+        /// Why nothing runs, or why the next job won't: all of it, where the
+        /// line under a recording shows one reason at most.
+        var pauseReasons: Set<StemsPauseReason> = []
+        /// The jobs that `queue.json` had at launch, and the user's folders, are
+        /// still being looked at. That can take for ever: a share that hangs, or
+        /// a request for access to a folder that nobody answers.
+        var isCheckingJobs = false
     }
 
     /// `StemsFeature.isShipping`. False in a report that has the section
     /// means the Debug developer switch is on.
     var isShipping: Bool = StemsFeature.isShipping
+    /// The user's choice, or a developer session's. Not whether anything can
+    /// come of it: the other lines say that.
+    var isTurnedOn: Bool?
     var capability: StemsCapability?
     /// `<id>@<version>`, as `ModelEntry.reference` and
     /// `InstalledModel.reference` spell it: the installed model, or the one
@@ -56,6 +66,9 @@ nonisolated struct StemsDiagnosticsSnapshot: Equatable, Sendable {
     /// (a failed download the user dismissed is still worth knowing about).
     var lastInstallFailure: ModelInstallFailure?
     var queue: Queue?
+    /// Another running copy of the app has the stems folder, so no job runs
+    /// here until that one quits.
+    var isFolderInUseElsewhere = false
     var lastOutcome: StemLastOutcome?
 }
 
@@ -67,6 +80,8 @@ extension StemsDiagnosticsSnapshot.Queue {
         length = queue.jobs.count(where: { $0.phase == .queued })
         isAttemptRunning = queue.currentAttempt != nil
         isLockedByNewerVersion = queue.isLockedByNewerVersion
+        pauseReasons = queue.pauseReasons
+        isCheckingJobs = queue.isCheckingJobs
     }
 }
 
@@ -76,18 +91,22 @@ extension StemsDiagnosticsSnapshot {
     /// `queue.json` at launch, or a newer one from this launch.
     @MainActor
     static func current(
+        isTurnedOn: Bool,
         capability: StemsCapability?,
         modelReference: String?,
         installState: ModelInstallState?,
         lastInstallFailure: ModelInstallFailure?,
-        queue: StemJobQueue?
+        queue: StemJobQueue?,
+        isFolderInUseElsewhere: Bool
     ) -> StemsDiagnosticsSnapshot {
         StemsDiagnosticsSnapshot(
+            isTurnedOn: isTurnedOn,
             capability: capability,
             modelReference: modelReference,
             installState: installState,
             lastInstallFailure: lastInstallFailure,
             queue: queue.map(Queue.init),
+            isFolderInUseElsewhere: isFolderInUseElsewhere,
             lastOutcome: queue?.lastOutcome
         )
     }
@@ -105,10 +124,12 @@ nonisolated enum StemsDiagnostics {
         [
             "Stems:",
             "Shipping: " + (snapshot.isShipping ? "yes" : "no (developer switch on)"),
+            "Turned on: " + (snapshot.isTurnedOn.map { $0 ? "yes" : "no" } ?? "unknown"),
             "Capability: " + (snapshot.capability.map(describe) ?? "unknown"),
             "Model: " + modelText(snapshot),
             "Last install failure: " + (snapshot.lastInstallFailure.map(describe) ?? "none"),
             "Queue: " + (snapshot.queue.map(describe) ?? "unknown"),
+            "On hold: " + holdText(snapshot),
             "Last job: " + (snapshot.lastOutcome.map(describe) ?? "none")
         ]
     }
@@ -207,7 +228,8 @@ nonisolated enum StemsDiagnostics {
         case .noSpace(let requiredBytes): "no space, needs \(max(0, requiredBytes)) bytes"
         case .integrity: "integrity check failed"
         case .downloadNotAvailable: "download not available"
-        case .notWorking, .other: "other"
+        case .notWorking: "not working"
+        case .other: "other"
         }
     }
 
@@ -216,6 +238,33 @@ nonisolated enum StemsDiagnostics {
         if queue.isAttemptRunning { parts.append("1 running") }
         if queue.isLockedByNewerVersion { parts.append("locked by a newer version") }
         return parts.joined(separator: ", ")
+    }
+
+    /// What keeps the whole queue waiting. Not here: Stems off, a newer
+    /// version's queue and a model that isn't ready, which have lines of their
+    /// own; the delays of a minute at most between jobs; and a volume that
+    /// doesn't answer when the next job is looked at, which only the queue's
+    /// next look can tell from one that does.
+    private static func holdText(_ snapshot: StemsDiagnosticsSnapshot) -> String {
+        var holds: [String] = []
+        if let queue = snapshot.queue {
+            holds = StemsPauseReason.allCases.filter(queue.pauseReasons.contains).map(describe)
+            if queue.isCheckingJobs { holds.append("checking the waiting recordings") }
+        }
+        if snapshot.isFolderInUseElsewhere { holds.append("another copy of the app has the folder") }
+        if holds.isEmpty { return snapshot.queue == nil ? "unknown" : "no" }
+        return holds.joined(separator: ", ")
+    }
+
+    private static func describe(_ reason: StemsPauseReason) -> String {
+        switch reason {
+        case .recording: "a recording"
+        case .sleep: "sleep"
+        case .thermal: "heat"
+        case .memoryPressure: "memory pressure"
+        case .lowPowerMode: "low power mode"
+        case .battery: "battery"
+        }
     }
 
     private static func describe(_ outcome: StemLastOutcome) -> String {

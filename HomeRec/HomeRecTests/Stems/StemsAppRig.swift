@@ -67,6 +67,8 @@ final class StemsAppRig {
     var catalog: ModelCatalog?
     private(set) var devLines: [String] = []
     private(set) var openedURLs: [URL] = []
+    /// What keeps the Mac awake now, over all launches. Only counted.
+    private(set) var sleepBlocks = 0
     /// What VoiceOver was given to say with no window open, over all launches.
     private(set) var announced: [String] = []
     /// False once another app has come forward.
@@ -114,6 +116,10 @@ final class StemsAppRig {
         environment.notificationCenter = center
         environment.workspaceCenter = drives
         environment.watchEjects = watchEjects
+        environment.blockIdleSleep = { [weak self] in
+            self?.sleepBlocks += 1
+            return { self?.sleepBlocks -= 1 }
+        }
         environment.defaults = defaults
         let (hardware, gate) = (hardware, hardwareGate)
         environment.readHardware = {

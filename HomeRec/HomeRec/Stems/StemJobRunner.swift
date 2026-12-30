@@ -47,6 +47,11 @@
 //    volume never sends the job back through the engine. The holding is
 //    bounded: after `Policy.maximumSlowCommitReads` slow reads the job fails
 //    with `writeFailed`, counted, and waits for the user's "Try again".
+//  · The Mac stays awake for an attempt, on mains power and while it gets
+//    anywhere (`StemsSleepBlock`): idle sleep would end it, and the next one
+//    starts from zero. The block goes in the same turn in which an attempt is
+//    asked to stop. Stems that are finished and wait for their name don't
+//    keep the Mac awake.
 //
 //  Why the rename is not moved off the main actor behind a "committing"
 //  latch: a rename in flight can't be called back, so a take starting during
@@ -120,6 +125,10 @@ final class StemJobRunner: StemJobRunning {
         /// attempt back. Normally about 10 ms; this is only for a disk that is
         /// slow or stops answering.
         var quitSaveLimit: TimeInterval = 0.5
+        /// How long an attempt may go without progress before the Mac may fall
+        /// asleep again. The longest quiet stretch of a healthy one, loading
+        /// the model or putting long stems on a slow drive, is far shorter.
+        var sleepBlockPatience: TimeInterval = 600
     }
 
     /// When a resume delay is owed.
@@ -166,6 +175,9 @@ final class StemJobRunner: StemJobRunning {
         var notificationCenter: NotificationCenter = .default
         /// Holds off App Nap while an attempt runs; returns the matching end.
         var beginActivity: @MainActor () -> (@MainActor () -> Void) = { StemJobRunner.beginAppNapActivity() }
+        /// Blocks idle sleep; returns the matching end. When is for
+        /// `StemsSleepBlock` to say.
+        var blockIdleSleep: @MainActor () -> (@MainActor () -> Void) = { StemJobRunner.beginIdleSleepBlock() }
         var policy = Policy()
         /// The resume delay owed at each moment, read when it is owed:
         /// `StemsRunPolicy.resumeDelay(at:)` in the app. Nil uses `policy`'s.
@@ -188,6 +200,8 @@ final class StemJobRunner: StemJobRunning {
     /// Set by the machine-state policy; never contains `.recording`.
     private(set) var machinePauseReasons: Set<StemsPauseReason> = []
     private(set) var isTerminating = false
+    /// Unknown until the machine-state policy has said.
+    private(set) var powerSource = RuntimeConditions.PowerSource.unknown
 
     /// The uptime before which no attempt may start: the latest of every
     /// launch delay, resume delay and retry backoff owed so far.
@@ -230,6 +244,9 @@ final class StemJobRunner: StemJobRunning {
     /// Whether the running attempt's task has been asked to stop. Nil when no
     /// attempt is running.
     var isCurrentAttemptCancelled: Bool? { running?.task?.isCancelled }
+    /// The furthest the running attempt has come, and what counts as progress
+    /// for keeping the Mac awake. Finer than what the queue is told.
+    var furthestProgress: Double? { running?.sleepBlock.furthest }
     /// True while finished stems wait for the gate to reopen, or for a slow
     /// volume to answer.
     var isHoldingFinishedStems: Bool { held != nil }
@@ -295,6 +312,14 @@ final class StemJobRunner: StemJobRunning {
         if added.isEmpty { wake() } else { pause(because: added) }
     }
 
+    /// Where the Mac draws its power from, which may change during an attempt.
+    /// For whether an attempt keeps the Mac awake, and nothing else: a battery
+    /// pauses separation through `setMachinePauseReasons(_:)`.
+    func setPowerSource(_ source: RuntimeConditions.PowerSource) {
+        powerSource = source
+        running?.sleepBlock.setMayBlock(StemsRunPolicy.keepsMacAwake(on: source))
+    }
+
     // MARK: - StemJobRunning
 
     func jobsDidBecomeRunnable() {
@@ -306,6 +331,7 @@ final class StemJobRunner: StemJobRunning {
     func cancelAttempt(_ attempt: StemAttempt) {
         if let running, running.attempt == attempt {
             if running.cancelReason != .terminate { running.cancelReason = .jobGone }
+            running.sleepBlock.finish()
             running.task?.cancel()
         }
         wake()
@@ -360,6 +386,7 @@ final class StemJobRunner: StemJobRunning {
         resumeDelayTask?.cancel()
         if let running {
             running.cancelReason = .terminate
+            running.sleepBlock.finish()
             running.task?.cancel()
             StemsLogEvent.cancel.log(["job": StemsLogEvent.id(running.attempt.jobID), "reason": "quit"])
             queue.finishAttempt(running.attempt, with: .interrupted)
@@ -410,6 +437,7 @@ final class StemJobRunner: StemJobRunning {
         running.cancelReason = reason
         running.pauseStartedAt = dependencies.uptime()
         running.pauseSignpost = signposter.beginInterval("StemsPause", id: running.signpostID)
+        running.sleepBlock.finish()
         running.task?.cancel()
     }
 
@@ -571,14 +599,16 @@ final class StemJobRunner: StemJobRunning {
         var pauseStartedAt: TimeInterval?
         var pauseSignpost: OSSignpostIntervalState?
         var throttle: StemProgressThrottle
+        let sleepBlock: StemsSleepBlock
 
-        init(attempt: StemAttempt, takePath: String, model: SeparationModelID, startedAt: TimeInterval, signpostID: OSSignpostID, throttle: StemProgressThrottle) {
+        init(attempt: StemAttempt, takePath: String, model: SeparationModelID, startedAt: TimeInterval, signpostID: OSSignpostID, throttle: StemProgressThrottle, sleepBlock: StemsSleepBlock) {
             self.attempt = attempt
             self.takePath = takePath
             self.model = model
             self.startedAt = startedAt
             self.signpostID = signpostID
             self.throttle = throttle
+            self.sleepBlock = sleepBlock
         }
     }
 
@@ -613,7 +643,14 @@ final class StemJobRunner: StemJobRunning {
             model: engine.model,
             startedAt: dependencies.uptime(),
             signpostID: signposter.makeSignpostID(),
-            throttle: StemProgressThrottle(minimumInterval: policy.progressInterval, minimumStep: policy.progressStep)
+            throttle: StemProgressThrottle(minimumInterval: policy.progressInterval, minimumStep: policy.progressStep),
+            sleepBlock: StemsSleepBlock(
+                mayBlock: StemsRunPolicy.keepsMacAwake(on: powerSource),
+                patience: policy.sleepBlockPatience,
+                clock: dependencies.clock,
+                uptime: dependencies.uptime,
+                begin: dependencies.blockIdleSleep
+            )
         )
         let knownGain = queue.outputGain(forJob: job.id, model: engine.model)
         defer { resumeEjectWaiters() }
@@ -643,6 +680,7 @@ final class StemJobRunner: StemJobRunning {
         // The task has returned: the engine is idle and its memory released.
         liveAttempts -= 1
         endActivity()
+        context.sleepBlock.finish()
         signposter.endInterval("StemsAttempt", attemptSignpost)
         running = nil
         let gainDropped = context.cancelReason == .jobGone || context.cancelReason == .terminate
@@ -866,8 +904,11 @@ final class StemJobRunner: StemJobRunning {
     private func apply(_ report: StemAttemptReport, from attempt: StemAttempt) {
         switch report {
         case .progress(let fraction):
-            guard let running, running.attempt == attempt, running.cancelReason == nil,
-                  running.throttle.admit(fraction, at: dependencies.uptime()) else { return }
+            guard let running, running.attempt == attempt, running.cancelReason == nil else { return }
+            // Before the throttle: one percent of a long recording can take a
+            // slow Mac longer than the block's patience.
+            running.sleepBlock.progressed(to: fraction)
+            guard running.throttle.admit(fraction, at: dependencies.uptime()) else { return }
             queue.reportProgress(fraction, for: attempt)
         case .gainChosen(let gain):
             if let running {
@@ -997,10 +1038,11 @@ final class StemJobRunner: StemJobRunning {
                 let job = StemsLogEvent.id(attempt.jobID)
                 let secs = String(format: "%.1f", seconds)
                 let rtf = String(format: "%.3f", mixDuration > 0 ? seconds / mixDuration : 0)
+                let runs = String(output.engineRuns)
                 if output.clampedSamples > 0 {
-                    StemsLogEvent.done.log(["job": job, "secs": secs, "rtf": rtf, "clamped": String(output.clampedSamples)])
+                    StemsLogEvent.done.log(["job": job, "secs": secs, "rtf": rtf, "runs": runs, "clamped": String(output.clampedSamples)])
                 } else {
-                    StemsLogEvent.done.log(["job": job, "secs": secs, "rtf": rtf])
+                    StemsLogEvent.done.log(["job": job, "secs": secs, "rtf": rtf, "runs": runs])
                 }
             } catch {
                 discard(prepared.temporaryDirectory)
@@ -1059,15 +1101,30 @@ final class StemJobRunner: StemJobRunning {
         }
     }
 
-    // MARK: - App Nap
+    // MARK: - What macOS is asked for
 
-    /// Keeps App Nap from throttling an attempt without keeping the Mac awake:
-    /// `.userInitiated` would include `.idleSystemSleepDisabled`.
-    static func beginAppNapActivity() -> (@MainActor () -> Void) {
-        let token = ProcessInfo.processInfo.beginActivity(
-            options: .userInitiatedAllowingIdleSystemSleep,
-            reason: "Splitting stems"
-        )
-        return { ProcessInfo.processInfo.endActivity(token) }
+    /// Both activities' reason. macOS shows it to whoever asks what keeps the
+    /// Mac awake (`pmset -g assertions`).
+    nonisolated static let activityReason = "Splitting stems"
+
+    /// Keeps App Nap from throttling an attempt, on any power. By itself it
+    /// lets the Mac sleep.
+    static func beginAppNapActivity(reason: String = activityReason) -> (@MainActor () -> Void) {
+        beginActivity(.userInitiatedAllowingIdleSystemSleep, reason: reason)
+    }
+
+    /// Keeps the Mac from falling asleep by itself. Apart from the other one,
+    /// because it comes and goes during an attempt. The display may still
+    /// sleep, and so may the Mac when the user closes the lid.
+    static func beginIdleSleepBlock(reason: String = activityReason) -> (@MainActor () -> Void) {
+        beginActivity(.idleSystemSleepDisabled, reason: reason)
+    }
+
+    private static func beginActivity(_ options: ProcessInfo.ActivityOptions, reason: String) -> (@MainActor () -> Void) {
+        // Never touched here, only handed back once.
+        nonisolated(unsafe) let token = ProcessInfo.processInfo.beginActivity(options: options, reason: reason)
+        // Not on this thread: an attempt also ends inside the start of a take,
+        // which waits for no other process.
+        return { DispatchQueue.global(qos: .utility).async { ProcessInfo.processInfo.endActivity(token) } }
     }
 }

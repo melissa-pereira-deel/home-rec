@@ -189,6 +189,9 @@ nonisolated final class RecordingPerformer: StemAttemptPerforming {
         self.inner = inner
     }
 
+    /// Runs as the stems are finished, before they get their name.
+    let afterPerform = OSAllocatedUnfairLock<(@Sendable () -> Void)?>(initialState: nil)
+
     var works: [StemAttemptWork] { state.withLock { $0.works } }
     /// Per attempt, in order.
     var reports: [[StemAttemptReport]] { state.withLock { $0.reports } }
@@ -206,6 +209,7 @@ nonisolated final class RecordingPerformer: StemAttemptPerforming {
         _ work: StemAttemptWork,
         report: @escaping @Sendable (StemAttemptReport) -> Void
     ) async throws -> StemAttemptOutput {
+        defer { afterPerform.withLock { $0 }?() }
         // The runner calls from the main actor; a performer must never run there.
         #expect(pthread_main_np() == 0, "the performer ran on the main thread")
         let index = state.withLock { state -> Int in

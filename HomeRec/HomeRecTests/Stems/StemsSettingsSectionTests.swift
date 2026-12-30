@@ -312,7 +312,7 @@ struct StemsSettingsSectionTests {
             let frame = try #require(shown.element(label)).frame
             // Between the end of the capsule and the first letter.
             let fill = drawn.luminance(at: CGPoint(x: frame.minX + 8, y: frame.midY))
-            return (contrast(fill, ground), drawn.strongestContrast(with: fill, in: frame.insetBy(dx: 12, dy: 7)))
+            return (contrastRatio(fill, ground), drawn.strongestContrast(with: fill, in: frame.insetBy(dx: 12, dy: 7)))
         }
         let quiet = try measure(button.1)
         #expect(quiet.fill < 1.6, "\(button.1) is \(quiet.fill):1 on the panel")
@@ -618,11 +618,6 @@ struct StemsSettingsSectionTests {
     }
 }
 
-/// WCAG's contrast of two luminances.
-private func contrast(_ one: Double, _ other: Double) -> Double {
-    (max(one, other) + 0.05) / (min(one, other) + 0.05)
-}
-
 private extension RenderedSurface {
     /// The first unbroken run of rows, in points, with something light in them.
     func firstInk(in area: CGRect) -> ClosedRange<CGFloat>? {
@@ -632,27 +627,5 @@ private extension RenderedSurface {
         guard let first = rows.firstIndex(where: hasInk) else { return nil }
         let last = rows[first...].firstIndex { !hasInk($0) } ?? rows.endIndex
         return rows[first]...rows[last - 1]
-    }
-
-    /// WCAG's relative luminance of the pixel at a point.
-    func luminance(at place: CGPoint) -> Double {
-        guard let data = rep.bitmapData else { return 0 }
-        let pixel = data + Int(place.y * 2) * rep.bytesPerRow + Int(place.x * 2) * rep.samplesPerPixel
-        func linear(_ channel: UInt8) -> Double {
-            let value = Double(channel) / 255
-            return value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
-        }
-        return 0.2126 * linear(pixel[0]) + 0.7152 * linear(pixel[1]) + 0.0722 * linear(pixel[2])
-    }
-
-    /// Of any pixel in the area, which is the middle of a letter's stroke.
-    func strongestContrast(with luminance: Double, in area: CGRect) -> Double {
-        var strongest = 1.0
-        for y in stride(from: area.minY, to: area.maxY, by: 0.5) {
-            for x in stride(from: area.minX, to: area.maxX, by: 0.5) {
-                strongest = max(strongest, contrast(self.luminance(at: CGPoint(x: x, y: y)), luminance))
-            }
-        }
-        return strongest
     }
 }

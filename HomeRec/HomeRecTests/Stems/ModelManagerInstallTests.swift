@@ -213,7 +213,7 @@ struct ModelManagerInstallTests {
             lastInstallFailure: rig.manager.lastInstallFailure)
         let lines = StemsDiagnostics.lines(for: snapshot)
         #expect(lines.contains("Model: htdemucs-4s@1.0.0, installed 1.0.0"))
-        #expect(lines.contains("Last install failure: other"))
+        #expect(lines.contains("Last install failure: not working"))
     }
 
     @Test func aFullDiskBeforeUnpackingIsNoSpaceWithTheTotalNeeded() async throws {

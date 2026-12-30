@@ -79,7 +79,8 @@ nonisolated enum StemsLogEvent: String, CaseIterable, Sendable {
         case .pause: ["job", "reason", "latency_ms"]
         case .resume: ["job"]
         case .cancel: ["job", "reason"]
-        case .done: ["job", "secs", "rtf", "clamped"]       // clamped=<count>, optional
+        // runs=<how often the engine went through the recording>
+        case .done: ["job", "secs", "rtf", "runs", "clamped"]       // clamped=<count>, optional
         case .fail: ["job", "reason"]
         case .skip: ["job", "reason"]
         case .sweep: ["removed"]

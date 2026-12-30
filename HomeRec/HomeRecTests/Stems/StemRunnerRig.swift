@@ -116,6 +116,16 @@ final class StemRunnerRig {
 
     private(set) var activityBegins = 0
     private(set) var activityEnds = 0
+    private(set) var sleepBlocksBegun = 0
+    private(set) var sleepBlocksEnded = 0
+    /// Nil if one was ended that had not begun, or twice.
+    var isSleepBlocked: Bool? {
+        switch sleepBlocksBegun - sleepBlocksEnded {
+        case 0: false
+        case 1: true
+        default: nil
+        }
+    }
     private let mix = OSAllocatedUnfairLock<StemMixInfo?>(
         initialState: StemMixInfo(frameCount: StemRunnerRig.mixFrames, sampleRate: 48_000, channelCount: 2)
     )
@@ -127,6 +137,7 @@ final class StemRunnerRig {
     ///   - quitSaveLimit: long, so that a slow CI disk can't fail a test.
     ///   - availableBytes: free space for the check before each attempt.
     ///     Always enough by default, so a nearly full disk can't fail a test.
+    ///   - blockIdleSleep: only counted by default.
     init(
         engineScript: FakeSeparationEngine.Script? = nil,
         performer: FakeStemAttemptPerformer = FakeStemAttemptPerformer(),
@@ -139,6 +150,7 @@ final class StemRunnerRig {
         runnerProbe: FileSystemProbe? = nil,
         mixReads: MixReadGate = MixReadGate(),
         availableBytes: @escaping @Sendable (URL) -> Int64? = StemRenderFixtures.plentyOfSpace,
+        blockIdleSleep: (@MainActor () -> (@MainActor () -> Void))? = nil,
         resumeDelay: (@MainActor (StemJobRunner.ResumeMoment) -> TimeInterval)? = nil
     ) async throws {
         files = try StemJobQueueHarness(probe: probe)
@@ -179,6 +191,10 @@ final class StemRunnerRig {
             beginActivity: {
                 activity.rig?.activityBegins += 1
                 return { activity.rig?.activityEnds += 1 }
+            },
+            blockIdleSleep: blockIdleSleep ?? {
+                activity.rig?.sleepBlocksBegun += 1
+                return { activity.rig?.sleepBlocksEnded += 1 }
             },
             policy: policy
         )

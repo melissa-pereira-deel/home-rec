@@ -16,6 +16,10 @@
 //  the main actor only hands over a snapshot, and the serial queue writes the
 //  snapshots in the order they were handed over, so the last one wins.
 //
+//  A file that can't be read, or isn't a queue, is never written over: it is
+//  moved aside first, where the next such file replaces it. Nobody is told, but
+//  what was in it can still be looked at.
+//
 //  The store never throws into its caller: a full disk or a damaged file must
 //  cost at most the stems queue, never the recording.
 //
@@ -26,6 +30,8 @@ import os
 nonisolated final class StemJobStore: Sendable {
 
     static let fileName = "queue.json"
+    /// Where a file that could not be used is kept.
+    static let unusedFileName = "queue.json.unused"
 
     /// `<app data folder>/Stems`, beside the models folder. The app data
     /// folder is per app (`StemsComposition.defaultApplicationSupportDirectory`),
@@ -38,7 +44,10 @@ nonisolated final class StemJobStore: Sendable {
         /// No file yet: an empty queue.
         case missing
         case loaded(StemQueueFile)
-        /// The file exists but can't be decoded. Start empty and overwrite it.
+        /// The file can't be read at this moment, which says nothing about what
+        /// is in it. Try again.
+        case unreadable
+        /// The file was read and isn't a queue. No other try would help.
         case corrupt
         /// Written by a newer build. Start empty and leave it alone, so a
         /// downgrade hands the newer build its queue back on the next upgrade.
@@ -53,6 +62,8 @@ nonisolated final class StemJobStore: Sendable {
     /// Set once a newer schema is found. From then on this process never
     /// writes the file, whatever changes in memory.
     private let readOnly = OSAllocatedUnfairLock(initialState: false)
+    /// The file on disk is one the last read could not use.
+    private let mustMoveAside = OSAllocatedUnfairLock(initialState: false)
 
     var isReadOnly: Bool { readOnly.withLock { $0 } }
 
@@ -117,10 +128,19 @@ nonisolated final class StemJobStore: Sendable {
     // MARK: - On the serial queue
 
     private func readFile() -> LoadResult {
-        guard FileManager.default.fileExists(atPath: fileURL.path) else { return .missing }
-        guard let data = try? Data(contentsOf: fileURL) else {
-            Log.stems.error("The stems queue file exists but could not be read; starting a new one")
-            return .corrupt
+        let result = readFileAsItIs()
+        mustMoveAside.withLock { $0 = result == .unreadable || result == .corrupt }
+        return result
+    }
+
+    private func readFileAsItIs() -> LoadResult {
+        let data: Data
+        do {
+            data = try Data(contentsOf: fileURL)
+        } catch {
+            guard !ModelStore.isAbsence(error) else { return .missing }
+            Log.stems.error("The stems queue file could not be read (error \((error as NSError).code, privacy: .public))")
+            return .unreadable
         }
         let decoder = JSONDecoder()
         // The schema is read on its own first, so a newer file whose shape
@@ -159,6 +179,7 @@ nonisolated final class StemJobStore: Sendable {
             let newFile = directory.appendingPathComponent(Self.fileName + ".new", isDirectory: false)
             try data.write(to: newFile)
             try flushToDisk(newFile, true)
+            try moveAsideIfNeeded()
             guard rename(newFile.path, fileURL.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
             // Saved already. A volume that can't flush a folder only makes it
             // a little longer before a power cut can't bring the old file back.
@@ -168,6 +189,19 @@ nonisolated final class StemJobStore: Sendable {
             Log.stems.error("Could not save the stems queue (error \((error as NSError).code, privacy: .public))")
             return false
         }
+    }
+
+    /// Only once the new file is whole, so that a full disk leaves the old one
+    /// where the next launch looks for it. If it can't be moved nothing is saved.
+    private func moveAsideIfNeeded() throws {
+        guard mustMoveAside.withLock({ $0 }) else { return }
+        let unusedFile = directory.appendingPathComponent(Self.unusedFileName, isDirectory: false)
+        if rename(fileURL.path, unusedFile.path) == 0 {
+            Log.stems.notice("Moved aside a stems queue file that could not be used")
+        } else if errno != ENOENT {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        mustMoveAside.withLock { $0 = false }
     }
 
     private struct SchemaHeader: Decodable {
