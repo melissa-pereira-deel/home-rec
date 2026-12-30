@@ -272,7 +272,7 @@ struct LongRecoveryTests {
         await waitUntil("the second row to be busy") { model.isRecovering(rows[1]) }
         #expect(model.isRecovering(rows[0]))
         await settle()
-        #expect(folder.leftovers().count == 1, "two copies at once need twice the room")
+        #expect(folder.leftovers().count == 1)
 
         watch.release()
         await one.value
@@ -280,6 +280,8 @@ struct LongRecoveryTests {
         #expect(model.errorMessage == nil)
         #expect(model.recordings.isEmpty)
         #expect(try [Data(contentsOf: first), Data(contentsOf: second)] == expected)
+        let turns = watch.steps.filter { $0 == .began || $0 == .ready }
+        #expect(turns == [.began, .ready, .began, .ready], "two copies at once need twice the room")
         #expect(folder.leftovers().isEmpty)
     }
 
@@ -324,6 +326,37 @@ struct LongRecoveryTests {
         model.refresh()
         await model.recover(try row(url, in: model))
         #expect(try Data(contentsOf: url) == Interrupted.repaired(before, .flac))
+    }
+
+    @Test("A window closed after the copy is finished, but before it is put in place, is in time")
+    func windowClosedAtTheLastInstant() async throws {
+        let folder = try Folder()
+        defer { folder.remove() }
+        let first = try folder.interrupt("recording_a.wav")
+        let second = try folder.interrupt("recording_b.wav")
+        let versions = [FileVersion(atPath: first.path), FileVersion(atPath: second.path)]
+        let watch = StepWatch(holdAt: Moment.ready.matches)
+        defer { watch.release() }
+        let model = folder.open(watch.queue)
+        let rows = [try row(first, in: model), try row(second, in: model)]
+        let one = Task { await model.recover(rows[0]) }
+        await waitUntil("the first copy to be finished") { watch.isHolding }
+        let two = Task { await model.recover(rows[1]) }
+        await waitUntil("the second row to be busy") { model.isRecovering(rows[1]) }
+
+        // The second one begins once the first has handed over its result. This
+        // test holds the main actor until then, so that nobody has taken it yet.
+        watch.release()
+        let limit = ContinuousClock.now + .seconds(30)
+        while watch.steps.filter({ $0 == .began }).count < 2, ContinuousClock.now < limit { sched_yield() }
+        try #require(watch.steps.filter { $0 == .began }.count == 2)
+        model.cancelRepairs()
+        await one.value
+        await two.value
+
+        #expect([FileVersion(atPath: first.path), FileVersion(atPath: second.path)] == versions)
+        #expect(folder.leftovers().isEmpty)
+        #expect(model.recordings.count == 2)
     }
 
     @Test("Quitting during a repair leaves the recording as it was, and no copy", arguments: Moment.allCases)
@@ -622,7 +655,12 @@ struct LongRecoveryDriveTests {
             await recovery.value
             #expect(try Data(contentsOf: url) == before)
 
+            // Room for half of the copy, so that only its size can tell.
+            let spacer = disk.volume.appendingPathComponent("spacer")
+            try Data(repeating: 1, count: before.count / 2).write(to: spacer)
             let filler = try disk.fill()
+            try FileManager.default.removeItem(at: spacer)
+            sync()
             let full = StepWatch()
             let refused = folder.open(full.queue)
             await refused.recover(try row(url, in: refused))
