@@ -24,6 +24,8 @@ struct FailedStartSoundTests {
     private static let couldNotStart =
         "Home Rec couldn't start recording. Make sure some audio is playing, then try again."
     private static let kept = "The sound captured so far is in your save folder."
+    private static let keptOnDesktop =
+        "Your save folder isn't available, so the sound captured so far is on your Desktop."
 
     private struct Refused: Error {}
 
@@ -171,18 +173,19 @@ struct FailedStartSoundTests {
         #expect(try AVAudioFile(forReading: url).length == 1_024)
     }
 
-    /// The words are the same for now; the place has to be known to change them.
-    @Test("Where the kept sound is, is known, also when the chosen folder comes back meanwhile",
+    @Test("The message names the Desktop only when the chosen folder was away, also if it comes back meanwhile",
           arguments: Failure.allCases)
     func place(failure: Failure) async throws {
         let app = try App()
         defer { app.remove() }
         _ = try await failStart(failure, .wav, in: app) { _ in app.play() }
         #expect(app.controller.failedStartSoundPlace == .chosen)
+        #expect(app.messages.last == "\(Self.couldNotStart) \(Self.kept)")
 
         app.location.configuredDirectory = nil
         _ = try await failStart(failure, .wav, in: app) { _ in app.play() }
         #expect(app.controller.failedStartSoundPlace == .chosen, "nobody chose another folder")
+        #expect(app.messages.last == "\(Self.couldNotStart) \(Self.kept)")
 
         app.location.configuredDirectory = URL(fileURLWithPath: "/Volumes/Gone/Takes", isDirectory: true)
         app.location.isConfiguredLocationUnavailable = true
@@ -191,7 +194,7 @@ struct FailedStartSoundTests {
             app.location.isConfiguredLocationUnavailable = false
         }
         #expect(app.controller.failedStartSoundPlace == .fallback)
-        #expect(app.messages.last == "\(Self.couldNotStart) \(Self.kept)")
+        #expect(app.messages.last == "\(Self.couldNotStart) \(Self.keptOnDesktop)")
 
         app.capture.startCaptureError = nil
         app.capture.onStartCapture = nil
@@ -216,6 +219,10 @@ struct FailedStartSoundTests {
         #expect(app.viewModel.permissionStatus == .denied)
         #expect(app.messages.last == Self.kept)
         #expect(app.viewModel.showError)
+
+        app.location.configuredDirectory = URL(fileURLWithPath: "/Volumes/Gone/Takes", isDirectory: true)
+        _ = try await failStart(.atOnce, .wav, in: app, with: denied) { _ in app.play() }
+        #expect(app.messages.last == Self.keptOnDesktop)
 
         // Refused before there was a file: the one just kept is not this start's.
         app.source.validateError = gone

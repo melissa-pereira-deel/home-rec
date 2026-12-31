@@ -147,7 +147,7 @@ enum RecorderError: Error, Equatable, Sendable {
             return "Home Rec couldn't save any of the audio, so there is no recording. Check the disk space or choose another save folder."
         case .driveDisconnected:
             // "Should": the last seconds may be missing, and nobody can look.
-            return "This recording ended early because its drive was disconnected. What was saved before that should still be on the drive."
+            return "The drive was disconnected before Home Rec finished saving this recording. What was saved before that should still be on the drive."
         case .sizeLimitReached:
             // Deliberately not phrased as a failure. The recording is complete
             // and valid; it met a limit of the WAV format itself, and the other

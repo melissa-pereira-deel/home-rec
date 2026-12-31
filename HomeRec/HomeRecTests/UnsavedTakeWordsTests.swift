@@ -50,7 +50,7 @@ struct UnsavedTakeWordsTests {
         _ = try await app.start(.wav)
         try await end(how, in: app)
         #expect(app.messages == [
-            "This recording ended early because its drive was disconnected. "
+            "The drive was disconnected before Home Rec finished saving this recording. "
                 + "What was saved before that should still be on the drive."
         ])
         #expect(app.viewModel.recoverySuggestion == nil)

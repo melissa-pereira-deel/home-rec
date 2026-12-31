@@ -717,8 +717,8 @@ class RecorderViewModel: ObservableObject {
 
     static func soundKeptMessage(in folder: SaveFolder) -> String {
         switch folder {
-        // The same words for both, until those for the fallback are decided.
-        case .chosen, .fallback: "The sound captured so far is in your save folder."
+        case .chosen: "The sound captured so far is in your save folder."
+        case .fallback: "Your save folder isn't available, so the sound captured so far is on your Desktop."
         }
     }
 
