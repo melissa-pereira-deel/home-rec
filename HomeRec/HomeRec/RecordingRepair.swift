@@ -59,6 +59,10 @@ nonisolated final class RepairJob: Sendable {
     /// What has just happened, for tests that need to act at that moment.
     enum Step: Equatable, Sendable {
         case began
+        /// The copy fits, and is created next unless the repair is given up.
+        case hasRoom
+        /// The copy is being created. Giving up waits until it is there.
+        case creating
         /// Bytes in the temporary copy so far.
         case copied(Int)
         /// Frames decoded so far.
@@ -86,14 +90,35 @@ nonisolated final class RepairJob: Sendable {
     private let source: FileVersion
     private let didReach: @Sendable (Step) -> Void
     private let removeFile: @Sendable (URL) -> Void
-    private let cancelled = OSAllocatedUnfairLock(initialState: false)
+    private let freeSpace: @Sendable (URL) -> Int64?
+    private let freeSpaceInterval: Duration
+    private let onShortage: @Sendable (RepairJob) -> Void
+
+    private struct State {
+        var isCancelled = false
+        var hasToMakeRoom = false
+        /// Used only by the repair itself.
+        var lastLookAtFreeSpace: ContinuousClock.Instant?
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+    /// Held while the copy is created and while it is removed, so that none can
+    /// appear after the removal. Not `state`, because `cancel` must return at
+    /// once, and a drive that doesn't answer may keep this one.
+    private let copyLock = OSAllocatedUnfairLock()
 
     init(
         url: URL, source: FileVersion,
         didReach: @escaping @Sendable (Step) -> Void = { _ in },
-        removeFile: @escaping @Sendable (URL) -> Void = RepairJob.unlink
+        removeFile: @escaping @Sendable (URL) -> Void = RepairJob.unlink,
+        freeSpace: @escaping @Sendable (URL) -> Int64? = DiskSpace.availableBytes,
+        freeSpaceInterval: Duration = .seconds(1),
+        onShortage: @escaping @Sendable (RepairJob) -> Void = { _ in }
     ) {
         self.url = url
+        self.onShortage = onShortage
+        self.freeSpace = freeSpace
+        self.freeSpaceInterval = freeSpaceInterval
         self.source = source
         self.didReach = didReach
         self.removeFile = removeFile
@@ -103,25 +128,60 @@ nonisolated final class RepairJob: Sendable {
 
     // MARK: - Giving up
 
-    var isCancelled: Bool { cancelled.withLock { $0 } }
+    var isCancelled: Bool { state.withLock { $0.isCancelled } }
 
     /// Returns at once. The work stops at its next step and removes its copy.
-    func cancel() { cancelled.withLock { $0 = true } }
+    func cancel() { state.withLock { $0.isCancelled = true } }
+
+    /// The same, because a recording needs the room. The person is told.
+    func makeRoom() { state.withLock { $0.hasToMakeRoom = true } }
 
     /// Reports a step, and stops here if the repair was given up.
     func reach(_ step: Step) throws {
+        switch step {
+        case .copied, .counted: lookAtFreeSpace()
+        default: break
+        }
         didReach(step)
-        if isCancelled { throw CancellationError() }
+        try stopIfGivenUp()
+    }
+
+    private func stopIfGivenUp() throws {
+        let state = state.withLock { $0 }
+        if state.isCancelled { throw CancellationError() }
+        if state.hasToMakeRoom { throw AudioFileRecoveryError.repairFailed }
     }
 
     /// Safe at any moment, also while the copy is being written: an open file
     /// can lose its name. Does nothing when there is no copy.
-    func removeCopy() { removeFile(temporaryURL) }
+    func removeCopy() { copyLock.withLock { removeFile(temporaryURL) } }
 
     @Sendable static func unlink(_ url: URL) {
         url.withUnsafeFileSystemRepresentation { path in
             if let path { _ = Darwin.unlink(path) }
         }
+    }
+
+    // MARK: - Leaving room
+
+    /// Whether a recording could still start with `bytes` more taken. Unknown
+    /// free space counts as enough, as it does for a recording.
+    private func leavesRoom(taking bytes: Int) -> Bool {
+        guard let free = freeSpace(url) else { return true }
+        return DiskSpace.hasEnoughSpace(availableBytes: free - Int64(bytes))
+    }
+
+    /// Says so when a recording could no longer start here. Whether one is
+    /// running, and needs the room, is known only on the main actor; the copying
+    /// goes on until the answer is there.
+    private func lookAtFreeSpace() {
+        let now = ContinuousClock.now
+        let isDue = state.withLock { state in
+            if let last = state.lastLookAtFreeSpace, now - last < freeSpaceInterval { return false }
+            state.lastLookAtFreeSpace = now
+            return true
+        }
+        if isDue, !leavesRoom(taking: 0) { onShortage(self) }
     }
 
     // MARK: - The slow part
@@ -187,10 +247,22 @@ nonisolated final class RepairJob: Sendable {
     /// Without that, a recording started during the copy would see the space
     /// the copy had not reached yet, begin, and then run out of it. It also
     /// means that a drive with too little room is found out before the copying.
+    ///
+    /// Recording comes first: a copy that would leave less than a recording
+    /// needs to start is refused, because the person may want to record now.
     private func createCopy() throws -> FileHandle {
-        let descriptor = temporaryURL.withUnsafeFileSystemRepresentation { path -> Int32 in
-            guard let path else { return -1 }
-            return open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o666)
+        guard leavesRoom(taking: source.byteCount) else { throw AudioFileRecoveryError.repairFailed }
+        state.withLock { $0.lastLookAtFreeSpace = .now }
+        didReach(.hasRoom)
+        let descriptor = try copyLock.withLock {
+            // Here and not before the lock: giving up may just have removed
+            // the copy that wasn't there yet.
+            try stopIfGivenUp()
+            didReach(.creating)
+            return temporaryURL.withUnsafeFileSystemRepresentation { path -> Int32 in
+                guard let path else { return -1 }
+                return open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o666)
+            }
         }
         guard descriptor >= 0 else { throw AudioFileRecoveryError.repairFailed }
         let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
@@ -242,20 +314,36 @@ nonisolated final class RepairQueue: Sendable {
     private let queue = DispatchQueue(label: "com.mdebritto.homerec.repair", qos: .utility)
     private let didReach: @Sendable (RepairJob.Step) -> Void
     private let removeFile: @Sendable (URL) -> Void
+    private let freeSpace: @Sendable (URL) -> Int64?
+    private let freeSpaceInterval: Duration
 
     /// - Parameters:
     ///   - didReach: called on the queue at every step. Tests act or wait there.
     ///   - removeFile: `unlink`, unless a test stands in for a drive that hangs.
+    ///   - freeSpace: how much a recording would find free, `nil` if unknown.
+    ///   - freeSpaceInterval: the least time between two looks at it. On a slow
+    ///     drive, or one that is busy, asking at every piece would cost time.
     init(
         didReach: @escaping @Sendable (RepairJob.Step) -> Void = { _ in },
-        removeFile: @escaping @Sendable (URL) -> Void = RepairJob.unlink
+        removeFile: @escaping @Sendable (URL) -> Void = RepairJob.unlink,
+        freeSpace: @escaping @Sendable (URL) -> Int64? = DiskSpace.availableBytes,
+        freeSpaceInterval: Duration = .seconds(1)
     ) {
         self.didReach = didReach
         self.removeFile = removeFile
+        self.freeSpace = freeSpace
+        self.freeSpaceInterval = freeSpaceInterval
     }
 
-    func job(for url: URL, source: FileVersion) -> RepairJob {
-        RepairJob(url: url, source: source, didReach: didReach, removeFile: removeFile)
+    /// - Parameter onShortage: called on the queue when a recording could no
+    ///   longer start on this drive. `RepairJob.makeRoom` ends the repair.
+    func job(
+        for url: URL, source: FileVersion, onShortage: @escaping @Sendable (RepairJob) -> Void
+    ) -> RepairJob {
+        RepairJob(
+            url: url, source: source, didReach: didReach, removeFile: removeFile,
+            freeSpace: freeSpace, freeSpaceInterval: freeSpaceInterval, onShortage: onShortage
+        )
     }
 
     func prepare(_ job: RepairJob, _ format: AudioFormat) async throws -> RepairJob.Outcome {

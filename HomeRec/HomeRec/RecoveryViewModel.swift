@@ -84,7 +84,11 @@ final class RecoveryViewModel: ObservableObject {
         guard let source else { return reportRecordingChanged() }
         do {
             guard recording.isRepairable else { throw AudioFileRecoveryError.notRepairable }
-            let job = repairs.job(for: recording.url, source: source)
+            let job = repairs.job(for: recording.url, source: source) { [weak self] job in
+                Task { @MainActor in
+                    if self?.inProgressURL() != nil { job.makeRoom() }
+                }
+            }
             jobs.append(job)
             defer { jobs.removeAll { $0 === job } }
             let outcome = try await repairs.prepare(job, recording.format)

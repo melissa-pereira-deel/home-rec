@@ -307,8 +307,9 @@ struct DiskImageTakeTests {
                 )
                 recovery.refresh()
                 if format == .flac {
-                    // Its repair needs room for one copy: refused, harmlessly, on
-                    // the full drive, and done with half as much again free.
+                    // Its repair needs room for one copy, and leaves what a new
+                    // recording needs: refused, harmlessly, on the full drive, and
+                    // done with that much free and half a copy to spare.
                     let take = try #require(recovery.recordings.first { $0.url.lastPathComponent == url.lastPathComponent })
                     let before = try Data(contentsOf: url)
                     await recovery.recover(take)
@@ -321,7 +322,7 @@ struct DiskImageTakeTests {
                     // A full APFS drive can't even shorten a file, only delete one.
                     if fileSystem != .apfs {
                         let handle = try FileHandle(forWritingTo: filler)
-                        try handle.truncate(atOffset: handle.seekToEnd() - UInt64(before.count * 3 / 2))
+                        try handle.truncate(atOffset: handle.seekToEnd() - UInt64(before.count * 3 / 2) - UInt64(DiskSpace.minimumBytesToRecord))
                         try handle.synchronize()
                         try handle.close()
                         await recovery.recover(take)
