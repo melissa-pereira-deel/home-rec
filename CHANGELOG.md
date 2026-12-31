@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Recording fixes
 
-- **Recover Recordings** no longer freezes Home Rec while it repairs a long recording, and needs far less memory for it. If it can't read any audio in a file, it now says so instead of removing the file from the list.
+- **Recover Recordings** no longer freezes Home Rec while it repairs a long recording, and needs far less memory for it. If it can't read any audio in a FLAC file, it now says so instead of removing the file from the list. Repairing a file now leaves at least 100 MB free on the drive, so that you can still record.
 
 ## [1.3.1] - 2026-12-28
 
