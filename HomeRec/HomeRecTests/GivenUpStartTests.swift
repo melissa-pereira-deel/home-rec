@@ -257,11 +257,13 @@ struct GivenUpStartTests {
         gate.release()
         await waitUntil("the clean-up to be waiting for the file") { finish.isHeld && app.capture.cleanupCount == 2 }
         if first == .cleanup { await passTheLimit(app) }
+        // Answers once the encoder has given up waiting: from here on, only the
+        // writer's own callback says that the file has closed.
+        #expect(app.recorder.recording)
         if streamFails { app.capture.simulateStreamError("stream died") }
         await settle()
         #expect(app.viewModel.state == .starting && app.viewModel.isStartStuck)
         #expect(app.controller.recordingURL == url)
-        #expect(app.recorder.recording)
         #expect(app.messages.isEmpty)
 
         finish.release()
@@ -404,6 +406,8 @@ struct GivenUpStartTests {
         }
         await passTheLimit(app)
         await waitUntil("the limit to be held") { limit.isWaiting }
+        // Without it the clean-up would be the one to be held, for good.
+        try #require(limit.isWaiting)
         gate.release()
         await start.value
         #expect(app.messages == [Self.kept])
