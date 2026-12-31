@@ -16,8 +16,8 @@ import Testing
 
 // MARK: - Stopping a repair where a test needs it
 
-/// Notes every step of the repairs, and stops one at a chosen step until
-/// `release`. It stops the repairs' own queue, never a thread the tests share.
+/// Notes every step of the repairs, and stops one at the chosen steps, each time
+/// until `release`. It stops the repairs' own queue, never a thread the tests share.
 private nonisolated final class StepWatch: Sendable {
     struct Record: Sendable {
         let step: RepairJob.Step
@@ -27,14 +27,17 @@ private nonisolated final class StepWatch: Sendable {
     private struct State {
         var records: [Record] = []
         var isHolding = false
-        var hasHeld = false
+        var holds = 0
     }
 
     private let state = OSAllocatedUnfairLock(initialState: State())
     private let gate = DispatchSemaphore(value: 0)
     private let shouldHold: @Sendable (RepairJob.Step) -> Bool
+    private let maximumHolds: Int
 
-    init(holdAt shouldHold: @escaping @Sendable (RepairJob.Step) -> Bool = { _ in false }) {
+    /// Holds only the first `times` steps that match.
+    init(times: Int = 1, holdAt shouldHold: @escaping @Sendable (RepairJob.Step) -> Bool = { _ in false }) {
+        maximumHolds = times
         self.shouldHold = shouldHold
     }
 
@@ -42,8 +45,8 @@ private nonisolated final class StepWatch: Sendable {
         let record = Record(step: step, onMainThread: Thread.isMainThread)
         let holds = state.withLock { state in
             state.records.append(record)
-            guard !state.hasHeld, shouldHold(step) else { return false }
-            state.hasHeld = true
+            guard state.holds < maximumHolds, shouldHold(step) else { return false }
+            state.holds += 1
             state.isHolding = true
             return true
         }
@@ -55,6 +58,8 @@ private nonisolated final class StepWatch: Sendable {
 
     func release() { gate.signal() }
     var isHolding: Bool { state.withLock { $0.isHolding } }
+    /// How often it has stopped a repair so far, this time included.
+    var holds: Int { state.withLock { $0.holds } }
     var records: [Record] { state.withLock { $0.records } }
     var steps: [RepairJob.Step] { records.map(\.step) }
 
@@ -184,6 +189,35 @@ private func row(_ url: URL, in model: RecoveryViewModel) throws -> RecoverableR
 }
 
 private let changedMessage = "This recording changed since it was listed. The list has been refreshed."
+private let noRoomMessage = "The recording couldn't be repaired. Check that there is enough free disk space, then try again."
+
+/// What the window says about `error`, so that its words are in one place.
+private func alert(_ error: AudioFileRecoveryError) -> String {
+    [error.errorDescription, error.recoverySuggestion].compactMap { $0 }.map { "\($0)." }.joined(separator: " ")
+}
+
+/// A real recorder on a stand-in for the capture, saving to `location`.
+@MainActor
+private struct Recorder {
+    let capture = MockAudioCapturing()
+    let controller: RecordingController
+
+    init(savingTo location: MockSaveLocationProviding) {
+        controller = RecordingController(
+            captureManager: capture, audioRecorder: AudioRecorder(),
+            saveLocation: location, audioSource: MockAudioSourceProviding()
+        )
+    }
+
+    /// The recorder only reads what it gets, so one buffer does for all.
+    private static let second = SampleBufferFixtures.makePCMBuffer(
+        channels: 2, frames: 48_000, interleaved: false
+    ) { _, frame in Float(sin(Double(frame) * 0.1)) * 0.25 }
+
+    func play(seconds: Int) {
+        for _ in 0..<seconds { capture.simulateAudioBuffer(Self.second) }
+    }
+}
 
 // MARK: - On the Mac's own disk
 
@@ -399,6 +433,77 @@ struct LongRecoveryTests {
         #expect(FileVersion(atPath: url.path) == version)
     }
 
+    @Test("Quitting before the copy exists means that none is made")
+    func quitBeforeTheCopy() async throws {
+        let folder = try Folder()
+        defer { folder.remove() }
+        let url = try folder.interrupt("recording_a.flac")
+        let watch = StepWatch(holdAt: { $0 == .hasRoom })
+        defer { watch.release() }
+        let model = folder.open(watch.queue)
+        let recovery = Task { await model.recover(try row(url, in: model)) }
+        await waitUntil("the copy to be next") { watch.isHolding }
+
+        model.abandonRepairs(limit: .seconds(20))
+        #expect(folder.leftovers().isEmpty)
+        watch.release()
+        try await recovery.value
+
+        // The app may end at any moment here, so one that is made and removed
+        // again is one too many.
+        #expect(watch.steps == [.began, .hasRoom])
+        #expect(folder.leftovers().isEmpty)
+    }
+
+    @Test("Quitting while the copy is being created removes it once it is there")
+    func quitDuringTheCreation() async throws {
+        let folder = try Folder()
+        defer { folder.remove() }
+        let url = try folder.interrupt("recording_a.flac")
+        let watch = StepWatch(holdAt: { $0 == .creating })
+        defer { watch.release() }
+        let foundCopy = OSAllocatedUnfairLock(initialState: [Bool]())
+        let model = folder.open(RepairQueue(didReach: { watch.note($0) }, removeFile: { copy in
+            let exists = access(copy.path, F_OK) == 0
+            foundCopy.withLock { $0.append(exists) }
+            RepairJob.unlink(copy)
+        }))
+        let recovery = Task { await model.recover(try row(url, in: model)) }
+        await waitUntil("the creation to begin") { watch.isHolding }
+
+        model.abandonRepairs(limit: .milliseconds(200))
+        watch.release()
+        try await recovery.value
+        await waitUntil("both removals") { foundCopy.withLock { $0.count } == 2 }
+
+        #expect(foundCopy.withLock { $0.first } == true, "it looked for the copy before there was one")
+        #expect(folder.leftovers().isEmpty)
+    }
+
+    @Test("A repair asks for the free space now and then, not at every piece")
+    func freeSpaceIsAskedRarely() async throws {
+        let folder = try Folder()
+        defer { folder.remove() }
+        let url = try folder.interrupt("recording_a.flac")
+        let asked = OSAllocatedUnfairLock(initialState: 0)
+        let watch = StepWatch()
+        let model = folder.open(RepairQueue(didReach: { watch.note($0) }, freeSpace: { _ in
+            asked.withLock { $0 += 1 }
+            return nil
+        }))
+        let start = ContinuousClock.now
+        await model.recover(try row(url, in: model))
+        let seconds = Int((ContinuousClock.now - start).components.seconds)
+
+        #expect(model.errorMessage == nil, "unknown is not full")
+        #expect(model.recordings.isEmpty)
+        let pieces = watch.steps.count
+        try #require(pieces > 100)
+        let times = asked.withLock { $0 }
+        // Once before the copy, then at most once a second.
+        #expect(times >= 1 && times <= seconds + 2, "\(times) times for \(pieces) steps in \(seconds) s")
+    }
+
     @Test("Quitting doesn't wait for a drive that never answers")
     func quitWithDeadDrive() async throws {
         let folder = try Folder()
@@ -589,11 +694,36 @@ struct LongRecoveryTests {
 
         await model.recover(target)
 
-        #expect(model.errorMessage == "No playable audio was found in this recording. The file has not been changed.")
+        #expect(model.errorMessage == alert(.noReadableAudio))
         #expect(try Data(contentsOf: url) == bytes)
         #expect(folder.leftovers().isEmpty)
         model.refresh()
         #expect(model.recordings == [target], "it went away as if it had been recovered")
+    }
+
+    @Test("A FLAC damaged only at its beginning is kept, and not called empty")
+    func damagedBeginning() async throws {
+        let folder = try Folder()
+        defer { folder.remove() }
+        let url = try folder.interrupt("recording_a.flac")
+        var bytes = try Data(contentsOf: url)
+        let audio = 46 + (Int(bytes[43]) << 16 | Int(bytes[44]) << 8 | Int(bytes[45]))
+        // Inside the first block only: noise takes over 20,000 bytes a block.
+        for i in (audio + 1_000)..<(audio + 1_200) { bytes[i] = ~bytes[i] }
+        try bytes.write(to: url)
+        let model = folder.open()
+        let target = try row(url, in: model)
+
+        await model.recover(target)
+
+        #expect(model.errorMessage == alert(.noReadableAudio))
+        // Nearly all of its sound is there, so only the reading may be blamed.
+        let words = try #require(AudioFileRecoveryError.noReadableAudio.errorDescription)
+        #expect(words.hasPrefix("Home Rec couldn't"))
+        #expect(try Data(contentsOf: url) == bytes)
+        #expect(folder.leftovers().isEmpty)
+        model.refresh()
+        #expect(model.recordings == [target])
     }
 }
 
@@ -668,21 +798,155 @@ struct LongRecoveryDriveTests {
             await recovery.value
             #expect(try Data(contentsOf: url) == before)
 
-            // Room for half of the copy, so that only its size can tell.
-            let spacer = disk.volume.appendingPathComponent("spacer")
-            try Data(repeating: 1, count: before.count / 2).write(to: spacer)
-            let filler = try disk.fill()
-            try FileManager.default.removeItem(at: spacer)
-            sync()
+            // Room for the copy, but then not quite enough left for a recording.
+            let needed = before.count + Int(DiskSpace.minimumBytesToRecord)
+            let filler = try disk.leaveFree(needed - (1 << 20))
             let full = StepWatch()
             let refused = folder.open(full.queue)
             await refused.recover(try row(url, in: refused))
-            #expect(refused.errorMessage
-                == "The recording couldn't be repaired. Check that there is enough free disk space, then try again.")
+            #expect(refused.errorMessage == noRoomMessage)
             #expect(full.steps == [.began], "it copied before it knew")
             #expect(folder.leftovers().isEmpty)
             #expect(try Data(contentsOf: url) == before)
             try FileManager.default.removeItem(at: filler)
+
+            // And with just enough.
+            _ = try disk.leaveFree(needed + (2 << 20))
+            refused.errorMessage = nil
+            await refused.recover(try row(url, in: refused))
+            #expect(refused.errorMessage == nil)
+            #expect(refused.recordings.isEmpty)
+        }
+    }
+
+    /// 60 MB, as after five minutes of WAV.
+    private func longTake(in folder: Folder) throws -> URL {
+        let url = try folder.interrupt("recording_a.wav", buffers: 3)
+        let handle = try FileHandle(forWritingTo: url)
+        defer { try? handle.close() }
+        try handle.seekToEnd()
+        for _ in 0..<60 { try handle.write(contentsOf: Data(repeating: 1, count: 1_000_000)) }
+        return url
+    }
+
+    @Test("A recording can start while a repair is asked for on a drive with little room",
+          arguments: [DiskImage.FileSystem.exFAT, .fat32, .hfsPlus, .apfs])
+    func startOnASmallDrive(_ fileSystem: DiskImage.FileSystem) async throws {
+        try await DiskImage.withVolume(fileSystem, megabytes: 400) { disk in
+            let folder = try Folder(disk.volume)
+            let url = try longTake(in: folder)
+            let version = FileVersion(atPath: url.path)
+            _ = try disk.leaveFree(130 << 20)
+            let recorder = Recorder(savingTo: folder.location)
+            let watch = StepWatch(holdAt: Moment.copying.matches)
+            defer { watch.release() }
+            let model = folder.open(watch.queue) { recorder.controller.recordingURL }
+            let target = try row(url, in: model)
+
+            let recovery = Task { await model.recover(target) }
+            await waitUntil("the repair to copy, or to be refused") { watch.isHolding || model.errorMessage != nil }
+            let take = try await recorder.controller.startRecording(format: .wav)
+            recorder.play(seconds: 5)
+            try await recorder.controller.stopRecording()
+            #expect(try AVAudioFile(forReading: take).length == 5 * 48_000)
+
+            watch.release()
+            await recovery.value
+            #expect(model.errorMessage == noRoomMessage)
+            #expect(FileVersion(atPath: url.path) == version)
+            #expect(folder.leftovers().isEmpty)
+        }
+    }
+
+    @Test("A running recording loses nothing to a repair on a drive with little room")
+    func runningOnASmallDrive() async throws {
+        try await DiskImage.withVolume(.exFAT, megabytes: 400) { disk in
+            let folder = try Folder(disk.volume)
+            let url = try longTake(in: folder)
+            let version = FileVersion(atPath: url.path)
+            _ = try disk.leaveFree(110 << 20)
+            let recorder = Recorder(savingTo: folder.location)
+            let watch = StepWatch(holdAt: Moment.copying.matches)
+            defer { watch.release() }
+            let model = folder.open(watch.queue) { recorder.controller.recordingURL }
+            let target = try row(url, in: model)
+
+            let take = try await recorder.controller.startRecording(format: .wav)
+            let recovery = Task { await model.recover(target) }
+            await waitUntil("the repair to copy, or to be refused") { watch.isHolding || model.errorMessage != nil }
+            recorder.play(seconds: 400)
+            try await recorder.controller.stopRecording()
+            #expect(try AVAudioFile(forReading: take).length == 400 * 48_000)
+
+            watch.release()
+            await recovery.value
+            #expect(model.errorMessage == noRoomMessage)
+            #expect(FileVersion(atPath: url.path) == version)
+            #expect(folder.leftovers().isEmpty)
+        }
+    }
+
+    @Test("A repair gives its room to a recording that comes to need it",
+          arguments: [DiskImage.FileSystem.exFAT, .fat32, .hfsPlus, .apfs], [Moment.copying, .counting])
+    private func roomIsGivenUp(_ fileSystem: DiskImage.FileSystem, at moment: Moment) async throws {
+        try await DiskImage.withVolume(fileSystem, megabytes: 300) { disk in
+            let folder = try Folder(disk.volume)
+            let url = try folder.interrupt("recording_a.flac")
+            let version = try #require(FileVersion(atPath: url.path))
+            _ = try disk.leaveFree(version.byteCount + Int(DiskSpace.minimumBytesToRecord) + (5 << 20))
+            let recorder = Recorder(savingTo: folder.location)
+            let watch = StepWatch(times: 2, holdAt: moment.matches)
+            defer { watch.release(); watch.release() }
+            var asked = 0
+            let queue = RepairQueue(didReach: { watch.note($0) }, freeSpaceInterval: .zero)
+            let model = folder.open(queue) { asked += 1; return recorder.controller.recordingURL }
+            let target = try row(url, in: model)
+
+            let recovery = Task { await model.recover(target) }
+            await waitUntil("the repair to get there") { watch.holds == 1 }
+            let take = try await recorder.controller.startRecording(format: .wav)
+            recorder.play(seconds: 60)
+            // Without closing the file: the recording goes on.
+            #expect(recorder.controller.recordingURL == take)
+            await waitUntil("the sound to be on the drive", timeout: .seconds(60)) {
+                (FileVersion(atPath: take.path)?.byteCount ?? 0) >= 60 * 48_000 * 4
+            }
+            let before = asked
+            watch.release()
+            await waitUntil("the next piece") { watch.holds == 2 }
+            await waitUntil("the repair to ask whether a recording is running") { asked > before }
+            let steps = watch.steps.count
+            #expect(model.isRecovering(target))
+            watch.release()
+            await recovery.value
+
+            #expect(watch.steps.count == steps, "it went on")
+            #expect(model.errorMessage == noRoomMessage)
+            #expect(folder.leftovers().isEmpty)
+            #expect(FileVersion(atPath: url.path) == version)
+            recorder.play(seconds: 1)
+            try await recorder.controller.stopRecording()
+            #expect(try AVAudioFile(forReading: take).length == 61 * 48_000)
+        }
+    }
+
+    @Test("Without a recording, a repair that had room at the start goes on when the room shrinks")
+    func nobodyNeedsTheRoom() async throws {
+        try await DiskImage.withVolume(.exFAT, megabytes: 300) { disk in
+            let folder = try Folder(disk.volume)
+            let url = try folder.interrupt("recording_a.flac")
+            let expected = try Interrupted.repaired(Data(contentsOf: url), .flac)
+            _ = try disk.leaveFree(expected.count + Int(DiskSpace.minimumBytesToRecord) + (5 << 20))
+            let watch = StepWatch(holdAt: Moment.copying.matches)
+            defer { watch.release() }
+            let model = folder.open(RepairQueue(didReach: { watch.note($0) }, freeSpaceInterval: .zero))
+            let recovery = Task { await model.recover(try row(url, in: model)) }
+            await waitUntil("the copying to begin") { watch.isHolding }
+            _ = try disk.leaveFree(20 << 20)
+            watch.release()
+            try await recovery.value
+            #expect(model.errorMessage == nil)
+            #expect(try Data(contentsOf: url) == expected)
         }
     }
 }

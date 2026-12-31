@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Recording fixes
 
-- **Recover Recordings** no longer freezes Home Rec while it repairs a long recording, and needs far less memory for it. If a file holds no playable audio, it now says so instead of removing the file from the list.
+- **Recover Recordings** no longer freezes Home Rec while it repairs a long recording, and needs far less memory for it. If it can't read any audio in a file, it now says so instead of removing the file from the list.
 
 ## [1.3.1] - 2026-12-28
 

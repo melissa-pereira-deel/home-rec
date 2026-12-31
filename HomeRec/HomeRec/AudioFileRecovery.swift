@@ -31,8 +31,9 @@ nonisolated enum AudioFileRecoveryError: Error, LocalizedError, Equatable {
     case notRepairable
     case repairFailed
     case recordingChanged
-    /// Not one piece of it can be decoded, so no header would make it play.
-    case noPlayableAudio
+    /// The decoder gave nothing. That says little about the file: damage in its
+    /// first block alone does this, with all the rest of the sound still there.
+    case noReadableAudio
 
     var errorDescription: String? {
         switch self {
@@ -41,7 +42,7 @@ nonisolated enum AudioFileRecoveryError: Error, LocalizedError, Equatable {
         case .repairFailed:   return "The recording couldn't be repaired"
         case .recordingChanged:
             return "This recording changed since it was listed. The list has been refreshed."
-        case .noPlayableAudio: return "No playable audio was found in this recording"
+        case .noReadableAudio: return "Home Rec couldn't read any audio in this recording"
         }
     }
 
@@ -51,7 +52,7 @@ nonisolated enum AudioFileRecoveryError: Error, LocalizedError, Equatable {
         case .notRepairable:  return "Recordings shorter than about a tenth of a second contain no audio to recover"
         case .repairFailed:   return "Check that there is enough free disk space, then try again"
         case .recordingChanged: return nil
-        case .noPlayableAudio: return "The file has not been changed"
+        case .noReadableAudio: return "The file has not been changed"
         }
     }
 }
@@ -380,13 +381,13 @@ nonisolated extension FLACEncoder: AudioFileRecovering {
         }
         defer { try? copy.close() }
 
-        // Pass 2: stamp the real length. Without one there is no sound to give
-        // back: a full disk can leave less than one frame, and another
-        // unknown-length header would only make the row go away.
+        // Pass 2: stamp the real length. Without one nothing could be read:
+        // a full disk can leave less than one frame, or the first one can be
+        // damaged. A header without a length would only make the row go away.
         guard let frames = try countFrames(for: job) else {
             // The drive may have gone instead, and then nothing is known.
             guard FileVersion(atPath: job.temporaryURL.path) != nil else { throw AudioFileRecoveryError.repairFailed }
-            throw AudioFileRecoveryError.noPlayableAudio
+            throw AudioFileRecoveryError.noReadableAudio
         }
         patchStreamInfo(&header, totalSamples: frames)
         // In place: a second copy may not fit on a drive that filled up.
