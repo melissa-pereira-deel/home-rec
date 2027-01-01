@@ -133,9 +133,10 @@ toolchain — see above.
       exits 0 for the preserved DMG
 - [ ] **One launch-and-record on macOS 15**, the deployment floor. CI opens the
       app there (`Launch on macOS 15`), which proves that it starts and shows a
-      window. The suite runs on `macos-26`, because the pinned Xcode cannot run
-      it on an older image (see above), and nothing automated can grant the
-      permission to record, so recording on macOS 15 still needs a person
+      window, and **Real capture (macos-15)** runs its recording code there in a
+      small tool. The suite runs on `macos-26`, because the pinned Xcode cannot
+      run it on an older image (see above). Nothing automated can give the app
+      itself the permission to record, so that still needs a person
 - [ ] Strict-concurrency warnings **read from CI**, split app-owned vs vendored,
       noted with the Xcode version CI reported them on; the app-owned number has
       not grown
@@ -206,17 +207,20 @@ below. A Debug build cannot answer it.
 - [ ] **Per-app** — play audio in the selected app *and* another app
       simultaneously; the file contains **only** the selected one
 - [ ] **Microphone** — record; correct pitch and speed
-- [ ] **Two recordings right after each other (BL-186c)** — on macOS 26 **and**
-      macOS 15. Play a video of someone counting aloud, or count aloud yourself
-      for the microphone. Record about 5 seconds, stop, and press record again
-      at once for another 5; note the number you heard as you pressed it. Do it
-      from **All System Audio**, from one app and from a microphone. All six
-      files have sound from the start to the end, and no second file starts with
-      a number from before you pressed record again.
-      *Why by hand:* each recording has a receiver of its own, and if macOS did
-      not find it, the file would be silent. The suite connects the receiver to a
-      real stream and hands it buffers itself; it does not reach macOS delivering
-      the sound, or the setup that needs the permission to record.
+- [ ] **Two recordings right after each other (BL-186c)** — from the Mac's sound
+      and from one app, read it from CI: **Real capture (macos-15)** and
+      **Real capture (macos-26)** are green on the release commit. They record
+      back to back with the app's own recording code while tones play, and check
+      that each WAV has sound from the start to the end, at the right pitch, with
+      nothing from the recording before or from another app. If a job says COULD
+      NOT CHECK or did not run, do these two by hand as well, as below.
+- [ ] **The same from a microphone, by hand** — on macOS 26 **and** macOS 15.
+      Count aloud. Record about 5 seconds, stop, and press record again at once
+      for another 5; note the number you were at as you pressed it. Both files
+      have sound from the start to the end, and the second does not start with a
+      number from before you pressed record again.
+      *Why by hand:* CI does not record a microphone, and it runs the recording
+      code in a small tool, not in the app that has to be given the permission.
 - [ ] **A recording that gets no sound (BL-186d)** — make a recording with sound,
       then press record and stop as fast as you can, a few times in each format.
       Each time either a short recording is saved and plays, or Home Rec says "No
