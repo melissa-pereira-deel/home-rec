@@ -570,7 +570,10 @@ final class StubAudioCapableProcesses: AudioCapableProcessListing {
 @MainActor
 struct AudioCapableFilterTests {
 
-    @Test("A real Core Audio query returns rather than blocking", .timeLimit(.minutes(1)))
+    // The limit also counts the wait for the main actor, behind the whole suite:
+    // 44 to 59 s on a CI runner under Thread Sanitizer, for a query that takes
+    // no time. One minute was too close, and going over it ends the whole run.
+    @Test("A real Core Audio query returns rather than blocking", .timeLimit(.minutes(4)))
     func realQueryReturns() {
         // ⚠️ This is the ONE test that touches a real system service, and it must
         // stay tolerant of the machine it runs on.
