@@ -23,7 +23,12 @@ struct DisplayStaysOnTests {
 
         func keepOn() -> @MainActor () -> Void {
             begun += 1
-            return { self.ended += 1 }
+            var isOver = false
+            return {
+                #expect(!isOver, "one request was ended twice")
+                isOver = true
+                self.ended += 1
+            }
         }
     }
 
@@ -115,27 +120,47 @@ struct DisplayStaysOnTests {
         #expect(!display.isKeptOn)
     }
 
-    /// The one test that asks macOS itself, and reads back what macOS holds for
-    /// this process, as `pmset -g assertions` would show it.
+    // The next two ask macOS itself, and read back what it holds for this
+    // process, as `pmset -g assertions` would show it.
+
     @Test("macOS holds the request while it is asked to, and drops it after")
     func realRequest() throws {
         // A name of its own: other suites start takes at the same time.
         let reason = "DisplayStaysOnTests \(UUID().uuidString)"
         let end = RecordingController.keepDisplayOn(reason: reason)
         #expect(try heldByMacOS(reason) == 1)
+        #expect(try heldByMacOS(reason, type: kIOPMAssertionTypePreventUserIdleSystemSleep) == 1, "the Mac itself stays awake too")
         end()
         #expect(try heldByMacOS(reason) == 0)
+        #expect(try heldByMacOS(reason, type: kIOPMAssertionTypePreventUserIdleSystemSleep) == 0)
     }
 
-    /// How many requests of this process with this reason keep the display from
-    /// sleeping.
-    private func heldByMacOS(_ reason: String) throws -> Int {
+    /// Every other test hands in its own request, so only this one notices if
+    /// the app's own controller stops asking. It can't expect none afterwards:
+    /// other suites start takes at the same time.
+    @Test("The app's own controller asks macOS during a take")
+    func appAsksMacOS() async throws {
+        // Held until the end, or the take is over before macOS is asked.
+        let controller = RecordingController(
+            captureManager: capture,
+            audioRecorder: recorder,
+            saveLocation: MockSaveLocationProviding(directory: FileManager.default.temporaryDirectory),
+            audioSource: MockAudioSourceProviding()
+        )
+        _ = try await controller.startRecording(format: .wav)
+        #expect(try heldByMacOS(RecordingController.recordingReason) >= 1)
+        try await controller.stopRecording()
+    }
+
+    /// How many requests of this process with this reason keep the display, or
+    /// what else `type` names, from sleeping.
+    private func heldByMacOS(_ reason: String, type: String = kIOPMAssertionTypePreventUserIdleDisplaySleep) throws -> Int {
         var copied: Unmanaged<CFDictionary>?
         try #require(IOPMCopyAssertionsByProcess(&copied) == kIOReturnSuccess)
         let all = try #require(copied?.takeRetainedValue() as? [NSNumber: [[String: Any]]])
         let own = all[NSNumber(value: ProcessInfo.processInfo.processIdentifier)] ?? []
         return own.count {
-            $0[kIOPMAssertionTypeKey] as? String == kIOPMAssertionTypePreventUserIdleDisplaySleep
+            $0[kIOPMAssertionTypeKey] as? String == type
                 && $0[kIOPMAssertionNameKey] as? String == reason
         }
     }

@@ -285,12 +285,19 @@ below. A Debug build cannot answer it.
       nothing else on it, record an M4A and pull the stick out while sound is
       playing. One message, no crash, and the next take records. The suite
       forces the volume off on disk images, never a physical drive.
-- [ ] **The display stays on during a take (BL-196)** — in System Settings, set
-      the display to turn off after 1 minute. Play music and record
-      for 3 minutes without touching the Mac: a minute of music, a minute of
-      silence, then music. The display stays on, the length matches the clock
-      and there are no gaps. Stop, leave the Mac alone again, and the display
-      turns off. Put the setting back.
+- [ ] **The display stays on during a take (BL-196)** — quit music and video
+      apps, because some keep the display on themselves. In System Settings, set
+      the display to turn off after 1 minute. Prepare one sound file of 3
+      minutes, with a minute of silence in the middle, so nobody has to touch
+      the Mac.
+      1. Play it **without** recording and leave the Mac alone. The display must
+         turn off. If it doesn't, something else keeps it on, and step 2 proves
+         nothing.
+      2. Start recording, play it again and leave the Mac alone. The display
+         stays on, the length matches the clock and there are no gaps.
+      3. Stop and leave the Mac alone. The display turns off.
+
+      Put the setting back.
       *Why by hand:* when the display sleeps, macOS ends the capture and the
       take with it. The suite checks when Home Rec asks for the display and
       that macOS has the request, not that macOS honours it while capturing.
