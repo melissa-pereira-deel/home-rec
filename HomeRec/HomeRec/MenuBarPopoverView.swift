@@ -109,7 +109,7 @@ struct MenuBarPopoverView: View {
                 ) {
                     viewModel.revealAppInFinder()
                 }
-            } else if viewModel.permissionStatus != .granted {
+            } else if viewModel.permissionStatus != .granted && !viewModel.isStillSaving {
                 if viewModel.permissionStatus != .checkFailed {
                     Text(PermissionKind.screenCapture.navigationHint)
                         .font(.caption)
@@ -119,10 +119,16 @@ struct MenuBarPopoverView: View {
                 PermissionActions(size: .medium)
                     .frame(maxWidth: .infinity)
             } else {
+                if viewModel.isStillSaving {
+                    Text(RecorderViewModel.stillSavingMessage)
+                        .font(.custom("Inter-Regular", size: 12, relativeTo: .caption))
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 GlassPillButton(
                     viewModel.isRecording ? "Stop recording" : "Start recording",
                     systemImage: viewModel.isRecording ? "stop.circle.fill" : "record.circle",
-                    emphasis: .primary,
+                    emphasis: viewModel.isStillSaving ? .blocked : .primary,
                     size: .medium,
                     isFullWidth: true
                 ) {
@@ -130,6 +136,7 @@ struct MenuBarPopoverView: View {
                         await viewModel.toggleRecording()
                     }
                 }
+                .disabled(viewModel.isStillSaving)
             }
 
             if viewModel.showsRecordingControls {

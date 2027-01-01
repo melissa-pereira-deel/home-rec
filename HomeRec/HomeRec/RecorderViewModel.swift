@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import Accessibility
 import SwiftUI
 import AppKit
 import AVFoundation
@@ -229,6 +230,19 @@ class RecorderViewModel: ObservableObject {
     /// marks it.
     @Published private(set) var isFinishingFailedTake = false
 
+    /// Set once a take has spent `stillSavingDelay` closing, until it closes.
+    ///
+    /// Only what the user is told, and whether Record can be pressed. It must
+    /// never open a gate: the session still owns the file, and nothing here
+    /// cancels or gives up on the close.
+    @Published private(set) var isStillSaving = false
+    static let stillSavingDelay: TimeInterval = 30
+    /// "Should": without a close, the last second or so may be missing, and a
+    /// FLAC opens only after Recover Recordings.
+    static let stillSavingMessage = "This is taking longer than usual. You can quit Home Rec. "
+        + "What was recorded so far should still be in your save folder."
+    private var closeWatch: Task<Void, Never>?
+
     /// A failure reported while a start or stop was in flight, waiting for that
     /// operation to land. See `handleTakeFailure`.
     private var pendingFailure: RecorderError?
@@ -293,6 +307,8 @@ class RecorderViewModel: ObservableObject {
     /// are not about this leave it out, so they never read or write the real
     /// app's settings: the test host is the app, and `.standard` is its domain.
     private let lastRecordingStore: LastRecordingStore?
+    /// Speaks to VoiceOver. Injected so tests can listen.
+    private let announce: (String) -> Void
     private var savedFiles: SavedFileCheck { lastRecordingStore?.files ?? SavedFileCheck() }
     /// Looks for the last recording on a drive that is back. See
     /// `refreshLastRecording()`.
@@ -316,7 +332,8 @@ class RecorderViewModel: ObservableObject {
         driveNotifications: NotificationCenter = NSWorkspace.shared.notificationCenter,
         pollClock: PollClock? = nil,
         registrationTimeout: TimeInterval = 2.0,
-        lastRecordingStore: LastRecordingStore? = nil
+        lastRecordingStore: LastRecordingStore? = nil,
+        announce: @escaping (String) -> Void = { AccessibilityNotification.Announcement($0).post() }
     ) {
         self.notificationCenter = notificationCenter
         self.driveNotifications = driveNotifications
@@ -344,6 +361,7 @@ class RecorderViewModel: ObservableObject {
         self.clock = clock ?? SystemDurationClock()
         self.defaults = defaults
         self.lastRecordingStore = lastRecordingStore
+        self.announce = announce
         let restored = lastRecordingStore?.load()
         self.lastRecordingURL = restored?.url
         self.completedRecording = restored?.drag
@@ -490,7 +508,8 @@ class RecorderViewModel: ObservableObject {
     /// Start recording
     func startRecording() async {
         // Only legal from idle or a prior error state.
-        guard !isQuitting, !isReopening, !isCheckingPermission, state.canTransition(to: .starting) else { return }
+        guard !isQuitting, !isReopening, !isCheckingPermission, !isStillSaving,
+              state.canTransition(to: .starting) else { return }
 
         // Install location is checked *before* permission (BL-082). A translocated
         // bundle can be granted permission and will still lose it on the next
@@ -511,6 +530,7 @@ class RecorderViewModel: ObservableObject {
         }
 
         guard !isQuitting, !isReopening, state.canTransition(to: .starting) else { return }
+        let previous = state
         transition(to: .starting)
 
         // Drain a failed take's teardown before asking for the file back.
@@ -524,14 +544,20 @@ class RecorderViewModel: ObservableObject {
         // "make sure some audio is playing", advice that has nothing to do with
         // what happened and that they cannot act on.
         //
-        // Waiting rather than reporting, because there is nothing to report:
-        // the condition is Home Rec's own teardown, it always clears, and it
-        // clears in the time it takes to close a file. `.starting` is already
-        // the state the UI shows for "working on it", and `finishForTermination`
-        // already knows to wait `.starting` out.
+        // Waiting rather than reporting, because there is normally nothing to
+        // report: the condition is Home Rec's own teardown, and it clears in the
+        // time it takes to close a file. `.starting` is already the state the UI
+        // shows for "working on it", and `finishForTermination` already knows to
+        // wait `.starting` out.
+        //
+        // But nothing guarantees that a close ends (BL-185), so this waits only
+        // as long as `closeWatch`, which ends with the close or at its bound.
         if let failureTeardown {
-            await failureTeardown.value
-            self.failureTeardown = nil
+            await closeWatch?.value
+            if !isStillSaving {
+                await failureTeardown.value
+                self.failureTeardown = nil
+            }
         }
 
         // Anything held up to here was reported by the take that just finished
@@ -550,6 +576,14 @@ class RecorderViewModel: ObservableObject {
                 )
                 pendingFailure = nil
             }
+        }
+
+        // Back to the failed take, which reports its own outcome if it closes.
+        // This press is dropped, not kept: a recording that began by itself
+        // minutes later would be worse than pressing Record again.
+        if isStillSaving {
+            transition(to: previous, presentingError: false)
+            return
         }
 
         // Recording a microphone needs its own grant, and it is a *different*
@@ -678,6 +712,7 @@ class RecorderViewModel: ObservableObject {
         guard state.canTransition(to: .stopping) else { return }
 
         transition(to: .stopping)
+        watchClose()
 
         stopTimer()
         defer { waveformSamples = Array(repeating: 0, count: 200) }
@@ -697,6 +732,7 @@ class RecorderViewModel: ObservableObject {
         pendingFailure = nil
         // Persist before announcing the safe transition to Sparkle.
         rememberClosedTake(file, mayDrag: outcome == .idle)
+        closeDidEnd()
         transition(to: outcome)
     }
 
@@ -1128,6 +1164,7 @@ class RecorderViewModel: ObservableObject {
         transition(to: .error(failure), presentingError: false)
 
         let file = controller.recordingFile
+        watchClose()
         failureTeardown = Task { [weak self] in
             guard let self else { return }
             let outcome: RecorderError
@@ -1139,6 +1176,7 @@ class RecorderViewModel: ObservableObject {
                 outcome = Self.recordingCloseError(error)
             }
             rememberClosedTake(file, mayDrag: false)
+            closeDidEnd()
             // A user retry may already be waiting in .starting. Its state
             // belongs to the next take, so only update the error still shown.
             if case .error = state {
@@ -1153,6 +1191,25 @@ class RecorderViewModel: ObservableObject {
             isFinishingFailedTake = false
             refreshLastRecording()
         }
+    }
+
+    /// Time the whole close, capture included: neither `stopCapture()` nor the
+    /// encoder has a limit, in any format.
+    private func watchClose() {
+        closeWatch = Task { [weak self, pollClock] in
+            do { try await pollClock.sleep(for: Self.stillSavingDelay) } catch { return }
+            // The close may have ended after the wait did, before this ran.
+            guard let self, !Task.isCancelled else { return }
+            isStillSaving = true
+            let status = state == .stopping ? statusText : "Something went wrong."
+            announce("\(status) \(Self.stillSavingMessage)")
+        }
+    }
+
+    private func closeDidEnd() {
+        closeWatch?.cancel()
+        closeWatch = nil
+        isStillSaving = false
     }
 
     private static func recordingCloseError(_ error: any Error) -> RecorderError {
@@ -1285,7 +1342,7 @@ class RecorderViewModel: ObservableObject {
         case .starting:
             return "Starting…"
         case .stopping:
-            return "Stopping…"
+            return isStillSaving ? "Still saving…" : "Stopping…"
         case .recovering:
             return "Recovering…"
         case .error:

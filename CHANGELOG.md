@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Recording fixes
+
+- If a recording takes unusually long to save, Home Rec now says so and tells you that you can quit. Before, it could stay on **Stopping…** or, after a failed recording, on **Starting…** until you quit.
+
 ## [1.3.1] - 2027-01-01
 
 ### Recording fixes
