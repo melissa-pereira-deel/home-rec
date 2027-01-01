@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - If macOS never lets a recording start, Home Rec now says so after 30 seconds instead of staying on **Starting…**, and records nothing from then on, even if macOS lets it start later. If a start fails after some sound arrived, that sound is kept and the message says so. The message about a recording that couldn't be saved is now also right when its drive was disconnected or nothing was saved.
 - **Recover Recordings** no longer freezes Home Rec while it repairs a long recording, and needs far less memory for it. If it can't read any audio in a FLAC file, it now says so instead of removing the file from the list. Repairing a file now leaves at least 100 MB free on the drive, so that you can still record.
 - If a recording ends because the display turned off or the lid was closed, the message now says that this can be the reason. Before, it named only the permission or another app.
+- A recording that gets no sound no longer shows the waveform of a failed recording before it.
 
 ### Updates
 

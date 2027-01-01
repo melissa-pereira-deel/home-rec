@@ -647,6 +647,9 @@ class RecorderViewModel: ObservableObject {
         }
 
         do {
+            // An attempt before this one can have left bars behind: sound that came
+            // in before its start failed, or after the take did.
+            waveformSamples = Array(repeating: 0, count: 200)
             // Subscribe before capture can deliver the first buffer. Published
             // replays its cached value on subscription, which predates this take.
             inputLevel.start($waveformSamples.dropFirst())
