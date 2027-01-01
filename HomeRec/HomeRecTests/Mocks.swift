@@ -311,6 +311,12 @@ final class MockAudioSourceProviding: AudioSourceProviding {
     func knownAppName(forBundleID bundleID: String) -> String? {
         knownAppNamesResult[bundleID]
     }
+
+    var knownInputDeviceNamesResult: [String: String] = [:]
+
+    func knownInputDeviceName(forUID uid: String) -> String? {
+        knownInputDeviceNamesResult[uid]
+    }
 }
 
 @MainActor

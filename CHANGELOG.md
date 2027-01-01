@@ -19,6 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Home Rec now uses Sparkle 2.11.2 to install its updates. It includes security fixes made since the version used before. You update Home Rec the same way as always.
 
+### Capture menu and accessibility
+
+- The microphone menu remembers a disconnected device’s name. The window tells you when it’s unavailable.
+- The ••• menu opens under its button, including when opened from the keyboard or VoiceOver.
+- During a recording, VoiceOver can read whether sound is reaching the recorder in the window and menu bar popover.
+
 ## [1.3.1] - 2027-01-01
 
 ### Recording fixes
