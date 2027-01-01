@@ -121,10 +121,10 @@ contract, and the compiler believes the annotations. On Xcode 16.4 that file
 still drew a warning; on the pinned 26.x it draws none. **So this check reports
 the riskiest file in the app clean, and flipping the mode would make it look
 verified.** The race is now fixed under a Thread Sanitizer test that exercises
-the real capture manager (`ScreenCaptureAudioManagerTests`): the state is
-confined to `audioQueue`. That confinement is invisible to the compiler — the
-properties are `nonisolated(unsafe)` — so **that test, not a clean build, is
-what checks it**, in Swift 5 or 6 mode alike.
+the real capture manager (`ScreenCaptureAudioManagerTests`): the state is in
+each recording's `CaptureReceiver`, confined to `audioQueue`. That confinement
+is invisible to the compiler — the class is `@unchecked Sendable` — so **that
+test, not a clean build, is what checks it**, in Swift 5 or 6 mode alike.
 
 And a local probe saying `SWIFT_VERSION=6` builds proves nothing about the CI
 toolchain — see above.
@@ -206,6 +206,17 @@ below. A Debug build cannot answer it.
 - [ ] **Per-app** — play audio in the selected app *and* another app
       simultaneously; the file contains **only** the selected one
 - [ ] **Microphone** — record; correct pitch and speed
+- [ ] **Two recordings right after each other (BL-186c)** — on macOS 26 **and**
+      macOS 15. Play a video of someone counting aloud, or count aloud yourself
+      for the microphone. Record about 5 seconds, stop, and press record again
+      at once for another 5; note the number you heard as you pressed it. Do it
+      from **All System Audio**, from one app and from a microphone. All six
+      files have sound from the start to the end, and no second file starts with
+      a number from before you pressed record again.
+      *Why by hand:* each recording has a receiver of its own, and if macOS did
+      not find it, the file would be silent. The suite connects the receiver to a
+      real stream and hands it buffers itself; it does not reach macOS delivering
+      the sound, or the setup that needs the permission to record.
 - [ ] **Microphone at 44.1 kHz** — the *sample-rate* path. BL-150 fixed the
       channel path and explicitly did not cover this one, and 44.1 kHz is the
       likely majority configuration for the hardware this app targets.

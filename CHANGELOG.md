@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Recording fixes
 
 - If a recording takes unusually long to save, Home Rec now says so and tells you that you can quit. Before, it could stay on **Stopping…** or, after a failed recording, on **Starting…** until you quit.
+- Each recording now receives its sound separately. If some sound from one recording arrives late, it can't end up in the next one. This is a precaution: we know of no recording where it happened.
 
 ## [1.3.1] - 2027-01-01
 
