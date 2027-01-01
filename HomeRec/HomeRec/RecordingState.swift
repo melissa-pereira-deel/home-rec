@@ -30,6 +30,19 @@ enum WriteFailure: Error, Equatable {
     }
 }
 
+/// A take ended without one frame of sound in its file, whatever the format
+/// (BL-186d). Thrown instead of any other error, so that nobody downstream
+/// mistakes the file for a recording.
+///
+/// Silence is not this: zeros are sound that was captured.
+nonisolated struct NoAudioCaptured: Error, Equatable, LocalizedError {
+    /// Why nothing could be written, if that is the reason. The file is then
+    /// left where it is.
+    var writeFailure: WriteFailure?
+
+    var errorDescription: String? { "No audio was captured for this recording" }
+}
+
 /// A recoverable failure surfaced to the user during recording.
 enum RecorderError: Error, Equatable, Sendable {
     case startFailed(String)
@@ -50,6 +63,9 @@ enum RecorderError: Error, Equatable, Sendable {
     case microphoneDenied
     case stopFailed(String)
     case incompleteTake
+    /// The take was stopped before any sound reached it, so there is no
+    /// recording (BL-186d).
+    case noAudioCaptured
     /// A start arrived while the previous take still owned its output file.
     ///
     /// Distinct from `.startFailed` because nothing is wrong and no diagnosis
@@ -79,6 +95,8 @@ enum RecorderError: Error, Equatable, Sendable {
             return "WAV data chunk reached its 4 GiB maximum"
         case .incompleteTake:
             return "M4A writer closed with buffers still pending"
+        case .noAudioCaptured:
+            return "the take closed without a single frame"
         case .stillFinishing:
             return "the previous take still owns its output file"
         case .sourceUnavailable(let error):
@@ -111,6 +129,8 @@ enum RecorderError: Error, Equatable, Sendable {
             return "Home Rec couldn't finish saving the recording. Check your save folder for the audio captured so far."
         case .incompleteTake:
             return "The M4A recording was saved in your save folder, but some audio at the end could not be written."
+        case .noAudioCaptured:
+            return "No audio was captured for this recording. Check that audio was playing, then record again."
         case .streamFailed:
             return "Recording stopped unexpectedly. This usually means Screen Recording permission was turned off, or another app took over audio capture."
         case .writeFailed:
@@ -149,7 +169,7 @@ enum RecorderError: Error, Equatable, Sendable {
             return .openSettings
         case .outputCreationFailed, .saveLocationUnavailable:
             return .chooseFolder
-        case .stopFailed, .incompleteTake, .diskFull, .sizeLimitReached:
+        case .stopFailed, .incompleteTake, .noAudioCaptured, .diskFull, .sizeLimitReached:
             return nil
         case .writeFailed:
             // No `.tryAgain`: whatever stopped the write — a full disk, a

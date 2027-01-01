@@ -92,7 +92,8 @@ nonisolated final class FLACEncoder: AudioFileEncoder {
         createdFile = RecordingDrag(createdAt: url)
     }
 
-    func writeBuffer(_ buffer: AVAudioPCMBuffer) throws {
+    @discardableResult
+    func writeBuffer(_ buffer: AVAudioPCMBuffer) throws -> AVAudioFrameCount {
         guard let file else { throw FLACEncoderError.notOpen }
 
         // CRASH GUARD, not defensive style. `AVAudioFile.write` is unsafe on a
@@ -110,6 +111,7 @@ nonisolated final class FLACEncoder: AudioFileEncoder {
 
         try file.write(from: buffer)
         framesWritten += buffer.frameLength
+        return buffer.frameLength
     }
 
     func finalize() throws {

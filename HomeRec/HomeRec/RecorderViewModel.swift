@@ -39,6 +39,9 @@ class RecorderViewModel: ObservableObject {
     @Published var lastRecordingURL: URL?
     /// Only a successfully finalized take may be dragged into another app.
     @Published private var completedRecording: RecordingDrag?
+    /// The last recording from before the open take, to go back to if that
+    /// take turns out to hold no sound (BL-186d).
+    private var previousRecording: (url: URL?, drag: RecordingDrag?)
     @Published var permissionStatus: PermissionStatus = .notDetermined
     @Published var waveformSamples: [Float] = Array(repeating: 0, count: 200)
     /// Publish the effective folder and preference together. A disconnected
@@ -625,6 +628,7 @@ class RecorderViewModel: ObservableObject {
             }
             // Start recording in the selected format (captured here, at start).
             let fileURL = try await controller.startRecording(format: selectedFormat)
+            previousRecording = (lastRecordingURL, completedRecording)
             lastRecordingURL = fileURL
             // Cleared only once a new take really exists. A start that fails
             // before this leaves the previous take shown, and still draggable.
@@ -720,9 +724,13 @@ class RecorderViewModel: ObservableObject {
         // The controller releases the session as part of stopRecording().
         let file = controller.recordingFile
         let outcome: RecordingState
+        var isEmpty = false
         do {
             try await controller.stopRecording()
             outcome = pendingFailure.map { .error($0) } ?? .idle
+        } catch let empty as NoAudioCaptured {
+            isEmpty = true
+            outcome = .error(empty.writeFailure?.recorderError ?? pendingFailure ?? .noAudioCaptured)
         } catch let failure as WriteFailure {
             outcome = .error(failure.recorderError)
         } catch {
@@ -731,7 +739,11 @@ class RecorderViewModel: ObservableObject {
         }
         pendingFailure = nil
         // Persist before announcing the safe transition to Sparkle.
-        rememberClosedTake(file, mayDrag: outcome == .idle)
+        if isEmpty {
+            returnToPreviousRecording()
+        } else {
+            rememberClosedTake(file, mayDrag: outcome == .idle)
+        }
         closeDidEnd()
         transition(to: outcome)
     }
@@ -817,6 +829,14 @@ class RecorderViewModel: ObservableObject {
     }
 
     private var mayChangeLastRecording: Bool { state.allowsCaptureSourceChange && !isFinishingFailedTake }
+
+    /// The take that just closed got no sound, so it is not the last recording:
+    /// the one before it still is. That one is still in the store as well,
+    /// where only a take that is remembered replaces it.
+    private func returnToPreviousRecording() {
+        lastRecordingURL = previousRecording.url
+        completedRecording = previousRecording.drag
+    }
 
     /// Show and save the take whose file has just closed. It replaces the one
     /// before it even if it has gone, so that one can never come back over it.
@@ -1168,14 +1188,23 @@ class RecorderViewModel: ObservableObject {
         failureTeardown = Task { [weak self] in
             guard let self else { return }
             let outcome: RecorderError
+            var isEmpty = false
             do {
                 try await controller.finalizeAfterFailure()
+                outcome = failure
+            } catch is NoAudioCaptured {
+                // Why the take ended is the news, not that it was empty.
+                isEmpty = true
                 outcome = failure
             } catch {
                 Log.recorder.error("Could not finalize the failed take: \(error.localizedDescription, privacy: .public)")
                 outcome = Self.recordingCloseError(error)
             }
-            rememberClosedTake(file, mayDrag: false)
+            if isEmpty {
+                returnToPreviousRecording()
+            } else {
+                rememberClosedTake(file, mayDrag: false)
+            }
             closeDidEnd()
             // A user retry may already be waiting in .starting. Its state
             // belongs to the next take, so only update the error still shown.

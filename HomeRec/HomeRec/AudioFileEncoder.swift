@@ -43,7 +43,10 @@ nonisolated protocol AudioFileEncoder: AnyObject {
     func createFile(at url: URL, sampleRate: Double, channels: Int) throws
 
     /// Encode one buffer of captured audio. Input is non-interleaved Float32 PCM.
-    func writeBuffer(_ buffer: AVAudioPCMBuffer) throws
+    /// - Returns: the frames taken. 0 for a buffer that was passed over, which
+    ///   is not an error: a take of nothing else has no sound in it (BL-186d).
+    @discardableResult
+    func writeBuffer(_ buffer: AVAudioPCMBuffer) throws -> AVAudioFrameCount
 
     /// Flush and close the file, writing any authoritative trailer/header.
     func finalize() throws

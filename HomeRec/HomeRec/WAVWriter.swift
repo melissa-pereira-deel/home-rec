@@ -180,7 +180,8 @@ nonisolated class WAVWriter: AudioFileEncoder {
     /// Write audio buffer to file
     /// - Parameter buffer: AVAudioPCMBuffer containing audio data
     /// - Throws: WAVWriterError if write fails
-    func writeBuffer(_ buffer: AVAudioPCMBuffer) throws {
+    @discardableResult
+    func writeBuffer(_ buffer: AVAudioPCMBuffer) throws -> AVAudioFrameCount {
         guard let fileHandle = fileHandle else {
             throw WAVWriterError.fileNotOpen
         }
@@ -259,6 +260,7 @@ nonisolated class WAVWriter: AudioFileEncoder {
             buffersSinceHeaderUpdate = 0
             updateHeaderInPlace()
         }
+        return buffer.frameLength
     }
 
     /// Overwrite the 44-byte header with the current data size, then seek back to

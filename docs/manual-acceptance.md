@@ -217,6 +217,15 @@ below. A Debug build cannot answer it.
       not find it, the file would be silent. The suite connects the receiver to a
       real stream and hands it buffers itself; it does not reach macOS delivering
       the sound, or the setup that needs the permission to record.
+- [ ] **A recording that gets no sound (BL-186d)** — make a recording with sound,
+      then press record and stop as fast as you can, a few times in each format.
+      Each time either a short recording is saved and plays, or Home Rec says "No
+      audio was captured for this recording", no new file is in the folder, and
+      the recording before it is still shown and drags. Then record 10 seconds
+      with nothing playing: note whether macOS sends silence, which is kept, or
+      nothing, which is reported.
+      *Why by hand:* the suite decides itself whether sound arrives. When macOS
+      sends the first of it, and whether it sends silence, only a real capture shows.
 - [ ] **Microphone at 44.1 kHz** — the *sample-rate* path. BL-150 fixed the
       channel path and explicitly did not cover this one, and 44.1 kHz is the
       likely majority configuration for the hardware this app targets.
