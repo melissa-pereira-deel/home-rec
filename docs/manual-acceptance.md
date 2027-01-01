@@ -646,6 +646,91 @@ SHA-256 of the preserved DMG used for acceptance. Use lowercase hexadecimal.
 - Tested DMG SHA-256: `PRESERVED_DMG_DIGEST`
 ```
 
+## v1.3.1 — signed install, update, real USB stick and display, 2027-01-01
+
+- Tested source commit: `b25e9d93ce905e84d0dcd67b24cdb4d904ce36ca`
+- Tested DMG SHA-256: `3e6c61c7a194a1223e6650e77bb5edd597384220913c4072b26908d49237564d`
+
+On Apple silicon with macOS 26.6.2, with a person at the machine. The update and
+install checks used the preserved 2,990,860-byte DMG. **The drive and display
+checks ran earlier the same day on Home Rec Preview**, a local build of the same
+branch, not on the signed app: at `977662a` unless noted, and at `e63d5eb` for
+the two repeats. `977662a` to `e63d5eb` adds the display fix and its tests;
+`e63d5eb` to the tested source changes only the date in `CHANGELOG.md`.
+
+### Passed — mechanically
+
+- 525 unit tests passed at `e63d5eb`. One, the signed microphone entitlement, is
+  skipped in unsigned builds; the entitlement was read from the signed app
+  instead. Thread Sanitizer: no reports, at `5960ef3`.
+- App and DMG notarization **Accepted**; stapled tickets and the checksum file
+  valid. The app inside is accepted by Gatekeeper (Notarized Developer ID),
+  passes strict deep verification, is universal, and carries the hardened
+  runtime and audio input. 1.3.1 (10301), minimum macOS 15.0, production feed.
+- After the update, the app was identical to the one in the DMG. After the
+  direct install, its code hash was the same too.
+
+### Passed — by a person at the machine
+
+**The update from 1.3.0.** N was the published 1.3.0 with only its feed changed
+to `127.0.0.1:8765`, signed again with the same Developer ID, in a subfolder of
+`/Applications`. Automatic updates were turned off for the run and back on after.
+
+- **Tamper check.** One letter in the middle of `edSignature` changed, still 64
+  bytes. The whole file was served (2,990,860 bytes) before Sparkle refused it
+  with "The update is improperly signed and could not be validated." N stayed
+  at 1.3.0.
+- With the right signature it updated, quit and reopened by itself as 1.3.1 at
+  the same path and under the same name. Screen Recording **survived**: a 25.58 s
+  take with no prompt and no gaps.
+- **Check for Updates…** was greyed with its explanation while recording, and
+  enabled again after Stop.
+
+**Opened from inside the DMG**, marked as downloaded: the running path contained
+`/AppTranslocation/`, the window showed **Move to Applications**, and the update
+row was greyed.
+
+**Installed in `/Applications`** by dragging, over 1.3.0: a 12.24 s take with no
+prompt and no gaps. Against the live feed, 1.3.1 says it is the newest version.
+Repeated clicks kept to one window.
+
+**A physical USB stick formatted as exFAT**, on Home Rec Preview:
+
+- WAV 92.96 s, FLAC 52.26 s and M4A 50.78 s match the clock. Each kept its
+  filename, dragged, and opened with **Show in Finder**. The stick ejected with
+  the app open, and again after an M4A of 0.8 s. A WAV at `e63d5eb` was recorded
+  and played, and the stick ejected.
+- The filename went and came back with the stick: with the window open, with the
+  popover open, across a quit and reopen, and with Screen Recording turned off
+  and on again.
+- Pulled out during an M4A take: one message, no crash, and the next take
+  recorded to the Desktop.
+
+**The display.** ⚠️ **Failed at `977662a`:** macOS ended the capture when the
+display went to sleep, and a take of over 3 minutes stopped at 15.08 s. Home Rec
+now keeps the display on while it records. At `e63d5eb`, with the timer at 1
+minute and nobody at the Mac:
+
+- Playing without recording, the display turned off after about a minute, so the
+  check can fail.
+- During a take it stayed on for three and a half minutes. The WAV is 211.82 s
+  against 211.84 s in the log, with no gaps around the minute of silence.
+- It turned off again about a minute after Stop.
+
+### Not run
+
+- An update check started before a recording (the third interlock check). The
+  updater code is unchanged since 1.3.0.
+- The app opened from a DMG without the download mark, and the exact words of
+  the greyed row's explanation.
+- Recording on macOS 15, Intel hardware, the microphone and other inputs, a
+  fresh permission reset, and VoiceOver.
+- The display turned off by hand, the lid closed, or the screen locked during a
+  take. The first two can still end it, and the release notes say so. That the
+  screen saver and the automatic lock stay away was not watched.
+- What was left on the stick of the take it was pulled out of. The last take to
+  the stick was heard, not measured.
+
 ## v1.3.0 — signed install, update and recording, 2026-12-20
 
 - Tested source commit: `5efa73254373a0ca54be82de79dc35d38c10edae`
