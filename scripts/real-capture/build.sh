@@ -23,7 +23,7 @@ for name in \
   AudioCapturing AudioFileWriting AudioRecorder ScreenCaptureAudioManager \
   AudioSource AudioSourceManager AudioCapableProcesses InputDeviceEnumerator \
   AudioSampleConverter AudioFormatNormalizer WaveformDownsampler \
-  AudioFormat AudioFileEncoder AudioFileRecovery RecoveredRecordingsStore WAVWriter M4AEncoder FLACEncoder \
+  AudioFormat AudioFileEncoder AudioFileRecovery RecordingRepair RecoveredRecordingsStore WAVWriter M4AEncoder FLACEncoder \
   SaveLocationProviding SavedFileCheck DiskSpace Log
 do
   files+=("$app/$name.swift")

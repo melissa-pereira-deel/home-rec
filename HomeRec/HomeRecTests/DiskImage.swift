@@ -9,6 +9,7 @@
 
 import Foundation
 import Testing
+@testable import HomeRec
 
 /// A mounted disk image, hidden from Finder and backed by a growing file that
 /// takes a few megabytes. Use `withVolume`, which always unmounts and deletes.
@@ -94,6 +95,31 @@ struct DiskImage {
             guard errno == ENOSPC else { throw Failure(description: "filling stopped with errno \(errno)") }
         }
         fsync(descriptor)
+        return filler
+    }
+
+    /// Takes free bytes until about `bytes` are left, as a recording would see
+    /// it. Reserves them without writing, so this is quick and stays small.
+    @discardableResult
+    func leaveFree(_ bytes: Int) throws -> URL {
+        sync()
+        let filler = volume.appendingPathComponent("filler-\(UUID().uuidString)")
+        guard let free = DiskSpace.availableBytes(at: filler), free > bytes else {
+            throw Failure(description: "there is less than that already")
+        }
+        let descriptor = open(filler.path, O_CREAT | O_WRONLY | O_EXCL, 0o600)
+        guard descriptor >= 0 else { throw Failure(description: "could not create the filler") }
+        defer { close(descriptor) }
+        let size = free - Int64(bytes)
+        var space = fstore_t(fst_flags: UInt32(F_ALLOCATEALL), fst_posmode: F_PEOFPOSMODE,
+                             fst_offset: 0, fst_length: size, fst_bytesalloc: 0)
+        guard fcntl(descriptor, F_PREALLOCATE, &space) == 0, ftruncate(descriptor, size) == 0 else {
+            throw Failure(description: "reserving stopped with errno \(errno)")
+        }
+        fsync(descriptor)
+        guard let left = DiskSpace.availableBytes(at: filler), abs(left - Int64(bytes)) < 1 << 20 else {
+            throw Failure(description: "the free space did not follow")
+        }
         return filler
     }
 
