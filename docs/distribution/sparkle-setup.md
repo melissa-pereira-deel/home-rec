@@ -7,6 +7,17 @@ Manager. `Package.resolved` is committed on purpose: it is the only record of
 which version of the updater a given release shipped with, and the updater is
 the one component that can replace the app on someone's disk.
 
+The project asks for one exact version, not a range. With a range, "Update to
+Latest Package Versions" in Xcode could change the updater while somebody was
+doing something else. To move to a new version, change the number in the project,
+then compare the SHA-256 of the downloaded zip with the `checksum` in Sparkle's
+`Package.swift` at that tag and with the digest on its GitHub release.
+`InfoPlistTests` checks the version inside the built app.
+
+A fault in a new Sparkle shows only at the update **after** the release that
+ships it, because the old Sparkle installs that release. So rehearse both
+updates: into the new version, and out of it.
+
 ---
 
 ## One-time setup
@@ -139,7 +150,12 @@ dangerous: that is when the file is being finalized.
 
 ## Testing an update end-to-end
 
-The only meaningful test is a real one, and it cannot be faked locally:
+Before publishing, rehearse it against a feed on this Mac, which offers nothing
+to anyone: `scripts/staging-feed.sh`, with the steps under "N → N+1" in
+`docs/manual-acceptance.md`. Found after publishing, a broken updater has
+already reached people, and no update can repair it for them.
+
+After publishing, do it once more against the real feed:
 
 1. Install version N-1 from its DMG into `/Applications`.
 2. Publish version N through the steps above.
