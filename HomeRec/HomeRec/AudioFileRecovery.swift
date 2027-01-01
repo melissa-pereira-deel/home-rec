@@ -286,7 +286,15 @@ extension FLACEncoder: AudioFileRecovering {
         // AVAudioFile reserves the STREAMINFO region up front and fills it only in
         // close(). Everything after it — including VORBIS_COMMENT — is already
         // correct, which is why patching these 38 bytes is a complete repair.
-        return head[streamInfoRange].allSatisfy { $0 == 0 }
+        if head[streamInfoRange].allSatisfy({ $0 == 0 }) { return true }
+
+        // On a full drive, close() can write everything but the length, and
+        // players show 0:00. Other programs write such files on purpose, so the
+        // block size, rate and depth must be the ones the repair would stamp.
+        var ours = head
+        patchStreamInfo(&ours, totalSamples: 0)
+        guard ours[4..<12] == head[4..<12], ours[18..<26] == head[18..<26] else { return false }
+        return try isRepairable(at: url)
     }
 
     /// Audio begins after the metadata blocks. Below that there is no encoded
@@ -374,15 +382,23 @@ extension FLACEncoder: AudioFileRecovering {
         }
         defer { try? FileManager.default.removeItem(at: temp) }
         do {
+            let hadBlankHeader = bytes[streamInfoRange].allSatisfy { $0 == 0 }
             // Pass 1: a valid header with an unknown length — enough to decode.
             patchStreamInfo(&bytes, totalSamples: 0)
             try bytes.write(to: temp, options: .atomic)
 
-            // Pass 2: stamp the real length. If counting fails the pass-1 file is
-            // still valid and playable, so this can degrade without losing audio.
+            // Pass 2: stamp the real length. Only a blank crash header benefits
+            // from pass 1 alone. A full disk may have left less than one frame,
+            // in which case another unknown-length header would repair nothing.
             if let frames = countFrames(at: temp) {
                 patchStreamInfo(&bytes, totalSamples: frames)
-                try bytes.write(to: temp, options: .atomic)
+                // In place: a second copy may not fit on a drive that filled up.
+                let handle = try FileHandle(forWritingTo: temp)
+                defer { try? handle.close() }
+                try handle.write(contentsOf: bytes.prefix(streamInfoRange.upperBound))
+                try handle.synchronize()
+            } else if !hadBlankHeader {
+                throw AudioFileRecoveryError.repairFailed
             }
         } catch {
             throw AudioFileRecoveryError.repairFailed

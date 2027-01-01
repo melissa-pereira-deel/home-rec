@@ -17,6 +17,7 @@ struct DiskImage {
         case exFAT = "ExFAT"
         case fat32 = "MS-DOS FAT32"
         case hfsPlus = "HFS+"
+        case apfs = "APFS"
 
         var testDescription: String { rawValue }
     }
@@ -36,7 +37,10 @@ struct DiskImage {
     /// Mounts a new volume for `body`, and removes every trace of it whether
     /// `body` returns or throws.
     @MainActor
-    static func withVolume(_ fileSystem: FileSystem, _ body: @MainActor (DiskImage) async throws -> Void) async throws {
+    /// - Parameter megabytes: over the 100 a recording needs before it may start.
+    static func withVolume(
+        _ fileSystem: FileSystem, megabytes: Int = 600, _ body: @MainActor (DiskImage) async throws -> Void
+    ) async throws {
         let folder = FileManager.default.temporaryDirectory
             .appendingPathComponent("DiskImage-\(UUID().uuidString)", isDirectory: true)
         let volume = folder.appendingPathComponent("volume", isDirectory: true)
@@ -45,8 +49,7 @@ struct DiskImage {
 
         let result: Result<Void, any Error>
         do {
-            // Over the 100 MB a recording needs before it may start.
-            try await hdiutil("create", "-size", "600m", "-type", "SPARSE", "-fs", fileSystem.rawValue,
+            try await hdiutil("create", "-size", "\(megabytes)m", "-type", "SPARSE", "-fs", fileSystem.rawValue,
                               "-volname", "HomeRecTest", disk.image.path)
             try await disk.attach()
             result = .success(try await body(disk))
@@ -76,6 +79,30 @@ struct DiskImage {
             try await Task.sleep(for: .seconds(1))
         }
         try await Self.hdiutil("detach", volume.path)
+    }
+
+    /// Takes every free byte, and returns the file that holds them.
+    func fill() throws -> URL {
+        let filler = volume.appendingPathComponent("filler")
+        let descriptor = open(filler.path, O_CREAT | O_WRONLY | O_EXCL, 0o600)
+        guard descriptor >= 0 else { throw Failure(description: "could not create the filler") }
+        defer { close(descriptor) }
+        // Smaller and smaller, because a write that doesn't fit takes nothing.
+        for size in [1 << 20, 1 << 16, 1 << 12, 512] {
+            let chunk = [UInt8](repeating: 0xA5, count: size)
+            while write(descriptor, chunk, size) > 0 {}
+            guard errno == ENOSPC else { throw Failure(description: "filling stopped with errno \(errno)") }
+        }
+        fsync(descriptor)
+        return filler
+    }
+
+    /// The nearest a test gets to pulling the drive out: the volume goes at
+    /// once, whatever is open on it. The folder it was mounted at stays.
+    func pullOut() async throws {
+        try await Self.hdiutil("detach", "-force", volume.path)
+        guard !isMounted else { throw Failure(description: "the volume is still mounted") }
+        try FileManager.default.createDirectory(at: volume, withIntermediateDirectories: true)
     }
 
     private var isMounted: Bool {

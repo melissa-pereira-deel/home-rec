@@ -148,6 +148,22 @@ if [[ "$BUNDLE_VERSION" != "$VERSION" || ! "$BUILD_VERSION" =~ ^[0-9]+$ ||
   exit 1
 fi
 
+# Sparkle and the fonts ask for their licences to go with every copy (BL-194).
+# Sparkle's is compared with the version this build resolved, because an update
+# can change it.
+echo "==> Checking the licence texts…"
+for name in LICENSE NOTICE; do
+  if ! cmp -s "$name" "$APP/Contents/Resources/$name"; then
+    echo "error: $name is missing from the app, or is not the repository's." >&2
+    exit 1
+  fi
+done
+SPARKLE_LICENSE="$DERIVED_DIR/SourcePackages/checkouts/Sparkle/LICENSE"
+if ! grep -q Copyright "$SPARKLE_LICENSE" || [[ "$(<NOTICE)" != *"$(<"$SPARKLE_LICENSE")"* ]]; then
+  echo "error: NOTICE does not contain the licence of the Sparkle in this build." >&2
+  exit 1
+fi
+
 echo "==> Verifying signature…"
 codesign --verify --deep --strict --verbose=2 "$APP"
 

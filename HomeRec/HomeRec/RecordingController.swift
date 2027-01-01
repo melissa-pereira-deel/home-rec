@@ -26,6 +26,11 @@ class RecordingController: RecordingControlling {
 
     private var session: RecordingSession?
 
+    /// Asks macOS to keep the display on, and returns what ends that.
+    private let beginDisplayOn: @MainActor () -> (@MainActor () -> Void)
+    /// Non-nil only while a take is being captured.
+    private var endDisplayOn: (@MainActor () -> Void)?
+
     /// Callback for waveform visualization data
     var onWaveformData: (@MainActor ([Float]) -> Void)?
 
@@ -41,12 +46,42 @@ class RecordingController: RecordingControlling {
         captureManager: AudioCapturing? = nil,
         audioRecorder: AudioFileWriting? = nil,
         saveLocation: SaveLocationProviding? = nil,
-        audioSource: AudioSourceProviding? = nil
+        audioSource: AudioSourceProviding? = nil,
+        keepDisplayOn: @escaping @MainActor () -> (@MainActor () -> Void) = { RecordingController.keepDisplayOn() }
     ) {
         self.captureManager = captureManager ?? ScreenCaptureAudioManager()
         self.audioRecorder = audioRecorder ?? AudioRecorder()
         self.saveLocation = saveLocation ?? SaveLocationManager()
         self.audioSource = audioSource ?? AudioSourceManager()
+        self.beginDisplayOn = keepDisplayOn
+    }
+
+    // MARK: - The display
+
+    /// macOS shows this to whoever asks what keeps the display on
+    /// (`pmset -g assertions`).
+    nonisolated static let recordingReason = "Recording audio"
+
+    /// Keeps the display from going to sleep by itself, and App Nap from slowing
+    /// the app down, until the returned closure is called.
+    ///
+    /// The display, because every capture needs one, also of sound alone: when
+    /// it sleeps, macOS ends the stream with "no displays or windows to capture"
+    /// and the take is cut there (BL-196). This doesn't help when somebody turns
+    /// the display off or closes the lid.
+    static func keepDisplayOn(reason: String = recordingReason) -> (@MainActor () -> Void) {
+        let token = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiated, .idleDisplaySleepDisabled],
+            reason: reason
+        )
+        return { ProcessInfo.processInfo.endActivity(token) }
+    }
+
+    /// Called first on every way out of a running take, before anything that
+    /// waits: a stop that hangs must not keep the display on for good.
+    private func letDisplaySleep() {
+        endDisplayOn?()
+        endDisplayOn = nil
     }
 
     // MARK: - Public Methods
@@ -104,6 +139,8 @@ class RecordingController: RecordingControlling {
             throw error
         }
 
+        // Only now, so a start that hangs doesn't hold it either.
+        endDisplayOn = beginDisplayOn()
         Log.recorder.info("Recording started")
         return fileURL
     }
@@ -153,6 +190,8 @@ class RecordingController: RecordingControlling {
     /// Stop recording
     /// - Throws: Error if stop fails
     func stopRecording() async throws {
+        letDisplaySleep()
+
         // Stop capturing audio.
         //
         // Latched rather than rethrown for the same reason as the finalize below,
@@ -230,6 +269,7 @@ class RecordingController: RecordingControlling {
     /// stopped, so capture teardown is best-effort; finalizing the recorder
     /// preserves the audio captured before the failure as a playable file.
     func finalizeAfterFailure() async throws {
+        letDisplaySleep()
         try? await captureManager.stopCapture()
         await captureManager.cleanup()
         defer {
@@ -289,6 +329,7 @@ class RecordingController: RecordingControlling {
     /// Isolating also means the `Task` below starts from the main actor instead
     /// of hopping onto it with a non-Sendable value in hand.
     isolated deinit {
+        endDisplayOn?()
         // Capture managers directly to avoid referencing self inside the Task closure
         let captureManager = captureManager
         let audioRecorder = audioRecorder

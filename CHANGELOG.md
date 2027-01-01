@@ -7,10 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.1] - 2027-01-01
+
 ### Recording fixes
 
 - Home Rec now records to exFAT and FAT32 drives, common on USB sticks. Before, it said there wasn't enough free space, even on an empty drive. The finished recording keeps its filename, drag and **Show in Finder**.
 - Home Rec remembers your last recording after you unplug its drive and plug it back in, even if you reopened the app in between.
+- If a drive fills up during a FLAC recording, **Recover Recordings** now offers the part that was saved, once you free up some space. Before, the file showed a length of 0:00.
+- Home Rec now keeps the display on while it records. Before, a recording stopped when the display went to sleep, for example after 10 minutes without touching the Mac. Turning the display off yourself or closing the lid can still end the recording. While you record, the Mac also doesn't start its screen saver or lock by itself.
+
+### Licences
+
+- The app now includes the licence texts for its fonts and for Sparkle, which installs updates.
 
 ## [1.3.0] - 2026-12-20
 
