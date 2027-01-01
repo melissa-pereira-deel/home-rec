@@ -22,6 +22,13 @@ struct RecordingSessionTests {
         try FileManager.default.copyItem(at: live, to: url)
     }
 
+    /// Only a header, as a take has before its first sound. Recovery lists it too.
+    private func writeEmptyWAV(at url: URL) throws {
+        let writer = WAVWriter()
+        try writer.createFile(at: url, sampleRate: 48_000, channels: 2)
+        try writer.finalize()
+    }
+
     @MainActor
     private final class Fixture {
         let directory: URL
@@ -273,7 +280,8 @@ struct RecordingSessionTests {
         f.writer.onStart = { url in
             #expect(f.controller.recordingURL == url)
             #expect(!FileManager.default.fileExists(atPath: url.path))
-            try writeInterruptedWAV(at: url)
+            // No sound in it: a file with sound would stay (BL-199).
+            try writeEmptyWAV(at: url)
         }
         switch stage {
         case "creation": f.writer.startError = InjectedFailure()

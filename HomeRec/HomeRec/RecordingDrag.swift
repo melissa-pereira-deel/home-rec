@@ -122,6 +122,10 @@ nonisolated struct RecordingDrag: Codable, Equatable, Sendable {
     /// Call once the encoder has closed the file, away from the main actor.
     func fileDidClose() { openTake?.settle() }
 
+    /// The most bytes a file with no sound in it can have: a WAV header. FLAC
+    /// leaves 42 and M4A none.
+    static let emptyFileLimit = 44
+
     /// Only clean up our own unfinished file. Never recursively remove a directory.
     /// - Parameter limit: the most bytes the file may have. A larger one is left.
     /// - Returns: whether the file was removed.

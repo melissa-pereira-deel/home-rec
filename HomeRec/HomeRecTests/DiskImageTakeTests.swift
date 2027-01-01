@@ -244,7 +244,7 @@ struct DiskImageTakeTests {
                 }
                 // Required, because starting again waits for this and would hang.
                 try #require(app.viewModel.allowsProcessTermination, "the take never finished closing")
-                #expect(messages.count == 1 && couldNotSave.contains(messages[0]), "\(messages)")
+                #expect(messages == [RecorderError.driveDisconnected("").message])
 
                 // To the Mac's own disk while the drive is away, then to the drive.
                 let elsewhere = FileManager.default.temporaryDirectory
@@ -266,7 +266,7 @@ struct DiskImageTakeTests {
                 await waitUntil("Stop to end", timeout: .seconds(30)) { app.viewModel.allowsProcessTermination }
                 try #require(app.viewModel.allowsProcessTermination, "Stop never ended")
                 await stop.value
-                #expect(messages.count == 1 && couldNotSave.contains(messages[0]), "after Stop: \(messages)")
+                #expect(messages == [RecorderError.driveDisconnected("").message], "after Stop")
             }
         }
     }

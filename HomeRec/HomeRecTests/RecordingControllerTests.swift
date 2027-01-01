@@ -300,12 +300,11 @@ struct RecordingControllerTests {
         }
     }
 
-    @Test("No audio can reach the encoder when the start throws")
+    /// Only that Home Rec itself puts nothing in the file. The stand-in sends
+    /// no sound of its own accord, so this can't tell whether macOS does before
+    /// a start fails: `FailedStartSoundTests` covers what happens then.
+    @Test("Home Rec itself puts nothing in the file of a start that throws")
     func noAudioIsCapturedOnAFailedStart() async throws {
-        // The precondition the unconditional delete rests on. If capture ever
-        // begins delivering before `startCapture()` throws, this fails — and the
-        // delete has to become conditional rather than silently discarding a
-        // real take.
         let recorder = MockAudioFileWriting()
         let capture = MockAudioCapturing()
         capture.startCaptureError = StageFailure(stage: "start")

@@ -226,6 +226,21 @@ below. A Debug build cannot answer it.
       nothing, which is reported.
       *Why by hand:* the suite decides itself whether sound arrives. When macOS
       sends the first of it, and whether it sends silence, only a real capture shows.
+- [ ] **A start that hangs, and the Mac asleep meanwhile (BL-199)** — first the
+      ordinary case: record from **All System Audio**, from one app and from a
+      microphone; each starts as fast as before. Then, if macOS shows a Screen
+      Recording request after you pressed record, leave it open: after 30 seconds
+      the window and the menu bar popover say "Home Rec can't start recording
+      right now", the record button is off, and VoiceOver reads it once. Answer
+      the request: no recording begins, Home Rec says it couldn't start, and the
+      next press records. Once more, but quit while the message shows: the save
+      folder has no new file, or one that plays, and **Recover Recordings** has
+      nothing new. If there is a hang to try it on, put the Mac to sleep
+      for a few minutes within the 30 seconds: the message doesn't show at once
+      on waking.
+      *Why by hand:* the suite holds the start itself, with a clock of its own.
+      Whether macOS keeps a start waiting while its request is open, how the two
+      look together, and what real sleep does to the wait only show on a Mac.
 - [ ] **Microphone at 44.1 kHz** — the *sample-rate* path. BL-150 fixed the
       channel path and explicitly did not cover this one, and 44.1 kHz is the
       likely majority configuration for the hardware this app targets.

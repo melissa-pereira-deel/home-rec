@@ -26,37 +26,46 @@ struct EmptyTakeTests {
 
     /// The app from its view model down to the disk. Only the sound is fake.
     @MainActor
-    private final class App {
+    final class App {
         let folder: URL
         let defaults: UserDefaults
         let capture = MockAudioCapturing()
+        let source: MockAudioSourceProviding
+        let location: MockSaveLocationProviding
+        let permissions = MockPermissionProviding(.granted)
         let pollClock = ManualPollClock()
         let recorder: AudioRecorder
         let controller: RecordingController
         let viewModel: RecorderViewModel
         private(set) var messages: [String] = []
+        /// What VoiceOver was given to say.
+        private(set) var spoken: [String] = []
         private var subscription: AnyCancellable?
         private let domain = "EmptyTakeTests-\(UUID().uuidString)"
 
-        init(encoder: @escaping (AudioFormat) throws -> any AudioFileEncoder = { try $0.makeEncoder() }) throws {
+        init(source selected: AudioSource = .systemAll, files: SavedFileCheck = SavedFileCheck(),
+             encoder: @escaping (AudioFormat) throws -> any AudioFileEncoder = { try $0.makeEncoder() }) throws {
             folder = FileManager.default.temporaryDirectory
                 .appendingPathComponent("EmptyTakeTests-\(UUID().uuidString)", isDirectory: true)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             defaults = try #require(UserDefaults(suiteName: domain))
-            let location = MockSaveLocationProviding(directory: folder)
-            let source = MockAudioSourceProviding()
+            location = MockSaveLocationProviding(directory: folder)
+            source = MockAudioSourceProviding(selectedSource: selected)
             recorder = AudioRecorder(encoderFactory: encoder)
             controller = RecordingController(
                 captureManager: capture, audioRecorder: recorder,
                 saveLocation: location, audioSource: source
             )
+            var say: (String) -> Void = { _ in }
             viewModel = RecorderViewModel(
-                controller: controller, permissions: MockPermissionProviding(.granted),
+                controller: controller, permissions: permissions,
                 clock: ManualClock(), saveLocation: location, audioSource: source,
                 installLocation: MockInstallLocationProviding(), defaults: defaults,
                 notificationCenter: NotificationCenter(), driveNotifications: NotificationCenter(),
-                pollClock: pollClock, lastRecordingStore: LastRecordingStore(defaults: defaults)
+                pollClock: pollClock, lastRecordingStore: LastRecordingStore(defaults: defaults, files: files),
+                announce: { say($0) }
             )
+            say = { [weak self] in self?.spoken.append($0) }
             subscription = viewModel.$errorMessage.sink { [weak self] in if let text = $0 { self?.messages.append(text) } }
         }
 
@@ -160,6 +169,23 @@ struct EmptyTakeTests {
         #expect(Self.nothingCaptured == "\(flac.errorDescription ?? ""). \(flac.recoverySuggestion ?? "").")
     }
 
+    /// The take is just as empty, so that is still the news.
+    @Test("Stop with no sound says so also when ending the capture fails", arguments: AudioFormat.available)
+    func captureCannotStop(format: AudioFormat) async throws {
+        struct CannotStop: Error {}
+        let app = try App()
+        defer { app.remove() }
+        let earlier = try await app.earlierTake()
+        _ = try await app.start(format)
+        app.capture.stopCaptureError = CannotStop()
+        await app.viewModel.stopRecording()
+        #expect(app.messages == [Self.nothingCaptured])
+        #expect(app.viewModel.state == .error(.noAudioCaptured))
+        #expect(app.controller.recordingURL == nil)
+        #expect(try app.files() == [earlier.url.lastPathComponent])
+        app.expectLastRecording(earlier)
+    }
+
     /// The M4A encoder passes over a buffer it cannot convert, without an error.
     /// A count of what was offered to it would call this a recording.
     @Test("Buffers the encoder passed over are not sound")
@@ -227,7 +253,7 @@ struct EmptyTakeTests {
         }
         await app.teardownEnds()
 
-        #expect(app.messages == [RecorderError.writeFailed("").message])
+        #expect(app.messages == [RecorderError.nothingSaved("").message])
         #expect(FileManager.default.fileExists(atPath: url.path))
         app.expectLastRecording(earlier)
     }
@@ -267,7 +293,7 @@ struct EmptyTakeTests {
     private struct CannotClose: Error {}
 
     /// A real WAV whose close is reported as failed.
-    private final class UnclosableWAV: AudioFileEncoder {
+    final class UnclosableWAV: AudioFileEncoder {
         private let wav = WAVWriter()
         var createdFile: RecordingDrag? { wav.createdFile }
         func createFile(at url: URL, sampleRate: Double, channels: Int) throws {

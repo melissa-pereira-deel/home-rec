@@ -198,6 +198,39 @@ struct ScreenCaptureAudioManagerTests {
         #expect(heard.count == 200, "a buffer after cleanup reached the session's callback")
     }
 
+    /// A start that was given up on may be waiting for macOS for good, so this
+    /// can't wait for the capture to stop (BL-199).
+    @Test("Ending delivery keeps what came before it and lets nothing in after, also from a stream set up later",
+          arguments: Sound.allCases)
+    func endDelivery(sound: Sound) async throws {
+        let manager = ScreenCaptureAudioManager()
+        let stream = makeStream()
+        let heard = Heard()
+        let receiver = manager.prepareSession { heard.append($0) }
+        let sample = buffer(channels: sound.channels)
+
+        deliver(sample, times: 200, of: sound.type, to: receiver, from: stream, on: manager)
+        let ending = Task { await manager.endDelivery() }
+        await ending.value
+        #expect(heard.count == 200)
+
+        // The setup it interrupted goes on and connects the receiver.
+        try manager.connect(receiver, to: stream, source: sound == .audio ? .systemAll : .mic(deviceUID: "usb-mic"))
+        deliver(sample, times: 10, of: sound.type, to: receiver, from: stream, on: manager)
+        flush(manager)
+        #expect(heard.count == 200, "sound was let in after delivery ended")
+
+        await manager.cleanup()
+        await manager.endDelivery()
+
+        let next = Heard()
+        let nextReceiver = manager.prepareSession { next.append($0) }
+        deliver(sample, times: 3, of: sound.type, to: nextReceiver, from: stream, on: manager)
+        flush(manager)
+        #expect(next.count == 3, "the next recording gets its sound")
+        await manager.cleanup()
+    }
+
     @Test("Sound that keeps coming during cleanup stops at the moment it returns")
     func cleanupWhileSoundKeepsComing() async {
         struct Progress { var isCleanedUp = false, fedAfter = 0, stop = false, finished = false }
