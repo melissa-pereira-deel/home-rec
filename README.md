@@ -17,7 +17,7 @@ WAV, FLAC and M4A. Free and open source for macOS 15 and later.</p>
 ![macOS](https://img.shields.io/badge/macOS-15.0+-blue.svg)
 ![Swift](https://img.shields.io/badge/Swift-6.2+-orange.svg)
 ![Status](https://img.shields.io/badge/Status-Active_Development-success.svg)
-![Version](https://img.shields.io/badge/Version-1.3.1-informational.svg)
+![Version](https://img.shields.io/badge/Version-1.3.2-informational.svg)
 
 ## Installation
 
@@ -46,10 +46,17 @@ Expect `HomeRec.dmg: OK`. If the check fails, discard both files and download th
 
 </details>
 
+## What’s new in 1.3.2
+
+- **Home Rec tells you when something takes too long.** If a recording is slow to save, or macOS doesn’t let it start, the app says so and what you can do.
+- **No empty recordings.** If no sound arrives, Home Rec says so and keeps your recording before it in the window.
+- **Long recoveries in the background.** You can keep using Home Rec while **Recover Recordings** repairs a long file.
+
 ## What’s new in 1.3.1
 
 - **Record to USB drives.** Home Rec now records to drives formatted as exFAT or FAT32.
 - **Your last recording comes back with its drive.** Unplug the drive and plug it back in, and the filename returns, even if you reopened Home Rec in between.
+- **The display stays on while you record.** Before, a recording ended when the display went to sleep.
 
 ## What’s new in 1.3.0
 
@@ -243,4 +250,4 @@ Home Rec is free, forever — no paid tier, no upsell, no premium hiding behind 
 
 ---
 
-**Version:** 1.3.1 &nbsp;·&nbsp; **Last updated:** 2026-12-28 &nbsp;·&nbsp; **Download:** [homerec.app](https://homerec.app)
+**Version:** 1.3.2 &nbsp;·&nbsp; **Last updated:** 2027-01-15 &nbsp;·&nbsp; **Download:** [homerec.app](https://homerec.app)

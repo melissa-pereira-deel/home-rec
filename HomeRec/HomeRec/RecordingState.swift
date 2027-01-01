@@ -137,7 +137,10 @@ enum RecorderError: Error, Equatable, Sendable {
         case .noAudioCaptured:
             return "No audio was captured for this recording. Check that audio was playing, then record again."
         case .streamFailed:
-            return "Recording stopped unexpectedly. This usually means Screen Recording permission was turned off, or another app took over audio capture."
+            // macOS says only that it ended the capture, in the system's own
+            // language. So name what does it, and don't pick one: the display is
+            // the likeliest, and it is the one nobody thinks of (BL-196).
+            return "Recording stopped because macOS ended the capture. This happens when the display turns off or the lid is closed, or when Screen Recording permission is turned off."
         case .writeFailed:
             // Names the outcome, not the cause: at this point we cannot tell a
             // full disk from an ejected drive or a revoked folder permission,

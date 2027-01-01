@@ -92,6 +92,18 @@ struct DisplayStaysOnTests {
         #expect(display.begun == 0)
     }
 
+    @Test("A start that succeeds after Home Rec gave up on it asks for nothing (BL-199)")
+    func startThatCameTooLate() async {
+        let controller = makeController()
+        var isTooLate = false
+        capture.onStartCapture = { isTooLate = true }
+        await #expect(throws: (any Error).self) {
+            _ = try await controller.startRecording(format: .wav, mayGoOn: { !isTooLate })
+        }
+        #expect(isTooLate, "the capture itself has to have started")
+        #expect(display.begun == 0)
+    }
+
     @Test("A take that failed lets the display sleep before it is closed")
     func failedTake() async throws {
         let controller = makeController()

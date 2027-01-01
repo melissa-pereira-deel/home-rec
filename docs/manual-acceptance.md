@@ -345,7 +345,9 @@ below. A Debug build cannot answer it.
       *Why by hand:* when the display sleeps, macOS ends the capture and the
       take with it. The suite checks when Home Rec asks for the display and
       that macOS has the request, not that macOS honours it while capturing.
-      Turning the display off by hand still ends the take, with a message.
+      Turning the display off by hand still ends the take. Do that once: the
+      message names the display, and the file plays up to that moment. Lock the
+      screen once during a take too, and note what happens; nobody has tried.
 - [ ] **A drive that comes back (BL-186a)** — with the last recording on a USB
       drive and the window and popover open in turn, unplug the drive: the
       filename goes without a click or a message. Plug it in: it comes back

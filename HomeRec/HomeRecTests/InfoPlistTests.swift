@@ -271,6 +271,13 @@ struct InfoPlistTests {
         }
     }
 
+    /// Home Rec ships as an app, never as an installer package. Saying so makes
+    /// Sparkle refuse one, whatever the feed claims and however it is signed.
+    @Test("Sparkle may not install a package")
+    func noPackageUpdates() {
+        #expect(appBundle.object(forInfoDictionaryKey: "SUAllowsPackageUpdates") as? Bool == false)
+    }
+
     /// `SUPublicEDKey` must be a real Ed25519 public key in the shipped bundle.
     ///
     /// The two halves of the Sparkle keypair are set in different places at
