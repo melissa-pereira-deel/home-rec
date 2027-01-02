@@ -22,7 +22,7 @@ concurrency:
 env:
   DEVELOPER_DIR: /Applications/Xcode_26.4.1.app/Contents/Developer
   # Empty means every song.
-  SONGS: band_101
+  SONGS: ""
 
 jobs:
   build:
@@ -77,7 +77,7 @@ jobs:
           {
             sw_vers
             sysctl hw.model machdep.cpu.brand_string hw.ncpu hw.memsize kern.hv_vmm_present
-            system_profiler SPDisplaysDataType | grep -E 'Chipset|Metal|Cores' || true
+            system_profiler SPDisplaysDataType
           } | tee results/machine.txt
 
       - name: Conversion tools
@@ -90,6 +90,7 @@ jobs:
           venv/bin/python -m pip install --quiet --disable-pip-version-check --no-cache-dir \
             -r "$GITHUB_WORKSPACE/tools/stems/python/requirements.txt"
           venv/bin/python -m pip freeze > results/python-packages.txt
+          venv/bin/python -I "$GITHUB_WORKSPACE/tools/stems/python/runner_trial.py" devices | tee -a results/machine.txt
 
       - name: Checkpoint and model code
         working-directory: ${{ runner.temp }}
@@ -128,6 +129,37 @@ jobs:
           ../venv/bin/python -I "$GITHUB_WORKSPACE/tools/stems/python/runner_trial.py" swift \
             --tool ../tool/stems-spike --package ../models/scformer-small-staged.mlpackage \
             --work ../work --out ../results/swift.json
+
+      - name: Inputs meant to break it, and three minutes
+        if: ${{ !cancelled() }}
+        working-directory: ${{ runner.temp }}/run
+        run: |
+          ../venv/bin/python -I "$GITHUB_WORKSPACE/tools/stems/python/runner_trial.py" endure \
+            --tool ../tool/stems-spike --package ../models/scformer-small-staged.mlpackage \
+            --work ../work --out ../results/endure.json
+
+      - name: The model alone against PyTorch (scformer_real.py parity)
+        if: ${{ !cancelled() }}
+        working-directory: ${{ runner.temp }}/run
+        run: |
+          ../venv/bin/python -I "$GITHUB_WORKSPACE/tools/stems/python/runner_trial.py" real parity \
+            --source ../source --weights ../download/weights/scformer.ckpt \
+            --package ../models/scformer-small-staged.mlpackage --out ../results --cache ../work/references \
+            --units cpu --overlaps 0.5 --skip-nan
+
+      - name: The same check must fail on damaged pipelines
+        if: ${{ !cancelled() }}
+        working-directory: ${{ runner.temp }}/run
+        run: |
+          for damage in periodic-hann swap-stems; do
+            if ../venv/bin/python -I "$GITHUB_WORKSPACE/tools/stems/python/runner_trial.py" real parity \
+              --source ../source --weights ../download/weights/scformer.ckpt \
+              --package ../models/scformer-small-staged.mlpackage --out ../results --cache ../work/references \
+              --units cpu --overlaps 0.5 --skip-nan --perturb "$damage"
+            then echo "$damage passed, so the check proves nothing"; exit 1; fi
+            # Failed because of its numbers, not because it crashed.
+            test -s "../results/parity-scformer-small-staged-perturb-$damage.json"
+          done
 
       - name: Only text may leave
         id: text

@@ -8,7 +8,14 @@
 
 `swift` is `scformer_real.py swift-parity` for a small Mac: one processor at a time, and PyTorch has ended before
 Core ML starts, so the two never share the memory. The songs are synthetic. Songs, stems and references stay in
-`--work`; `--out` holds numbers only.
+`--work`; `--out` holds numbers only. Full songs (`band_101` to `band_105`) are also scored apart: in the others some
+stems are nearly empty, and there rounding alone comes close to the gate.
+
+    python -I runner_trial.py devices                                                       # what Core ML offers
+    python -I runner_trial.py endure     --tool <stems-spike> --package <pkg> --work <dir> --out <json>
+
+`endure` has no reference: the six inputs meant to break a network must give finite stems, and a recording of three
+minutes must stay within the memory gate.
 """
 
 from __future__ import annotations
@@ -32,6 +39,8 @@ import numpy as np  # noqa: E402
 
 STEMS = ("drums", "bass", "other", "vocals")
 GATE_DB, GATE_MB = 60.0, 1536.0
+FULL_SONGS = tuple(f"band_{seed}" for seed in range(101, 106))
+LIMIT_SECONDS = 1200
 
 SHIM = '''"""Written by runner_trial.py: the model file of the release tag under the names scformer_core.py expects."""
 import importlib.util
@@ -125,6 +134,58 @@ def snr_db(ref: np.ndarray, got: np.ndarray) -> float:
     return math.inf if error == 0 else 10 * math.log10(max(float(np.sum(ref ** 2)), 1e-300) / error)
 
 
+def separate(args, name: str, unit: str, overlap: float) -> tuple[dict, Path]:
+    """One recording through the Swift tool in a process of its own: what it took, and where its stems are."""
+    folder = args.work / f"{name}-{unit}"
+    start = time.time()
+    with PressureWatch() as watch:
+        try:
+            run = subprocess.run(["/usr/bin/time", "-l", str(args.tool), "separate", "--model", str(args.package),
+                                  "--in", str(args.work / f"{name}.wav"), "--out", str(folder), "--units", unit,
+                                  "--overlap", str(overlap)], capture_output=True, text=True, timeout=LIMIT_SECONDS)
+            code, text = run.returncode, run.stderr
+        except subprocess.TimeoutExpired:
+            code, text = -1, f"stopped after {LIMIT_SECONDS} s"
+    row = {"exit": code, "wallSeconds": round(time.time() - start, 1),
+           "worstPressureLevel": watch.level, "mostSwapMB": watch.swap_mb}
+    times = re.search(r"([\d.]+) real\s+([\d.]+) user\s+([\d.]+) sys", text)
+    if times:
+        row["processorSeconds"] = round(float(times.group(2)) + float(times.group(3)), 1)
+    if code != 0:
+        row["error"] = text.strip()[:1500]
+        return row, folder
+    facts = json.loads((folder / "separate.json").read_text())
+    row["peakMB"] = round(facts["peakFootprintMB"])
+    row["secondsPerAudioSecond"] = round(facts["secondsTaken"] / facts["separatedSeconds"], 2)
+    return row, folder
+
+
+def cmd_devices(args) -> int:
+    from coremltools.models.compute_device import MLComputeDevice
+    print("Core ML offers:", ", ".join(type(d).__name__ for d in MLComputeDevice.get_all_compute_devices()))
+    return 0
+
+
+def cmd_endure(args) -> int:
+    import soundfile as sf
+
+    import synthetic_audio
+    recordings = [(name.replace("+", "plus"), wav) for name, wav in synthetic_audio.adversarial_set()]
+    recordings.append(("three_minutes", np.concatenate([synthetic_audio.band_mix(s)[0] for s in range(301, 310)], axis=1)))
+    rows, status = {}, 0
+    for name, wav in recordings:
+        sf.write(args.work / f"{name}.wav", wav.T, 44100, subtype="FLOAT")
+        row, folder = separate(args, name, args.units, 0.5)
+        if row["exit"] == 0:
+            row["finite"] = all(bool(np.isfinite(sf.read(folder / f"{stem}.wav")[0]).all()) for stem in STEMS)
+        row["pass"] = row["exit"] == 0 and row["finite"] and row["peakMB"] <= GATE_MB
+        status |= not row["pass"]
+        rows[name] = row
+        print(f"{name}: {row}", flush=True)
+        args.out.write_text(json.dumps({"machine": machine(), "units": args.units, "recordings": rows}, indent=2) + "\n")
+    return int(status)
+
+
 def cmd_swift(args) -> int:
     import soundfile as sf
     songs = json.loads((args.work / "songs.json").read_text())
@@ -137,38 +198,27 @@ def cmd_swift(args) -> int:
     for unit in args.units.split(","):
         rows = {}
         for name in songs["names"]:
-            folder = args.work / f"{name}-{unit}"
-            start = time.time()
-            with PressureWatch() as watch:
-                run = subprocess.run(["/usr/bin/time", "-l", str(args.tool), "separate", "--model", str(args.package),
-                                      "--in", str(args.work / f"{name}.wav"), "--out", str(folder), "--units", unit,
-                                      "--overlap", str(songs["overlap"])], capture_output=True, text=True)
-            row = {"exit": run.returncode, "wallSeconds": round(time.time() - start, 1),
-                   "worstPressureLevel": watch.level, "mostSwapMB": watch.swap_mb}
+            row, _ = separate(args, name, unit, songs["overlap"])
             rows[name] = row
-            times = re.search(r"([\d.]+) real\s+([\d.]+) user\s+([\d.]+) sys", run.stderr)
-            if times:
-                row["processorSeconds"] = round(float(times.group(2)) + float(times.group(3)), 1)
-            if run.returncode != 0:
-                row["error"] = run.stderr.strip()[:1500]
-                print(f"{unit} {name}: FAILED, exit {run.returncode}\n{row['error']}", flush=True)
+            if row["exit"] != 0:
+                print(f"{unit} {name}: FAILED, exit {row['exit']}\n{row['error']}", flush=True)
                 continue
-            facts = json.loads((folder / "separate.json").read_text())
             ref, got = np.load(args.work / f"{name}.ref.npy"), stems(name, unit)
             row["stemsDb"] = {stem: round(snr_db(ref[k], got[k]), 1) for k, stem in enumerate(STEMS)}
             row["finite"] = all(bool(np.isfinite(x).all()) for x in got)
-            row["peakMB"] = round(facts["peakFootprintMB"])
-            row["secondsPerAudioSecond"] = round(facts["secondsTaken"] / facts["separatedSeconds"], 2)
             print(f"{unit} {name}: {row}", flush=True)
         good = [r for r in rows.values() if r["exit"] == 0]
         worst = min((v for r in good for v in r["stemsDb"].values()), default=-math.inf)
+        full = min((v for n, r in rows.items() if n in FULL_SONGS and r["exit"] == 0 for v in r["stemsDb"].values()),
+                   default=-math.inf)
         peak = max((r["peakMB"] for r in good), default=0)
         ok = len(good) == len(rows) and worst >= GATE_DB and peak <= GATE_MB and all(r["finite"] for r in good)
         status |= not ok
-        result["units"][unit] = {"pass": ok, "songs": len(rows), "worstStemDb": worst, "peakMB": peak,
+        result["units"][unit] = {"pass": ok, "songs": len(rows), "worstStemDb": worst,
+                                 "worstStemOfFullSongsDb": full, "peakMB": peak,
                                  "worstPressureLevel": max(r["worstPressureLevel"] for r in rows.values()), "perSong": rows}
         print(f"== {machine()['macOS']} {unit}: {'PASS' if ok else 'FAIL'}, {len(good)} of {len(rows)} songs, "
-              f"worst stem {worst:.1f} dB, peak {peak} MB", flush=True)
+              f"worst stem {worst:.1f} dB, of full songs {full:.1f} dB, peak {peak} MB", flush=True)
         args.out.write_text(json.dumps(result, indent=2) + "\n")
     units = args.units.split(",")
     if len(units) == 2 and all(r["exit"] == 0 for u in units for r in result["units"][u]["perSong"].values()):
@@ -194,12 +244,15 @@ def main() -> int:
         q.add_argument(f"--{name}", type=Path, required=True)
     q.add_argument("--songs")
     q.add_argument("--overlap", type=float, default=0.5)
-    q = sub.add_parser("swift")
-    for name in ("tool", "package", "work", "out"):
-        q.add_argument(f"--{name}", type=Path, required=True)
-    q.add_argument("--units", default="cpuOnly,cpuAndGPU")
+    sub.add_parser("devices")
+    for command, units in (("swift", "cpuOnly,cpuAndGPU"), ("endure", "cpuAndGPU")):
+        q = sub.add_parser(command)
+        for name in ("tool", "package", "work", "out"):
+            q.add_argument(f"--{name}", type=Path, required=True)
+        q.add_argument("--units", default=units)
     args = parser.parse_args()
-    return {"source": cmd_source, "references": cmd_references, "swift": cmd_swift}[args.command](args)
+    return {"source": cmd_source, "references": cmd_references, "swift": cmd_swift,
+            "devices": cmd_devices, "endure": cmd_endure}[args.command](args)
 
 
 if __name__ == "__main__":
