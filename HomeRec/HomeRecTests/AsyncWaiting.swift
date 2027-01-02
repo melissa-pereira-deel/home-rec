@@ -89,6 +89,17 @@ func settle() async {
     for _ in 0..<200 { await Task.yield() }
 }
 
+/// The one time limit for tests that could hang.
+///
+/// It ends a hang; it doesn't measure speed. The limit also counts the time a
+/// test waits for the main actor behind the whole suite, and every wait above
+/// joins that queue again. Under Thread Sanitizer one wait has taken 50 s, in a
+/// test whose own work takes a tenth of a second. Going over the limit ends the
+/// whole run, and CI's Thread Sanitizer step stays green without the rest.
+nonisolated extension Trait where Self == TimeLimitTrait {
+    static var hangLimit: Self { .timeLimit(.minutes(5)) }
+}
+
 /// A one-shot suspension that stays open for later calls (including deinit).
 @MainActor
 final class Gate {

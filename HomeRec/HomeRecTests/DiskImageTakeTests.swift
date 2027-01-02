@@ -214,7 +214,7 @@ struct DiskImageTakeTests {
     /// drive; what must survive on the Mac is the app: one message, the file let
     /// go of, and a next take that records.
     @Test("Pulling the drive out during a take ends it with one message, and the next take records",
-          .timeLimit(.minutes(3)),
+          .hangLimit,
           arguments: [DiskImage.FileSystem.exFAT, .fat32, .hfsPlus], AudioFormat.available)
     func pulledOutDuringTake(fileSystem: DiskImage.FileSystem, format: AudioFormat) async throws {
         try await DiskImage.withVolume(fileSystem) { disk in
@@ -322,7 +322,7 @@ struct DiskImageTakeTests {
     }
 
     @Test("Stop after the drive was pulled out of a take with no sound removes nothing, and the earlier one comes back",
-          .timeLimit(.minutes(3)),
+          .hangLimit,
           arguments: [DiskImage.FileSystem.exFAT, .fat32, .hfsPlus], AudioFormat.available)
     func pulledOutOfEmptyTake(fileSystem: DiskImage.FileSystem, format: AudioFormat) async throws {
         try await DiskImage.withVolume(fileSystem) { disk in
@@ -365,7 +365,7 @@ struct DiskImageTakeTests {
     /// Small USB sticks fill up. The part of the take that fitted must play once
     /// there is room again, through Recover Recordings if it is offered there.
     @Test("A drive that fills up during a take ends it with one message, and what fitted plays",
-          .timeLimit(.minutes(3)),
+          .hangLimit,
           arguments: [DiskImage.FileSystem.exFAT, .fat32, .hfsPlus, .apfs], AudioFormat.available)
     func fillsUpDuringTake(fileSystem: DiskImage.FileSystem, format: AudioFormat) async throws {
         try await DiskImage.withVolume(fileSystem, megabytes: 160) { disk in

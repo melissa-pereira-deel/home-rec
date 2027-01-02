@@ -222,7 +222,7 @@ private struct Recorder {
 // MARK: - On the Mac's own disk
 
 @MainActor
-@Suite(.timeLimit(.minutes(2)))
+@Suite(.hangLimit)
 struct LongRecoveryTests {
 
     @Test("A recording repaired in pieces is byte for byte what it was when repaired in memory",
@@ -317,7 +317,9 @@ struct LongRecoveryTests {
         let two = Task { await model.recover(rows[1]) }
         await waitUntil("the second row to be busy") { model.isRecovering(rows[1]) }
         #expect(model.isRecovering(rows[0]))
-        await settle()
+        // Time for a second copy to begin, if it could. Not `settle()`: the copies
+        // are made off the main actor, and its turns there only cost time.
+        try await Task.sleep(for: .milliseconds(50))
         #expect(folder.leftovers().count == 1)
 
         watch.release()
@@ -730,7 +732,7 @@ struct LongRecoveryTests {
 // MARK: - On other drives
 
 @MainActor
-@Suite(.serialized, .timeLimit(.minutes(3)), .enabled("hdiutil cannot run here, so no test volume can be mounted") {
+@Suite(.serialized, .hangLimit, .enabled("hdiutil cannot run here, so no test volume can be mounted") {
     await DiskImage.isAvailable()
 })
 struct LongRecoveryDriveTests {
