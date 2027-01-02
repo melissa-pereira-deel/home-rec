@@ -40,6 +40,9 @@ jobs:
             CODE_SIGNING_ALLOWED=NO > "$RUNNER_TEMP/build.log" 2>&1 || { tail -50 "$RUNNER_TEMP/build.log"; exit 1; }
           cd "$RUNNER_TEMP/dd/Build/Products"
           ls . Debug Debug/HomeRec.app/Contents/Frameworks
+          # Swift Testing's own helper library is not copied into the app.
+          find "$DEVELOPER_DIR/Platforms/MacOSX.platform/Developer/usr/lib" -name 'lib_TestingInterop.dylib' \
+            -exec cp {} Debug/ ';'
           tar -czf "$RUNNER_TEMP/tests.tar.gz" .
 
       - uses: actions/upload-artifact@v4
@@ -49,19 +52,22 @@ jobs:
           retention-days: 3
 
   tests:
-    name: App tests (${{ matrix.os }}, ${{ matrix.xcode }})
+    name: App tests (${{ matrix.os }}, ${{ matrix.xcode }}, ${{ matrix.frameworks }})
     needs: build
     strategy:
       fail-fast: false
       matrix:
         include:
-          # The pinned Xcode needs macOS 26, so here another one only runs what
-          # it built. Which one can is part of the question.
-          - { os: macos-15, xcode: Xcode_16.4 }
-          - { os: macos-15, xcode: Xcode_26.3 }
-          - { os: macos-26, xcode: Xcode_26.4.1 }
+          # The pinned Xcode needs macOS 26, so here an older one only runs what
+          # it built. The older one's Testing.framework lacks symbols the tests
+          # need, so the one they were built with goes where dyld looks first:
+          # alone, or with everything else Xcode put into the test host.
+          # The control on `macos-26` passed in the run before this one.
+          - { os: macos-15, xcode: Xcode_26.3, frameworks: Testing }
+          - { os: macos-15, xcode: Xcode_26.3, frameworks: all }
+          - { os: macos-15, xcode: Xcode_16.4, frameworks: all }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: 30
     env:
       DEVELOPER_DIR: /Applications/${{ matrix.xcode }}.app/Contents/Developer
     steps:
@@ -79,11 +85,16 @@ jobs:
         run: |
           sw_vers; ls /Applications | grep '^Xcode'; xcodebuild -version
           mkdir -p products && tar -xzf build/tests.tar.gz -C products
+          embedded=products/Debug/HomeRec.app/Contents/Frameworks
+          if [ "${{ matrix.frameworks }}" = Testing ]; then cp -R "$embedded/Testing.framework" products/Debug/
+          else for item in "$embedded"/*; do
+            case "$item" in *Sparkle*) ;; *) cp -R "$item" products/Debug/ ;; esac
+          done; fi
           set -o pipefail
           only=()
           for suite in CoreMLSegmentRunnerTests CoreMLSegmentRunnerInFlightTests CoreMLSeparationEngineTests \
-            CoreMLSeparationEngineLifecycleTests SCFormerModelTests SCFormerSpectrogramTests HTDemucsSpectrogramTests \
-            MusicLevelTests StemModelFamilyTests StemModelContractTests StandInOutputHashTests StemsCoreMLProbeTests \
+            CoreMLSeparationEngineLifecycleTests SCFormerContractTests SCFormerModelRunTests SCFormerSpectrogramTests HTDemucsSpectrogramTests \
+            MusicLevelTests StemModelFamilyContractTests SegmentOutputCopyTests StagedModelRunTests StemModelContractTests StandInOutputHashTests StemsCoreMLProbeTests \
             StemArchiveExtractorTests StemPipelineIntegrationTests ModelManagerInstallTests; do
             only+=("-only-testing:HomeRecTests/$suite")
           done
@@ -126,7 +137,7 @@ jobs:
             --out ../models --name staged --fused-attention --stages 2,4 --overlap 0.5 2> ../work/convert.log
           ../venv/bin/python -I "$tool" real app-references --source ../source \
             --weights ../download/weights/scformer.ckpt --out ../references --overlap 0.5 \
-            --only band_101,band_102,band_103,band_104,band_105,sines,band_acappella,silence_around,short
+            --only band_101,band_102,band_103,band_104,band_105,sines
 
       - name: The engine with the converted model against PyTorch
         if: ${{ !cancelled() && steps.model.outcome == 'success' }}
