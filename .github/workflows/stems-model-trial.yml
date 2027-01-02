@@ -11,6 +11,7 @@ name: Stems model trial
 on:
   push:
     branches: [stems/macos15-trial]
+    paths: ['tools/stems/**']
 
 permissions:
   contents: read

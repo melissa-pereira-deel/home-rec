@@ -1,0 +1,148 @@
+name: Stems app tests trial
+
+# The app's own separation engine on macOS 15: its test suites with the
+# synthetic stand-in models, then the same engine with the converted model
+# against PyTorch. Built once on `macos-26`, run on both systems.
+#
+# As in `stems-model-trial.yml`, the checkpoint, everything converted from it
+# and all audio stay on the runner. Nothing is uploaded after the tests: the
+# result is in the log, and xcodebuild's result bundle is thrown away.
+
+on:
+  push:
+    branches: [stems/macos15-trial]
+    paths: [.github/workflows/stems-app-tests-trial.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stems-app-tests-trial
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build the tests
+    runs-on: macos-26
+    timeout-minutes: 20
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.4.1.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Build
+        run: |
+          set -o pipefail
+          xcodebuild build-for-testing -project HomeRec/HomeRec.xcodeproj -scheme HomeRec \
+            -destination 'platform=macOS,arch=arm64' -derivedDataPath "$RUNNER_TEMP/dd" \
+            CODE_SIGNING_ALLOWED=NO > "$RUNNER_TEMP/build.log" 2>&1 || { tail -50 "$RUNNER_TEMP/build.log"; exit 1; }
+          cd "$RUNNER_TEMP/dd/Build/Products"
+          ls . Debug Debug/HomeRec.app/Contents/Frameworks
+          tar -czf "$RUNNER_TEMP/tests.tar.gz" .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-tests-build
+          path: ${{ runner.temp }}/tests.tar.gz
+          retention-days: 3
+
+  tests:
+    name: App tests (${{ matrix.os }}, ${{ matrix.xcode }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The pinned Xcode needs macOS 26, so here another one only runs what
+          # it built. Which one can is part of the question.
+          - { os: macos-15, xcode: Xcode_16.4 }
+          - { os: macos-15, xcode: Xcode_26.3 }
+          - { os: macos-26, xcode: Xcode_26.4.1 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      DEVELOPER_DIR: /Applications/${{ matrix.xcode }}.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: app-tests-build
+          path: ${{ runner.temp }}/build
+
+      - name: The engine with the stand-in models
+        working-directory: ${{ runner.temp }}
+        run: |
+          sw_vers; ls /Applications | grep '^Xcode'; xcodebuild -version
+          mkdir -p products && tar -xzf build/tests.tar.gz -C products
+          set -o pipefail
+          only=()
+          for suite in CoreMLSegmentRunnerTests CoreMLSegmentRunnerInFlightTests CoreMLSeparationEngineTests \
+            CoreMLSeparationEngineLifecycleTests SCFormerModelTests SCFormerSpectrogramTests HTDemucsSpectrogramTests \
+            MusicLevelTests StemModelFamilyTests StemModelContractTests StandInOutputHashTests StemsCoreMLProbeTests \
+            StemArchiveExtractorTests StemPipelineIntegrationTests ModelManagerInstallTests; do
+            only+=("-only-testing:HomeRecTests/$suite")
+          done
+          xcodebuild test-without-building -xctestrun products/*.xctestrun -destination 'platform=macOS,arch=arm64' \
+            -parallel-testing-enabled NO -test-timeouts-enabled YES -default-test-execution-time-allowance 300 \
+            -resultBundlePath standins.xcresult "${only[@]}" 2>&1 | tee standins.log \
+            | grep -aE 'Suite .* (passed|failed)|Test run with|recorded an issue|failed after|dyld|Symbol not found|crash|\*\* ' | cut -c1-400
+
+      - name: Did the tests run at all
+        if: ${{ !cancelled() }}
+        working-directory: ${{ runner.temp }}
+        run: |
+          tail -25 standins.log | cut -c1-400
+          grep -aE 'Test run with [1-9][0-9]* tests' standins.log
+
+      - name: Conversion tools, checkpoint and model code
+        id: model
+        working-directory: ${{ runner.temp }}
+        if: ${{ !cancelled() }}
+        run: |
+          grep -qaE 'Test run with [1-9][0-9]* tests' standins.log
+          mkdir -p download/weights download/source run work
+          python=$(ls "$RUNNER_TOOL_CACHE"/Python/3.12.*/arm64/bin/python3.12 | tail -1)
+          "$python" -m venv venv
+          venv/bin/python -m pip install --quiet --disable-pip-version-check --no-cache-dir \
+            -r "$GITHUB_WORKSPACE/tools/stems/python/requirements.txt"
+          project=ZFTurbo/Music-Source-Separation-Training
+          commit=1ad1194b6f99aa367087e2ea9102d304cc46517b # v1.0.24
+          curl --fail --silent --show-error --location --proto '=https' -o download/weights/scformer.ckpt \
+            "https://github.com/$project/releases/download/v1.0.24/scformer_fp16_musdb_only_sdr_9.0584.ckpt"
+          echo "b9c6fa67d52b1b3e42d5b4b5e09dbeaf857197e4934f033c9f85b314f1caee1c  download/weights/scformer.ckpt" \
+            | shasum -a 256 -c -
+          curl --fail --silent --show-error --location --proto '=https' -o download/source/model.py \
+            "https://raw.githubusercontent.com/$project/$commit/models/scnet_roformer/scnet_roformer.py"
+          test "$(git hash-object download/source/model.py)" = 77d4193d63ba8fd55b3f1852ffd75ced8093bcc9
+          tool="$GITHUB_WORKSPACE/tools/stems/python/runner_trial.py"
+          venv/bin/python -I "$tool" source --file download/source/model.py --out source
+          cd run
+          ../venv/bin/python -I "$tool" real convert --source ../source --weights ../download/weights/scformer.ckpt \
+            --out ../models --name staged --fused-attention --stages 2,4 --overlap 0.5 2> ../work/convert.log
+          ../venv/bin/python -I "$tool" real app-references --source ../source \
+            --weights ../download/weights/scformer.ckpt --out ../references --overlap 0.5 \
+            --only band_101,band_102,band_103,band_104,band_105,sines,band_acappella,silence_around,short
+
+      - name: The engine with the converted model against PyTorch
+        if: ${{ !cancelled() && steps.model.outcome == 'success' }}
+        working-directory: ${{ runner.temp }}
+        env:
+          TEST_RUNNER_HR_STEMS_MODEL_ARCHIVE: ${{ runner.temp }}/models/scformer-small-staged.aar
+          TEST_RUNNER_HR_STEMS_REFERENCE_FOLDER: ${{ runner.temp }}/references
+        run: |
+          set -o pipefail
+          xcodebuild test-without-building -xctestrun products/*.xctestrun -destination 'platform=macOS,arch=arm64' \
+            -parallel-testing-enabled NO -test-timeouts-enabled YES -default-test-execution-time-allowance 2400 \
+            -maximum-test-execution-time-allowance 2400 -resultBundlePath reference.xcresult \
+            -only-testing:HomeRecTests/StemsReferenceModelTests 2>&1 | tee reference.log \
+            | grep -aE '\[reference\]|Test run with|recorded an issue|failed after|\*\* ' | cut -c1-400
+
+      - name: Delete the model and the audio
+        if: always()
+        working-directory: ${{ runner.temp }}
+        run: rm -rf download source models references work ./*.xcresult
