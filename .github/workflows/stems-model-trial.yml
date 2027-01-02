@@ -1,0 +1,157 @@
+name: Stems model trial
+
+# Does a converted SC-Former load, give the right sound and stay within memory
+# on macOS 15? GitHub's Macs are virtual, so this says nothing about speed or
+# about a real graphics chip.
+#
+# The checkpoint, everything converted from it and all separated audio stay on
+# the runner and go with it: no cache, and the only upload is text with numbers
+# (checked before it is uploaded).
+
+on:
+  push:
+    branches: [stems/macos15-trial]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: stems-model-trial
+  cancel-in-progress: true
+
+env:
+  DEVELOPER_DIR: /Applications/Xcode_26.4.1.app/Contents/Developer
+  # Empty means every song.
+  SONGS: band_101
+
+jobs:
+  build:
+    name: Build the measuring tool
+    # The pinned Xcode exists only on `macos-26`; it builds for macOS 15.
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Build
+        # In a tar, because an artifact loses the permission to execute.
+        run: |
+          xcodebuild -version
+          cd tools/stems/StemsSpike
+          swift build -c release
+          xcrun vtool -show-build .build/release/stems-spike
+          tar -cf "$RUNNER_TEMP/stems-spike.tar" -C .build/release stems-spike
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stems-spike
+          path: ${{ runner.temp }}/stems-spike.tar
+          retention-days: 3
+
+  trial:
+    name: Trial (${{ matrix.os }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: stems-spike
+          path: ${{ runner.temp }}/tool
+
+      - name: This Mac
+        working-directory: ${{ runner.temp }}
+        run: |
+          mkdir -p results work run download/weights download/source
+          tar -xf tool/stems-spike.tar -C tool
+          {
+            sw_vers
+            sysctl hw.model machdep.cpu.brand_string hw.ncpu hw.memsize kern.hv_vmm_present
+            system_profiler SPDisplaysDataType | grep -E 'Chipset|Metal|Cores' || true
+          } | tee results/machine.txt
+
+      - name: Conversion tools
+        working-directory: ${{ runner.temp }}
+        # The image's own Python 3.12; the versions are the ones in the repository.
+        run: |
+          python=$(ls "$RUNNER_TOOL_CACHE"/Python/3.12.*/arm64/bin/python3.12 | tail -1)
+          "$python" --version
+          "$python" -m venv venv
+          venv/bin/python -m pip install --quiet --disable-pip-version-check --no-cache-dir \
+            -r "$GITHUB_WORKSPACE/tools/stems/python/requirements.txt"
+          venv/bin/python -m pip freeze > results/python-packages.txt
+
+      - name: Checkpoint and model code
+        working-directory: ${{ runner.temp }}
+        # Both are checked before anything opens them: the checkpoint by its
+        # SHA-256, the code by git's own id of the file at the release's commit.
+        run: |
+          project=ZFTurbo/Music-Source-Separation-Training
+          commit=1ad1194b6f99aa367087e2ea9102d304cc46517b # v1.0.24
+          curl --fail --silent --show-error --location --proto '=https' -o download/weights/scformer.ckpt \
+            "https://github.com/$project/releases/download/v1.0.24/scformer_fp16_musdb_only_sdr_9.0584.ckpt"
+          echo "b9c6fa67d52b1b3e42d5b4b5e09dbeaf857197e4934f033c9f85b314f1caee1c  download/weights/scformer.ckpt" \
+            | shasum -a 256 -c -
+          curl --fail --silent --show-error --location --proto '=https' -o download/source/model.py \
+            "https://raw.githubusercontent.com/$project/$commit/models/scnet_roformer/scnet_roformer.py"
+          test "$(git hash-object download/source/model.py)" = 77d4193d63ba8fd55b3f1852ffd75ced8093bcc9
+          venv/bin/python -I "$GITHUB_WORKSPACE/tools/stems/python/runner_trial.py" source \
+            --file download/source/model.py --out source
+
+      - name: Convert
+        working-directory: ${{ runner.temp }}/run
+        run: |
+          ../venv/bin/python -I "$GITHUB_WORKSPACE/tools/stems/python/runner_trial.py" real convert \
+            --source ../source --weights ../download/weights/scformer.ckpt --out ../models \
+            --name staged --fused-attention --stages 2,4 2> ../work/convert.log || { tail -c 3000 ../work/convert.log; exit 1; }
+          cp ../models/scformer-small-staged.convert.json ../results/
+
+      - name: PyTorch's own stems
+        working-directory: ${{ runner.temp }}/run
+        run: |
+          ../venv/bin/python -I "$GITHUB_WORKSPACE/tools/stems/python/runner_trial.py" references \
+            --source ../source --weights ../download/weights/scformer.ckpt --work ../work --songs "$SONGS"
+
+      - name: Core ML against PyTorch, CPU then GPU
+        working-directory: ${{ runner.temp }}/run
+        run: |
+          ../venv/bin/python -I "$GITHUB_WORKSPACE/tools/stems/python/runner_trial.py" swift \
+            --tool ../tool/stems-spike --package ../models/scformer-small-staged.mlpackage \
+            --work ../work --out ../results/swift.json
+
+      - name: Only text may leave
+        id: text
+        working-directory: ${{ runner.temp }}
+        if: ${{ !cancelled() }}
+        run: |
+          ls -l results
+          test -z "$(find results -type f ! -name '*.json' ! -name '*.txt')"
+          test -z "$(find results -type f -size +200k)"
+          test -z "$(find results ! -type f ! -type d)"
+          for file in results/*; do
+            file --brief --mime "$file" | grep -Eq '^(text/plain|application/json); charset=(us-ascii|utf-8)'
+          done
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.text.outcome == 'success' }}
+        with:
+          name: numbers-${{ matrix.os }}
+          path: |
+            ${{ runner.temp }}/results/*.json
+            ${{ runner.temp }}/results/*.txt
+          retention-days: 30
+
+      - name: Delete the model and the audio
+        working-directory: ${{ runner.temp }}
+        if: always()
+        run: rm -rf download source models work
