@@ -144,7 +144,8 @@ struct ReskinSnapshots {
     private func makeViewModel(
         permission: PermissionStatus = .granted,
         install: InstallLocation = .applications,
-        controller: MockRecordingControlling? = nil
+        controller: MockRecordingControlling? = nil,
+        pollClock: PollClock? = nil
     ) -> RecorderViewModel {
         RecorderViewModel(
             controller: controller ?? MockRecordingControlling(),
@@ -157,8 +158,30 @@ struct ReskinSnapshots {
             // A scratch suite, or the images inherit whatever format the person
             // running this happens to have selected — the snapshots would drift
             // between machines and quietly stop being comparable.
-            defaults: Self.scratchDefaults
+            defaults: Self.scratchDefaults,
+            pollClock: pollClock
         )
+    }
+
+    /// A stop that has gone on past the bound (BL-185). Release `gate` after.
+    private func stillSaving(gate: Gate) async -> RecorderViewModel {
+        let controller = MockRecordingControlling()
+        controller.onStop = { await gate.wait() }
+        let viewModel = makeViewModel(controller: controller, pollClock: ImmediatePollClock())
+        await viewModel.startRecording()
+        Task { await viewModel.stopRecording() }
+        await waitUntil("the still-saving message") { viewModel.isStillSaving }
+        return viewModel
+    }
+
+    /// A start that has gone on past the limit (BL-199). Release `gate` after.
+    private func stuckStart(gate: Gate) async -> RecorderViewModel {
+        let controller = MockRecordingControlling()
+        controller.onStart = { await gate.wait() }
+        let viewModel = makeViewModel(controller: controller, pollClock: ImmediatePollClock())
+        Task { await viewModel.startRecording() }
+        await waitUntil("the stuck-start message") { viewModel.isStartStuck }
+        return viewModel
     }
 
     private static let scratchDefaults: UserDefaults = {
@@ -279,6 +302,20 @@ struct ReskinSnapshots {
         write("window-09-error", size: Self.windowSize, contrast: contrast) {
             RecorderView().environmentObject(failed)
         }
+
+        let gate = Gate()
+        defer { gate.release() }
+        let saving = await stillSaving(gate: gate)
+        write("window-11-still-saving", size: Self.windowSize, contrast: contrast) {
+            RecorderView().environmentObject(saving)
+        }
+
+        let startGate = Gate()
+        defer { startGate.release() }
+        let stuck = await stuckStart(gate: startGate)
+        write("window-12-start-stuck", size: Self.windowSize, contrast: contrast) {
+            RecorderView().environmentObject(stuck)
+        }
     }
 
     /// Standard palette only, unlike the main window.
@@ -320,6 +357,20 @@ struct ReskinSnapshots {
         await denied.requestPermission()
         write("popover-permission-recovery", size: Self.popoverSize, contrast: contrast) {
             MenuBarPopoverView().environmentObject(denied)
+        }
+
+        let gate = Gate()
+        defer { gate.release() }
+        let saving = await stillSaving(gate: gate)
+        write("popover-06-still-saving", size: Self.popoverSize, contrast: contrast) {
+            MenuBarPopoverView().environmentObject(saving)
+        }
+
+        let startGate = Gate()
+        defer { startGate.release() }
+        let stuck = await stuckStart(gate: startGate)
+        write("popover-07-start-stuck", size: Self.popoverSize, contrast: contrast) {
+            MenuBarPopoverView().environmentObject(stuck)
         }
     }
 

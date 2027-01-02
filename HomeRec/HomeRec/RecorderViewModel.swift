@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import Accessibility
 import SwiftUI
 import AppKit
 import AVFoundation
@@ -38,7 +39,11 @@ class RecorderViewModel: ObservableObject {
     @Published var lastRecordingURL: URL?
     /// Only a successfully finalized take may be dragged into another app.
     @Published private var completedRecording: RecordingDrag?
+    /// The last recording from before the open take, to go back to if that
+    /// take turns out to hold no sound (BL-186d).
+    private var previousRecording: (url: URL?, drag: RecordingDrag?)
     @Published var permissionStatus: PermissionStatus = .notDetermined
+    let inputLevel = InputLevelMonitor()
     @Published var waveformSamples: [Float] = Array(repeating: 0, count: 200)
     /// Publish the effective folder and preference together. A disconnected
     /// drive changes where we save without clearing the chosen folder.
@@ -229,6 +234,33 @@ class RecorderViewModel: ObservableObject {
     /// marks it.
     @Published private(set) var isFinishingFailedTake = false
 
+    /// Set once a take has spent `stillSavingDelay` closing, until it closes.
+    ///
+    /// Only what the user is told, and whether Record can be pressed. It must
+    /// never open a gate: the session still owns the file, and nothing here
+    /// cancels or gives up on the close.
+    @Published private(set) var isStillSaving = false
+    static let stillSavingDelay: TimeInterval = 30
+    /// "Should": without a close, the last second or so may be missing, and a
+    /// FLAC opens only after Recover Recordings.
+    static let stillSavingMessage = "This is taking longer than usual. You can quit Home Rec. "
+        + "What was recorded so far should still be in your save folder."
+    private var closeWatch: Task<Void, Never>?
+
+    /// Set once a start has spent `stuckStartDelay` on its way, until it ends.
+    /// Like `isStillSaving`, it opens no gate. It does decide that this start
+    /// can no longer become a recording: see `startWithinLimit()`.
+    @Published private(set) var isStartStuck = false
+    static let stuckStartDelay: TimeInterval = 30
+    static let stuckStartMessage = "Home Rec can't start recording right now. "
+        + "Quit Home Rec, open it again, then try once more."
+
+    /// Shown, with Record off, while a start or a close takes this long.
+    var longWaitMessage: String? {
+        if isStartStuck { return Self.stuckStartMessage }
+        return isStillSaving ? Self.stillSavingMessage : nil
+    }
+
     /// A failure reported while a start or stop was in flight, waiting for that
     /// operation to land. See `handleTakeFailure`.
     private var pendingFailure: RecorderError?
@@ -274,6 +306,7 @@ class RecorderViewModel: ObservableObject {
     /// window is about to appear, and `true` forever after even with every real
     /// window closed. Both answers are wrong at the moment they matter.
     private(set) var visibleWindowCount = 0
+    private var deviceObservers: [NSObjectProtocol] = []
     private var launchNoticeObserver: NSObjectProtocol?
     private var driveObservers: [NSObjectProtocol] = []
     /// Injected so tests get their own activation notifications. `.default` is
@@ -293,6 +326,8 @@ class RecorderViewModel: ObservableObject {
     /// are not about this leave it out, so they never read or write the real
     /// app's settings: the test host is the app, and `.standard` is its domain.
     private let lastRecordingStore: LastRecordingStore?
+    /// Speaks to VoiceOver. Injected so tests can listen.
+    private let announce: (String) -> Void
     private var savedFiles: SavedFileCheck { lastRecordingStore?.files ?? SavedFileCheck() }
     /// Looks for the last recording on a drive that is back. See
     /// `refreshLastRecording()`.
@@ -316,7 +351,8 @@ class RecorderViewModel: ObservableObject {
         driveNotifications: NotificationCenter = NSWorkspace.shared.notificationCenter,
         pollClock: PollClock? = nil,
         registrationTimeout: TimeInterval = 2.0,
-        lastRecordingStore: LastRecordingStore? = nil
+        lastRecordingStore: LastRecordingStore? = nil,
+        announce: @escaping (String) -> Void = { AccessibilityNotification.Announcement($0).post() }
     ) {
         self.notificationCenter = notificationCenter
         self.driveNotifications = driveNotifications
@@ -344,6 +380,7 @@ class RecorderViewModel: ObservableObject {
         self.clock = clock ?? SystemDurationClock()
         self.defaults = defaults
         self.lastRecordingStore = lastRecordingStore
+        self.announce = announce
         let restored = lastRecordingStore?.load()
         self.lastRecordingURL = restored?.url
         self.completedRecording = restored?.drag
@@ -354,6 +391,16 @@ class RecorderViewModel: ObservableObject {
         }
         self.controller.onWriteError = { [weak self] reason in
             self?.handleWriteFailure(reason)
+        }
+        // The device list is external to SwiftUI. Invalidate the idle status
+        // when a microphone changes, even if the user never opens the menu.
+        deviceObservers = [AVCaptureDevice.wasConnectedNotification, AVCaptureDevice.wasDisconnectedNotification].map { name in
+            notificationCenter.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, case .mic = self.audioSource.selectedSource else { return }
+                    self.objectWillChange.send()
+                }
+            }
         }
         // Re-probe permission whenever the app regains focus, so granting Screen
         // Recording in System Settings takes effect without a relaunch (BL-040).
@@ -423,6 +470,7 @@ class RecorderViewModel: ObservableObject {
     /// a nonisolated `deinit` is an error in the Swift 6 language mode. They
     /// were registered on the main actor, so that is where they are removed.
     isolated deinit {
+        deviceObservers.forEach(notificationCenter.removeObserver)
         if let activationObserver {
             notificationCenter.removeObserver(activationObserver)
         }
@@ -490,7 +538,8 @@ class RecorderViewModel: ObservableObject {
     /// Start recording
     func startRecording() async {
         // Only legal from idle or a prior error state.
-        guard !isQuitting, !isReopening, !isCheckingPermission, state.canTransition(to: .starting) else { return }
+        guard !isQuitting, !isReopening, !isCheckingPermission, !isStillSaving,
+              state.canTransition(to: .starting) else { return }
 
         // Install location is checked *before* permission (BL-082). A translocated
         // bundle can be granted permission and will still lose it on the next
@@ -511,6 +560,7 @@ class RecorderViewModel: ObservableObject {
         }
 
         guard !isQuitting, !isReopening, state.canTransition(to: .starting) else { return }
+        let previous = state
         transition(to: .starting)
 
         // Drain a failed take's teardown before asking for the file back.
@@ -524,14 +574,20 @@ class RecorderViewModel: ObservableObject {
         // "make sure some audio is playing", advice that has nothing to do with
         // what happened and that they cannot act on.
         //
-        // Waiting rather than reporting, because there is nothing to report:
-        // the condition is Home Rec's own teardown, it always clears, and it
-        // clears in the time it takes to close a file. `.starting` is already
-        // the state the UI shows for "working on it", and `finishForTermination`
-        // already knows to wait `.starting` out.
+        // Waiting rather than reporting, because there is normally nothing to
+        // report: the condition is Home Rec's own teardown, and it clears in the
+        // time it takes to close a file. `.starting` is already the state the UI
+        // shows for "working on it", and `finishForTermination` already knows to
+        // wait `.starting` out.
+        //
+        // But nothing guarantees that a close ends (BL-185), so this waits only
+        // as long as `closeWatch`, which ends with the close or at its bound.
         if let failureTeardown {
-            await failureTeardown.value
-            self.failureTeardown = nil
+            await closeWatch?.value
+            if !isStillSaving {
+                await failureTeardown.value
+                self.failureTeardown = nil
+            }
         }
 
         // Anything held up to here was reported by the take that just finished
@@ -550,6 +606,14 @@ class RecorderViewModel: ObservableObject {
                 )
                 pendingFailure = nil
             }
+        }
+
+        // Back to the failed take, which reports its own outcome if it closes.
+        // This press is dropped, not kept: a recording that began by itself
+        // minutes later would be worse than pressing Record again.
+        if isStillSaving {
+            transition(to: previous, presentingError: false)
+            return
         }
 
         // Recording a microphone needs its own grant, and it is a *different*
@@ -583,14 +647,18 @@ class RecorderViewModel: ObservableObject {
         }
 
         do {
-            // Wire waveform callback
+            // An attempt before this one can have left bars behind: sound that came
+            // in before its start failed, or after the take did.
+            waveformSamples = Array(repeating: 0, count: 200)
+            // Subscribe before capture can deliver the first buffer. Published
+            // replays its cached value on subscription, which predates this take.
+            inputLevel.start($waveformSamples.dropFirst())
             controller.onWaveformData = { [weak self] samples in
-                Task { @MainActor in
-                    self?.waveformSamples = samples
-                }
+                self?.waveformSamples = samples
             }
             // Start recording in the selected format (captured here, at start).
-            let fileURL = try await controller.startRecording(format: selectedFormat)
+            let fileURL = try await startWithinLimit()
+            previousRecording = (lastRecordingURL, completedRecording)
             lastRecordingURL = fileURL
             // Cleared only once a new take really exists. A start that fails
             // before this leaves the previous take shown, and still draggable.
@@ -623,12 +691,16 @@ class RecorderViewModel: ObservableObject {
             invalidatePermissionProbe()
             permissionStatus = .denied
             transition(to: .idle)
+            // The guidance takes the place of an error, so only this is left to say.
+            if let folder = controller.failedStartSoundPlace {
+                presentError(Self.soundKeptMessage(in: folder), recovery: nil)
+            }
         } catch WAVWriterError.fileCreationFailed, WAVWriterError.fileWriteFailed,
                 FLACEncoderError.setupFailed, M4AEncoderError.setupFailed {
-            transition(to: .error(.outputCreationFailed))
+            failStart(with: .outputCreationFailed)
         } catch RecordingControllerError.insufficientDiskSpace {
             Log.recorder.error("Refusing to record: insufficient disk space")
-            transition(to: .error(.diskFull))
+            failStart(with: .diskFull)
         } catch RecordingControllerError.sessionInProgress {
             // The drain above makes this unreachable for the paths that exist
             // today. It stays mapped because the alternative is the generic
@@ -636,7 +708,7 @@ class RecorderViewModel: ObservableObject {
             // playing" — a sentence that would send someone to check their
             // speakers while Home Rec closed a file.
             Log.recorder.error("Refusing to start: the previous take still owns its file")
-            transition(to: .error(.stillFinishing))
+            failStart(with: .stillFinishing)
         } catch let sourceError as AudioSourceError {
             // Caught ahead of the generic clause on purpose. `AudioSourceError`
             // already writes accurate copy for its two cases — the app quit, the
@@ -644,11 +716,50 @@ class RecorderViewModel: ObservableObject {
             // that with "make sure some audio is playing", which cannot help with
             // either. It also offered "Try again", which fails identically.
             Log.recorder.error("Capture source unavailable: \(sourceError.localizedDescription, privacy: .public)")
-            transition(to: .error(.sourceUnavailable(sourceError)))
+            failStart(with: .sourceUnavailable(sourceError))
         } catch {
             Log.recorder.error("Failed to start recording: \(error.localizedDescription, privacy: .public)")
-            transition(to: .error(.startFailed(error.localizedDescription)))
+            failStart(with: .startFailed(error.localizedDescription))
         }
+    }
+
+    /// Nobody was told that a recording had begun, so a file with sound in it is
+    /// mentioned here and not made the last recording.
+    private func failStart(with error: RecorderError) {
+        transition(to: .error(error), presentingError: false)
+        let sound = controller.failedStartSoundPlace.map { " " + Self.soundKeptMessage(in: $0) } ?? ""
+        presentError(error.message + sound, recovery: error.recovery)
+    }
+
+    static func soundKeptMessage(in folder: SaveFolder) -> String {
+        switch folder {
+        case .chosen: "The sound captured so far is in your save folder."
+        case .fallback: "Your save folder isn't available, so the sound captured so far is on your Desktop."
+        }
+    }
+
+    /// The start itself, timed: macOS can keep it waiting for ever, and so can
+    /// the clean-up after one that failed (BL-199).
+    ///
+    /// Once the user has been told, this start may only end. The controller asks
+    /// before each step, and a capture that comes on late is turned off again.
+    /// The state stays `.starting` until then, so everything a start forbids
+    /// stays forbidden.
+    private func startWithinLimit() async throws -> URL {
+        let watch = Task { [weak self, pollClock] in
+            do { try await pollClock.sleepWhileAwake(for: Self.stuckStartDelay) } catch { return }
+            // The start may have ended after the wait did, before this ran.
+            guard let self, !Task.isCancelled else { return }
+            isStartStuck = true
+            announce("\(statusText). \(Self.stuckStartMessage)")
+            // It says that nothing records and to quit, so make both true and safe.
+            await controller.giveUpStart()
+        }
+        defer {
+            watch.cancel()
+            isStartStuck = false
+        }
+        return try await controller.startRecording(format: selectedFormat) { [self] in !isStartStuck }
     }
 
     /// Drain an open take for explicit Quit. The termination coordinator
@@ -678,6 +789,7 @@ class RecorderViewModel: ObservableObject {
         guard state.canTransition(to: .stopping) else { return }
 
         transition(to: .stopping)
+        watchClose()
 
         stopTimer()
         defer { waveformSamples = Array(repeating: 0, count: 200) }
@@ -685,9 +797,13 @@ class RecorderViewModel: ObservableObject {
         // The controller releases the session as part of stopRecording().
         let file = controller.recordingFile
         let outcome: RecordingState
+        var isEmpty = false
         do {
             try await controller.stopRecording()
             outcome = pendingFailure.map { .error($0) } ?? .idle
+        } catch let empty as NoAudioCaptured {
+            isEmpty = true
+            outcome = .error(empty.writeFailure?.recorderError ?? pendingFailure ?? .noAudioCaptured)
         } catch let failure as WriteFailure {
             outcome = .error(failure.recorderError)
         } catch {
@@ -696,8 +812,17 @@ class RecorderViewModel: ObservableObject {
         }
         pendingFailure = nil
         // Persist before announcing the safe transition to Sparkle.
-        rememberClosedTake(file, mayDrag: outcome == .idle)
-        transition(to: outcome)
+        if isEmpty {
+            returnToPreviousRecording()
+        } else {
+            rememberClosedTake(file, mayDrag: outcome == .idle)
+        }
+        closeDidEnd()
+        if case .error(let error) = outcome {
+            transition(to: .error(whereItIs(error, isEmpty: isEmpty, file)))
+        } else {
+            transition(to: outcome)
+        }
     }
 
     /// Toggle recording state
@@ -782,6 +907,14 @@ class RecorderViewModel: ObservableObject {
 
     private var mayChangeLastRecording: Bool { state.allowsCaptureSourceChange && !isFinishingFailedTake }
 
+    /// The take that just closed got no sound, so it is not the last recording:
+    /// the one before it still is. That one is still in the store as well,
+    /// where only a take that is remembered replaces it.
+    private func returnToPreviousRecording() {
+        lastRecordingURL = previousRecording.url
+        completedRecording = previousRecording.drag
+    }
+
     /// Show and save the take whose file has just closed. It replaces the one
     /// before it even if it has gone, so that one can never come back over it.
     private func rememberClosedTake(_ file: RecordingDrag?, mayDrag: Bool) {
@@ -838,11 +971,8 @@ class RecorderViewModel: ObservableObject {
             // there, but can for a value restored from a much older build.
             return audioSource.knownAppName(forBundleID: bundleID) ?? bundleID
         case .mic(let deviceUID):
-            // Devices are enumerable at any time without a prompt, so unlike an
-            // app name this never has to fall back to a raw identifier in
-            // practice — only if the device was unplugged.
-            return audioSource.availableInputDevices()
-                .first { $0.uid == deviceUID }?.name ?? "Microphone"
+            // Validation cached the live name. Avoid discovery at the waveform rate.
+            return audioSource.knownInputDeviceName(forUID: deviceUID) ?? "Microphone"
         }
     }
 
@@ -1128,23 +1258,34 @@ class RecorderViewModel: ObservableObject {
         transition(to: .error(failure), presentingError: false)
 
         let file = controller.recordingFile
+        watchClose()
         failureTeardown = Task { [weak self] in
             guard let self else { return }
-            let outcome: RecorderError
+            var outcome = failure
+            var isEmpty = false
             do {
                 try await controller.finalizeAfterFailure()
-                outcome = failure
+            } catch is NoAudioCaptured {
+                // Why the take ended is the news, not that it was empty.
+                isEmpty = true
             } catch {
                 Log.recorder.error("Could not finalize the failed take: \(error.localizedDescription, privacy: .public)")
                 outcome = Self.recordingCloseError(error)
             }
-            rememberClosedTake(file, mayDrag: false)
+            let couldNotClose = outcome != failure
+            outcome = whereItIs(outcome, isEmpty: isEmpty, file)
+            if isEmpty {
+                returnToPreviousRecording()
+            } else {
+                rememberClosedTake(file, mayDrag: false)
+            }
+            closeDidEnd()
             // A user retry may already be waiting in .starting. Its state
             // belongs to the next take, so only update the error still shown.
             if case .error = state {
                 if outcome != failure { state = .error(outcome) }
                 presentError(outcome.message, recovery: outcome.recovery)
-            } else if outcome != failure {
+            } else if couldNotClose {
                 // The retry chose to move on from the failure, but not from a
                 // file that could not be closed: that is news about the
                 // previous recording, so say it without a recovery action.
@@ -1152,6 +1293,39 @@ class RecorderViewModel: ObservableObject {
             }
             isFinishingFailedTake = false
             refreshLastRecording()
+        }
+    }
+
+    /// Time the whole close, capture included: neither `stopCapture()` nor the
+    /// encoder has a limit, in any format.
+    private func watchClose() {
+        closeWatch = Task { [weak self, pollClock] in
+            do { try await pollClock.sleepWhileAwake(for: Self.stillSavingDelay) } catch { return }
+            // The close may have ended after the wait did, before this ran.
+            guard let self, !Task.isCancelled else { return }
+            isStillSaving = true
+            let status = state == .stopping ? statusText : "Something went wrong."
+            announce("\(status) \(Self.stillSavingMessage)")
+        }
+    }
+
+    private func closeDidEnd() {
+        closeWatch?.cancel()
+        closeWatch = nil
+        isStillSaving = false
+    }
+
+    /// "Still in your save folder" is not true of a file on a drive that was
+    /// pulled out, nor of a take that saved nothing.
+    private func whereItIs(_ error: RecorderError, isEmpty: Bool, _ file: RecordingDrag?) -> RecorderError {
+        switch error {
+        case .writeFailed(let detail) where isEmpty:
+            return .nothingSaved(detail)
+        case .writeFailed, .stopFailed, .incompleteTake:
+            guard !isEmpty, let file, savedFiles.isUnplugged(file.url.path) else { return error }
+            return .driveDisconnected(error.detail)
+        default:
+            return error
         }
     }
 
@@ -1175,6 +1349,7 @@ class RecorderViewModel: ObservableObject {
                 """)
             return
         }
+        if next != .recording && next != .starting { inputLevel.stop() }
         state = next
         refreshLastRecording()
         if presentingError, case .error(let recorderError) = next {
@@ -1283,9 +1458,9 @@ class RecorderViewModel: ObservableObject {
             if let name = captureSourceName { return "Recording \(name)" }
             return "Recording"
         case .starting:
-            return "Starting…"
+            return isStartStuck ? "Something went wrong" : "Starting…"
         case .stopping:
-            return "Stopping…"
+            return isStillSaving ? "Still saving…" : "Stopping…"
         case .recovering:
             return "Recovering…"
         case .error:
@@ -1301,6 +1476,11 @@ class RecorderViewModel: ObservableObject {
             // Naming the source here also pre-announces the failure that
             // `AudioSourceManager.validate()` would otherwise only raise *after*
             // the user commits to a click.
+            if case .mic(let uid) = audioSource.selectedSource {
+                let mic = audioSource.inputDeviceStatus(forUID: uid)
+                let name = mic.name ?? "Microphone"
+                return mic.isConnected ? "Ready to record \(name)" : "\(name) isn’t connected"
+            }
             if let name = captureSourceName { return "Ready to record \(name)" }
             return "Play something, then hit record"
         }

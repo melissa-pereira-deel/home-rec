@@ -54,10 +54,11 @@ struct WriteFailureTests {
             FileManager.default.createFile(atPath: url.path, contents: Data())
         }
 
-        func writeBuffer(_ buffer: AVAudioPCMBuffer) throws {
+        func writeBuffer(_ buffer: AVAudioPCMBuffer) throws -> AVAudioFrameCount {
             attemptedWrites += 1
             if attemptedWrites > throwAfter { throw failure }
             acceptedWrites += 1
+            return buffer.frameLength
         }
 
         func finalize() throws { finalizeCount += 1 }
@@ -149,7 +150,7 @@ struct WriteFailureTests {
 
         for _ in 0..<100 {
             let capture = MockAudioCapturing()
-            let encoder = FailingWriteEncoder(throwAfter: 0, failure: WAVWriterError.sizeLimitReached)
+            let encoder = FailingWriteEncoder(throwAfter: 1, failure: WAVWriterError.sizeLimitReached)
             let controller = RecordingController(
                 captureManager: capture,
                 audioRecorder: AudioRecorder(encoderFactory: { _ in encoder }),
@@ -157,13 +158,14 @@ struct WriteFailureTests {
                 audioSource: MockAudioSourceProviding()
             )
             let url = try await controller.startRecording(format: .wav)
+            #expect(capture.simulateAudioBuffer(makePCMBuffer()))
             capture.onStopCapture = { [weak capture] in
                 #expect(capture?.simulateAudioBuffer(makePCMBuffer()) == true)
                 capture?.onStopCapture = nil
             }
 
             await #expect(throws: WriteFailure.sizeLimitReached) { try await controller.stopRecording() }
-            #expect(encoder.attemptedWrites == 1)
+            #expect(encoder.attemptedWrites == 2)
             #expect(encoder.finalizeCount == 1)
             #expect(controller.recordingURL == nil)
             try FileManager.default.removeItem(at: url)

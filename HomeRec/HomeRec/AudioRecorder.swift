@@ -77,6 +77,9 @@ nonisolated final class AudioRecorder: AudioFileWriting, @unchecked Sendable {
     /// rather than re-reported: buffers arrive ~47×/sec, so an unlatched failure
     /// would raise an alert for every one of them.
     private var writeFailure: WriteFailure?
+    /// What the encoder has taken of this take. Only what it says it took: a
+    /// buffer it refused or passed over is not in the file.
+    private var acceptedFrames: Int64 = 0
     private var isClosing = false
 
     /// Snapshot of `onWriteError` taken at start and confined to the processing
@@ -135,6 +138,7 @@ nonisolated final class AudioRecorder: AudioFileWriting, @unchecked Sendable {
             try encoder.createFile(at: fileURL, sampleRate: sampleRate, channels: channels)
             self.encoder = encoder
             self.writeFailure = nil
+            self.acceptedFrames = 0
             self.activeWriteErrorHandler = handler
             self.activeWaveformHandler = waveformHandler
         }
@@ -164,9 +168,12 @@ nonisolated final class AudioRecorder: AudioFileWriting, @unchecked Sendable {
 
     /// Drains the capture queue's submitted buffers before finishing the file.
     /// The latch survives independently of delivery of the UI notification.
+    ///
+    /// Every way a take ends comes through here, so this is where a take with
+    /// no sound is told from a recording, and where its file goes (BL-186d).
     func stopRecording() async throws {
-        let (finalization, failure) = try await withCheckedThrowingContinuation {
-            (continuation: CheckedContinuation<(Result<Void, any Error>, WriteFailure?), any Error>) in
+        let ended = try await withCheckedThrowingContinuation {
+            (continuation: CheckedContinuation<EndedTake, any Error>) in
             processingQueue.async {
                 guard let encoder = self.encoder else {
                     continuation.resume(throwing: AudioRecorderError.notRecording)
@@ -176,18 +183,61 @@ nonisolated final class AudioRecorder: AudioFileWriting, @unchecked Sendable {
                 self.encoder = nil
                 self.activeWriteErrorHandler = nil
                 self.activeWaveformHandler = nil
+                let file = encoder.createdFile
                 let result = Result { try encoder.finalize() }
-                continuation.resume(returning: (result, self.writeFailure))
+                continuation.resume(returning: EndedTake(
+                    file: file, acceptedFrames: self.acceptedFrames,
+                    finalization: result, writeFailure: self.writeFailure
+                ))
             }
         }
 
         defer { processingQueue.sync { isClosing = false } }
+        let closeError: (any Error)?
         do {
-            try finalization.get()
-        } catch let pending as M4AFinishPending {
-            try await pending.waitForClose()
+            do {
+                try ended.finalization.get()
+            } catch let pending as M4AFinishPending {
+                try await pending.waitForClose()
+            }
+            closeError = nil
+        } catch {
+            closeError = error
         }
-        if let failure { throw failure }
+
+        guard ended.acceptedFrames > 0 else {
+            // FLAC closes an empty file and then says so with an error.
+            let didClose = closeError == nil || (closeError as? FLACEncoderError) == .noAudioWritten
+            await discardEmptyFile(of: ended, didClose: didClose)
+            throw NoAudioCaptured(writeFailure: ended.writeFailure)
+        }
+        if let closeError { throw closeError }
+        if let failure = ended.writeFailure { throw failure }
+    }
+
+    private struct EndedTake: Sendable {
+        let file: RecordingDrag?
+        let acceptedFrames: Int64
+        let finalization: Result<Void, any Error>
+        let writeFailure: WriteFailure?
+    }
+
+    /// Remove the file of a take that got no sound. Anything that leaves a
+    /// doubt keeps it: an empty file in the save folder does no harm, and a
+    /// removed recording cannot be brought back.
+    ///
+    /// On the processing queue, because the main actor must not wait for a disk.
+    private func discardEmptyFile(of take: EndedTake, didClose: Bool) async {
+        let removed = await withCheckedContinuation { continuation in
+            processingQueue.async {
+                guard didClose, take.writeFailure == nil, let file = take.file else {
+                    continuation.resume(returning: false)
+                    return
+                }
+                continuation.resume(returning: file.discardUnfinishedFile(ofAtMost: RecordingDrag.emptyFileLimit))
+            }
+        }
+        Log.recorder.info("The take got no audio; its file was \(removed ? "removed" : "left in place", privacy: .public)")
     }
 
     var createdFile: RecordingDrag? {
@@ -225,7 +275,7 @@ nonisolated final class AudioRecorder: AudioFileWriting, @unchecked Sendable {
         //
         // BL-112 made the encoders throw here; it never made this caller listen.
         do {
-            try encoder.writeBuffer(pcmBuffer)
+            acceptedFrames += Int64(try encoder.writeBuffer(pcmBuffer))
         } catch {
             // Classified here rather than downstream, because this is the only
             // place that still has the typed error. A size ceiling is not a

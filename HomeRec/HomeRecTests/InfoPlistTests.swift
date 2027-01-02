@@ -247,6 +247,37 @@ struct InfoPlistTests {
         #expect(string("LSMinimumSystemVersion") == "15.0")
     }
 
+    /// Versions before 2.11.2 have known security problems in the installer
+    /// (BL-193). Read from the framework inside the app, because the project can
+    /// name one version and a stale build folder still embed another.
+    @Test("The Sparkle in the app is 2.11.2 or newer, with every part an update needs")
+    func sparkleInTheAppIsCurrentAndWhole() throws {
+        let frameworks = try #require(appBundle.privateFrameworksURL)
+        let sparkle = try #require(
+            Bundle(url: frameworks.appendingPathComponent("Sparkle.framework", isDirectory: true)),
+            "Sparkle is not in the app"
+        )
+        let version = try #require(sparkle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
+        #expect(
+            version.compare("2.11.2", options: .numeric) != .orderedAscending,
+            "The app carries Sparkle \(version)"
+        )
+
+        // The installer, and the small app that shows progress and reopens
+        // Home Rec. Without one of them an update is found but never installed.
+        for tool in ["Autoupdate", "Updater.app/Contents/MacOS/Updater"] {
+            let path = sparkle.bundleURL.appendingPathComponent("Versions/Current/\(tool)").path
+            #expect(FileManager.default.isExecutableFile(atPath: path), "\(tool) is missing from Sparkle")
+        }
+    }
+
+    /// Home Rec ships as an app, never as an installer package. Saying so makes
+    /// Sparkle refuse one, whatever the feed claims and however it is signed.
+    @Test("Sparkle may not install a package")
+    func noPackageUpdates() {
+        #expect(appBundle.object(forInfoDictionaryKey: "SUAllowsPackageUpdates") as? Bool == false)
+    }
+
     /// `SUPublicEDKey` must be a real Ed25519 public key in the shipped bundle.
     ///
     /// The two halves of the Sparkle keypair are set in different places at

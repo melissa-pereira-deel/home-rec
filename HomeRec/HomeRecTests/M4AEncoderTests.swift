@@ -194,7 +194,8 @@ struct M4AEncoderTests {
         )
     }
 
-    private nonisolated final class HeldFinish: Sendable {
+    /// Also used by `EmptyTakeTests`.
+    nonisolated final class HeldFinish: Sendable {
         private struct State: Sendable {
             var callback: (@Sendable () -> Void)?
             var released = false
@@ -223,7 +224,7 @@ struct M4AEncoderTests {
         }
     }
 
-    @Test("A delayed writer keeps its file, recovery exclusion and Sparkle gate until it closes",
+    @Test("A delayed writer says so after 30 s, and keeps its file, recovery exclusion and Sparkle gate until it closes",
           arguments: [false, true])
     func delayedWriterRetainsOwnership(failedTake: Bool) async throws {
         let hold = HeldFinish()
@@ -238,6 +239,7 @@ struct M4AEncoderTests {
         let capture = MockAudioCapturing()
         let location = MockSaveLocationProviding(directory: directory)
         let source = MockAudioSourceProviding()
+        let pollClock = ManualPollClock()
         let controller = RecordingController(
             captureManager: capture,
             audioRecorder: AudioRecorder(encoderFactory: { _ in
@@ -249,7 +251,7 @@ struct M4AEncoderTests {
             controller: controller, permissions: MockPermissionProviding(.granted),
             clock: ManualClock(), saveLocation: location, audioSource: source,
             installLocation: MockInstallLocationProviding(), defaults: defaults,
-            notificationCenter: NotificationCenter(), lastRecordingStore: store
+            notificationCenter: NotificationCenter(), pollClock: pollClock, lastRecordingStore: store
         )
         model.setFormat(.m4a)
         await model.startRecording()
@@ -272,6 +274,11 @@ struct M4AEncoderTests {
             stop = Task { await model.stopRecording() }
         }
         await waitUntil("AVFoundation to reach its held finish callback") { hold.isHeld }
+        #expect(model.statusText == (failedTake ? "Something went wrong" : "Stopping…"))
+        await waitUntil("the close to be timed") { pollClock.pendingWaits == 1 }
+        pollClock.advance(by: RecorderViewModel.stillSavingDelay)
+        await waitUntil("the user to be told") { model.isStillSaving }
+        #expect(model.statusText == (failedTake ? "Something went wrong" : "Still saving…"))
 
         // This deadline is longer than the encoder's synchronous wait. The
         // callback is withheld throughout, exercising the asynchronous handoff.
@@ -290,6 +297,7 @@ struct M4AEncoderTests {
         #expect(model.recordingURLProvider() == url)
         #expect(store.load() == nil)
         #expect(!model.allowsProcessTermination)
+        #expect(model.isStillSaving, "nothing has closed, so the message stays")
         #expect(installs == 0)
         #expect(FileManager.default.fileExists(atPath: url.path))
 
@@ -297,6 +305,7 @@ struct M4AEncoderTests {
         await stop?.value
         await waitUntil("the callback to release the parked update") { installs > 0 }
         sparkle.release()
+        #expect(!model.isStillSaving)
         #expect(installs == 1)
         #expect(quitReplies == [true])
         #expect(controller.recordingURL == nil)

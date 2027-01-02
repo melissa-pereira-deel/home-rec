@@ -121,10 +121,10 @@ contract, and the compiler believes the annotations. On Xcode 16.4 that file
 still drew a warning; on the pinned 26.x it draws none. **So this check reports
 the riskiest file in the app clean, and flipping the mode would make it look
 verified.** The race is now fixed under a Thread Sanitizer test that exercises
-the real capture manager (`ScreenCaptureAudioManagerTests`): the state is
-confined to `audioQueue`. That confinement is invisible to the compiler — the
-properties are `nonisolated(unsafe)` — so **that test, not a clean build, is
-what checks it**, in Swift 5 or 6 mode alike.
+the real capture manager (`ScreenCaptureAudioManagerTests`): the state is in
+each recording's `CaptureReceiver`, confined to `audioQueue`. That confinement
+is invisible to the compiler — the class is `@unchecked Sendable` — so **that
+test, not a clean build, is what checks it**, in Swift 5 or 6 mode alike.
 
 And a local probe saying `SWIFT_VERSION=6` builds proves nothing about the CI
 toolchain — see above.
@@ -133,9 +133,10 @@ toolchain — see above.
       exits 0 for the preserved DMG
 - [ ] **One launch-and-record on macOS 15**, the deployment floor. CI opens the
       app there (`Launch on macOS 15`), which proves that it starts and shows a
-      window. The suite runs on `macos-26`, because the pinned Xcode cannot run
-      it on an older image (see above), and nothing automated can grant the
-      permission to record, so recording on macOS 15 still needs a person
+      window, and **Real capture (macos-15)** runs its recording code there in a
+      small tool. The suite runs on `macos-26`, because the pinned Xcode cannot
+      run it on an older image (see above). Nothing automated can give the app
+      itself the permission to record, so that still needs a person
 - [ ] Strict-concurrency warnings **read from CI**, split app-owned vs vendored,
       noted with the Xcode version CI reported them on; the app-owned number has
       not grown
@@ -206,6 +207,44 @@ below. A Debug build cannot answer it.
 - [ ] **Per-app** — play audio in the selected app *and* another app
       simultaneously; the file contains **only** the selected one
 - [ ] **Microphone** — record; correct pitch and speed
+- [ ] **Two recordings right after each other (BL-186c)** — from the Mac's sound
+      and from one app, read it from CI: **Real capture (macos-15)** and
+      **Real capture (macos-26)** are green on the release commit. They record
+      back to back with the app's own recording code while tones play, and check
+      that each WAV has sound from the start to the end, at the right pitch, with
+      nothing from the recording before or from another app. If a job says COULD
+      NOT CHECK or did not run, do these two by hand as well, as below.
+- [ ] **The same from a microphone, by hand** — on macOS 26 **and** macOS 15.
+      Count aloud. Record about 5 seconds, stop, and press record again at once
+      for another 5; note the number you were at as you pressed it. Both files
+      have sound from the start to the end, and the second does not start with a
+      number from before you pressed record again.
+      *Why by hand:* CI does not record a microphone, and it runs the recording
+      code in a small tool, not in the app that has to be given the permission.
+- [ ] **A recording that gets no sound (BL-186d)** — make a recording with sound,
+      then press record and stop as fast as you can, a few times in each format.
+      Each time either a short recording is saved and plays, or Home Rec says "No
+      audio was captured for this recording", no new file is in the folder, and
+      the recording before it is still shown and drags. Then record 10 seconds
+      with nothing playing: note whether macOS sends silence, which is kept, or
+      nothing, which is reported.
+      *Why by hand:* the suite decides itself whether sound arrives. When macOS
+      sends the first of it, and whether it sends silence, only a real capture shows.
+- [ ] **A start that hangs, and the Mac asleep meanwhile (BL-199)** — first the
+      ordinary case: record from **All System Audio**, from one app and from a
+      microphone; each starts as fast as before. Then, if macOS shows a Screen
+      Recording request after you pressed record, leave it open: after 30 seconds
+      the window and the menu bar popover say "Home Rec can't start recording
+      right now", the record button is off, and VoiceOver reads it once. Answer
+      the request: no recording begins, Home Rec says it couldn't start, and the
+      next press records. Once more, but quit while the message shows: the save
+      folder has no new file, or one that plays, and **Recover Recordings** has
+      nothing new. If there is a hang to try it on, put the Mac to sleep
+      for a few minutes within the 30 seconds: the message doesn't show at once
+      on waking.
+      *Why by hand:* the suite holds the start itself, with a clock of its own.
+      Whether macOS keeps a start waiting while its request is open, how the two
+      look together, and what real sleep does to the wait only show on a Mac.
 - [ ] **Microphone at 44.1 kHz** — the *sample-rate* path. BL-150 fixed the
       channel path and explicitly did not cover this one, and 44.1 kHz is the
       likely majority configuration for the hardware this app targets.
@@ -238,7 +277,12 @@ below. A Debug build cannot answer it.
       everything — run them if you doubt it.
 - [ ] Selected app quits mid-recording → partial file plays, banner shown
 - [ ] Mic unplugged mid-recording → partial file plays, banner shown
-- [ ] Mic unplugged while idle → menu shows "(not connected)", checked, disabled
+- [ ] **A real USB microphone, unplugged while idle (BL-152)** — choose it, unplug
+      it, open the menu: its submenu shows its own name and "(not connected)",
+      checked and disabled. Quit, reopen with it still unplugged and check
+      again. Record must refuse and say the microphone isn't connected. Plug it
+      back in: the next menu lists it as connected and Record uses it. None of
+      this may show a microphone prompt before Record is pressed
 - [ ] **The last recording survives a relaunch (BL-143)** — record, stop, ⌘Q,
       reopen. In the window and popover, **Show in Finder** selects that
       file. Hover for the open hand and drag from each surface into a different
@@ -301,7 +345,9 @@ below. A Debug build cannot answer it.
       *Why by hand:* when the display sleeps, macOS ends the capture and the
       take with it. The suite checks when Home Rec asks for the display and
       that macOS has the request, not that macOS honours it while capturing.
-      Turning the display off by hand still ends the take, with a message.
+      Turning the display off by hand still ends the take. Do that once: the
+      message names the display, and the file plays up to that moment. Lock the
+      screen once during a take too, and note what happens; nobody has tried.
 - [ ] **A drive that comes back (BL-186a)** — with the last recording on a USB
       drive and the window and popover open in turn, unplug the drive: the
       filename goes without a click or a message. Plug it in: it comes back
@@ -322,6 +368,32 @@ below. A Debug build cannot answer it.
       The file controls should disappear during a take. Move the completed
       file away and check a replacement at its old path cannot be dragged.
 
+## Keyboard, VoiceOver and a second display (BL-142a)
+
+The suite checks where the button *asks* for its menu and what the input level
+element says. It never opens a real menu, which would take over the screen, and
+it can't hear VoiceOver.
+
+- [ ] **The ••• menu opens under its button** — in the menu bar popover, park the
+      pointer in a far corner. Turn on Keyboard navigation in System Settings,
+      Tab to •••, press Space. The menu opens just below the button with left
+      edges aligned, not at the pointer. ↓ reaches the first row. Click ••• with
+      the mouse: same place
+- [ ] **Esc returns to •••** — after Esc the popover is still open and the focus
+      ring is back on •••; Space opens the menu again. After a mouse click and
+      Esc, no focus ring appears
+- [ ] **VoiceOver** — VO-Space on "More options" opens the menu in the same
+      place, and Esc returns the VoiceOver cursor to it. There is no second,
+      unlabelled stop behind the button
+- [ ] **Second display** — with the popover on one display and the pointer on the
+      other, the menu opens on the popover's display. Near the bottom of a
+      screen macOS may move it; every row must still be reachable
+- [ ] **Input level** — record with VoiceOver on, in the window and the popover.
+      Moving to the waveform reads "Input level" and "Receiving sound"; pause the
+      audio and it reads "No sound" a second or so later. With the VoiceOver
+      cursor anywhere else, nothing is announced as the sound comes and goes.
+      Before and after a take the element isn't there
+
 ## Crash durability — one force-quit per format
 
 ⚠️ **The highest-value check on this page.** `CHANGELOG.md` promises interrupted
@@ -335,6 +407,9 @@ real force-quit is a claim, not a fact.
       Recordings repairs it**, repaired file opens
 - [ ] Recovery never lists the recording currently in progress
 - [ ] Recovery never touches a file that finished normally
+- [ ] **A long FLAC** (half an hour or more): while it is recovered, its row
+      shows a spinner and its buttons are off, and the main window still
+      responds. Close the window midway: the file is offered again
 
 ## Quit durability — one ⌘Q per format (BL-174)
 
@@ -530,6 +605,11 @@ before it matters:
 - [ ] Tamper check: change one character of the staging entry's `edSignature`
       — Sparkle must **refuse** it. A signature check nobody has seen reject
       anything is not known to work.
+- [ ] **When Sparkle itself changed, also rehearse N+1 → N+2.** The old Sparkle
+      installs N+1, so a fault in the new one shows only at the update after it,
+      when nobody can be sent a repair. Do it with a copy that carries the
+      quarantine mark, as a downloaded one does, and once with automatic updates
+      on: that one installs at quit and does not reopen the app.
 
 > ⚠️ **Installing the scratch N anywhere but `/Applications` silently voids two
 > of those checks.** Putting it in `~/Desktop` protects the real install, which

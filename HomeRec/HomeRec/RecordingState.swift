@@ -30,6 +30,19 @@ enum WriteFailure: Error, Equatable {
     }
 }
 
+/// A take ended without one frame of sound in its file, whatever the format
+/// (BL-186d). Thrown instead of any other error, so that nobody downstream
+/// mistakes the file for a recording.
+///
+/// Silence is not this: zeros are sound that was captured.
+nonisolated struct NoAudioCaptured: Error, Equatable, LocalizedError {
+    /// Why nothing could be written, if that is the reason. The file is then
+    /// left where it is.
+    var writeFailure: WriteFailure?
+
+    var errorDescription: String? { "No audio was captured for this recording" }
+}
+
 /// A recoverable failure surfaced to the user during recording.
 enum RecorderError: Error, Equatable, Sendable {
     case startFailed(String)
@@ -50,6 +63,9 @@ enum RecorderError: Error, Equatable, Sendable {
     case microphoneDenied
     case stopFailed(String)
     case incompleteTake
+    /// The take was stopped before any sound reached it, so there is no
+    /// recording (BL-186d).
+    case noAudioCaptured
     /// A start arrived while the previous take still owned its output file.
     ///
     /// Distinct from `.startFailed` because nothing is wrong and no diagnosis
@@ -61,6 +77,11 @@ enum RecorderError: Error, Equatable, Sendable {
     /// The encoder refused a buffer mid-take, so the file stopped growing while
     /// the recording still looked healthy (BL-173).
     case writeFailed(String)
+    /// The same, before any sound was in the file.
+    case nothingSaved(String)
+    /// The file could not be finished because its drive went away. What it
+    /// holds is there, not in the save folder.
+    case driveDisconnected(String)
     /// The take reached the largest size a WAV file can hold (BL-170). Unlike
     /// every other case here, **nothing went wrong** — the file is complete.
     case sizeLimitReached
@@ -73,12 +94,14 @@ enum RecorderError: Error, Equatable, Sendable {
     nonisolated var detail: String {
         switch self {
         case .startFailed(let detail), .stopFailed(let detail), .streamFailed(let detail),
-             .writeFailed(let detail):
+             .writeFailed(let detail), .nothingSaved(let detail), .driveDisconnected(let detail):
             return detail
         case .sizeLimitReached:
             return "WAV data chunk reached its 4 GiB maximum"
         case .incompleteTake:
             return "M4A writer closed with buffers still pending"
+        case .noAudioCaptured:
+            return "the take closed without a single frame"
         case .stillFinishing:
             return "the previous take still owns its output file"
         case .sourceUnavailable(let error):
@@ -111,13 +134,23 @@ enum RecorderError: Error, Equatable, Sendable {
             return "Home Rec couldn't finish saving the recording. Check your save folder for the audio captured so far."
         case .incompleteTake:
             return "The M4A recording was saved in your save folder, but some audio at the end could not be written."
+        case .noAudioCaptured:
+            return "No audio was captured for this recording. Check that audio was playing, then record again."
         case .streamFailed:
-            return "Recording stopped unexpectedly. This usually means Screen Recording permission was turned off, or another app took over audio capture."
+            // macOS says only that it ended the capture, in the system's own
+            // language. So name what does it, and don't pick one: the display is
+            // the likeliest, and it is the one nobody thinks of (BL-196).
+            return "Recording stopped because macOS ended the capture. This happens when the display turns off or the lid is closed, or when Screen Recording permission is turned off."
         case .writeFailed:
             // Names the outcome, not the cause: at this point we cannot tell a
             // full disk from an ejected drive or a revoked folder permission,
             // and guessing wrong sends the user to fix the wrong thing.
             return "Home Rec stopped recording because it couldn't save the audio. What was captured up to that point is still in your save folder."
+        case .nothingSaved:
+            return "Home Rec couldn't save any of the audio, so there is no recording. Check the disk space or choose another save folder."
+        case .driveDisconnected:
+            // "Should": the last seconds may be missing, and nobody can look.
+            return "The drive was disconnected before Home Rec finished saving this recording. What was saved before that should still be on the drive."
         case .sizeLimitReached:
             // Deliberately not phrased as a failure. The recording is complete
             // and valid; it met a limit of the WAV format itself, and the other
@@ -149,9 +182,9 @@ enum RecorderError: Error, Equatable, Sendable {
             return .openSettings
         case .outputCreationFailed, .saveLocationUnavailable:
             return .chooseFolder
-        case .stopFailed, .incompleteTake, .diskFull, .sizeLimitReached:
+        case .stopFailed, .incompleteTake, .noAudioCaptured, .diskFull, .sizeLimitReached:
             return nil
-        case .writeFailed:
+        case .writeFailed, .nothingSaved, .driveDisconnected:
             // No `.tryAgain`: whatever stopped the write — a full disk, a
             // disconnected volume — is still true a second later, so retrying
             // fails identically. Same reasoning as `.sourceUnavailable`.

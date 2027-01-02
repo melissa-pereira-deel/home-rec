@@ -22,5 +22,8 @@
 	<string>https://homerec.app/appcast.xml</string>
 	<key>SUPublicEDKey</key>
 	<string>Ct7SdKlu1q13CxSRJ1BDZ/fdl3mCmoLDyJHszICicT4=</string>
+	<!-- Home Rec is only ever offered as an app, so a package is never ours. -->
+	<key>SUAllowsPackageUpdates</key>
+	<false/>
 </dict>
 </plist>

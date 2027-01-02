@@ -24,5 +24,9 @@ protocol AudioCapturing: AnyObject, Sendable {
     func setupCapture(source: AudioSource, audioCallback: @escaping (AVAudioPCMBuffer) -> Void) async throws
     func startCapture() async throws
     func stopCapture() async throws
+    /// Lets no more sound through, without waiting for the capture to stop:
+    /// that has no limit. Takes effect with the call. Once it returns, all that
+    /// arrived before has reached the callback.
+    func endDelivery() async
     func cleanup() async
 }

@@ -12,6 +12,8 @@ import os
 enum RecordingControllerError: Error {
     case insufficientDiskSpace
     case sessionInProgress
+    /// The caller stopped waiting before the start was through (BL-199).
+    case startedTooLate
 }
 
 /// Controller that coordinates audio recording workflow
@@ -90,11 +92,13 @@ class RecordingController: RecordingControlling {
     /// - Returns: URL where the recording is being saved
     /// - Throws: Error if recording cannot start
     @MainActor
-    func startRecording(format: AudioFormat) async throws -> URL {
+    func startRecording(format: AudioFormat, mayGoOn: @MainActor () -> Bool) async throws -> URL {
         // Pre-flight: fail before touching disk if the selected source isn't
         // capturable right now (BL-100 — e.g. the chosen app isn't running).
+        failedStartSoundPlace = nil
         let source = audioSource.selectedSource
         try await audioSource.validate(source)
+        guard mayGoOn() else { throw RecordingControllerError.startedTooLate }
 
         // Validation suspends. A take that acquired ownership meanwhile must
         // keep it until teardown completes, even if the UI has entered error.
@@ -109,7 +113,7 @@ class RecordingController: RecordingControlling {
             throw RecordingControllerError.insufficientDiskSpace
         }
 
-        let session = RecordingSession(fileURL: fileURL)
+        let session = RecordingSession(fileURL: fileURL, folder: saveFolder(of: fileURL))
         self.session = session
         installSinks(for: session)
 
@@ -131,11 +135,15 @@ class RecordingController: RecordingControlling {
             try await captureManager.setupCapture(source: source) { pcmBuffer in
                 recorder.processAudioSample(pcmBuffer)
             }
+            guard mayGoOn() else { throw RecordingControllerError.startedTooLate }
 
             // Start capturing system audio
             try await captureManager.startCapture()
+            // Nothing may suspend from here to the return: see the protocol.
+            guard mayGoOn() else { throw RecordingControllerError.startedTooLate }
+            self.session?.hasBegun = true
         } catch {
-            await rollbackFailedStart(fileURL: fileURL)
+            await rollbackFailedStart()
             throw error
         }
 
@@ -143,6 +151,48 @@ class RecordingController: RecordingControlling {
         endDisplayOn = beginDisplayOn()
         Log.recorder.info("Recording started")
         return fileURL
+    }
+
+    func giveUpStart() async {
+        guard let given = session, !given.hasBegun else { return }
+        await captureManager.endDelivery()
+        // The start can have ended meanwhile, and the next one begun.
+        guard session?.id == given.id else { return }
+        _ = await closeFailedStart()
+    }
+
+    /// Finish the file of this start: removed if it is empty, playable if not.
+    /// Once only, whoever asks first; the other waits for the same close. Not
+    /// before `endDelivery()`, or sound that had already arrived is lost.
+    private func closeFailedStart() async -> Bool {
+        if let closing = session?.failedStartClose { return await closing.value }
+        // The file as the encoder made it: later there may be another at its path.
+        let file = session?.file
+        let audioRecorder = audioRecorder
+        let closing = Task { @MainActor in
+            var maySoundBeIn = true
+            do {
+                try await audioRecorder.stopRecording()
+            } catch let empty as NoAudioCaptured {
+                // A write that failed may still have stored a part.
+                maySoundBeIn = empty.writeFailure != nil
+            } catch {
+                // It could not be closed, which says nothing about what it holds.
+            }
+            guard let file else { return false }
+            return await !Self.removeIfEmpty(file) && maySoundBeIn
+        }
+        session?.failedStartClose = closing
+        return await closing.value
+    }
+
+    /// Away from the main actor, which must not wait for a disk.
+    private nonisolated static func removeIfEmpty(_ file: RecordingDrag) async -> Bool {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(returning: file.discardUnfinishedFile(ofAtMost: RecordingDrag.emptyFileLimit))
+            }
+        }
     }
 
     /// Route everything the layers below report through a check that it comes
@@ -234,33 +284,31 @@ class RecordingController: RecordingControlling {
 
     /// Release everything a failed start acquired, then let the caller rethrow.
     ///
-    /// Deliberately best-effort — every call here is `try?`, per this project's
-    /// rule that `try?` belongs in cleanup and nowhere else. A rollback that
+    /// Deliberately best-effort: nothing here is rethrown. A rollback that
     /// threw would replace the diagnosis with its own, the mistake BL-016 fixed
     /// on the stop path.
     ///
-    /// **The file is removed unconditionally, and that is safe because no audio
-    /// can have reached it.** The capture callback is installed during
-    /// `setupCapture`, but cannot fire until `stream.startCapture()` has
-    /// succeeded — so a throw anywhere above means zero buffers were written.
-    /// `noAudioIsCapturedOnAFailedStart` pins that precondition; if capture ever
-    /// begins delivering earlier, it fails rather than letting this silently
-    /// discard a real take.
+    /// **A file with sound in it stays** (BL-199). Nothing promises that none
+    /// has arrived: the callback is installed during `setupCapture`, and macOS
+    /// may use it before `startCapture()` reports back, above all in a start
+    /// that was given up on. An empty file goes, as one does after Stop.
     ///
-    /// Leaving the file is not the safer option it looks like. An abandoned WAV
+    /// Leaving an empty file is not the safer option it looks like. An abandoned WAV
     /// is exactly 44 bytes, and `isUnfinalized` tests `total > headerByteCount`
     /// — `44 > 44` is false, so it reports **true** and puts a "Too short to
     /// recover" row in Recover Recordings for a crash that never happened.
     /// Finalizing instead of deleting does not help: it rewrites the same 44
     /// bytes. FLAC and M4A orphans are skipped by the scanner but still litter
     /// the save folder with unopenable files.
-    private func rollbackFailedStart(fileURL: URL) async {
+    private func rollbackFailedStart() async {
+        // First, and not left to `cleanup`: that waits for the capture to stop,
+        // which macOS may never report, with sound still arriving.
+        await captureManager.endDelivery()
         await captureManager.cleanup()
-        try? await audioRecorder.stopRecording()
+        let hasSound = await closeFailedStart()
         audioRecorder.onWaveformData = nil
-        if let file = session?.file, file.url == fileURL {
-            file.discardUnfinishedFile()
-        }
+        // Not there any more, or not ours: then there is nothing to tell.
+        if hasSound, let session, session.file?.isAtOriginalPath == true { failedStartSoundPlace = session.folder }
         session = nil
         Log.recorder.error("Recording start failed; rolled back")
     }
@@ -281,6 +329,7 @@ class RecordingController: RecordingControlling {
             try await audioRecorder.stopRecording()
         } catch is WriteFailure {
             // The close succeeded and the write failure was already reported.
+            // `NoAudioCaptured` does go on: the caller must not remember that take.
         }
     }
 
@@ -296,7 +345,15 @@ class RecordingController: RecordingControlling {
 
     var recordingFile: RecordingDrag? { session?.file }
 
+    private(set) var failedStartSoundPlace: SaveFolder?
+
     // MARK: - File path
+
+    /// Asked of the path itself: the chosen folder can come back at any moment.
+    private func saveFolder(of file: URL) -> SaveFolder {
+        guard let chosen = saveLocation.configuredDirectory else { return .chosen }
+        return file.deletingLastPathComponent().path == chosen.path ? .chosen : .fallback
+    }
 
     /// Generate a unique file path in the resolved save directory, with the
     /// extension for `format` (BL-015). `internal` for unit testing. The directory

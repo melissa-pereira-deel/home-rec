@@ -178,7 +178,8 @@ nonisolated final class M4AEncoder: AudioFileEncoder {
         self.input = input
     }
 
-    func writeBuffer(_ buffer: AVAudioPCMBuffer) throws {
+    @discardableResult
+    func writeBuffer(_ buffer: AVAudioPCMBuffer) throws -> AVAudioFrameCount {
         guard let input = input, writer != nil else { throw M4AEncoderError.notOpen }
 
         // Presentation times are stamped from the *declared* input rate while the
@@ -197,12 +198,13 @@ nonisolated final class M4AEncoder: AudioFileEncoder {
         let pts = CMTime(value: totalInputFrames, timescale: CMTimeScale(inputSampleRate))
         guard let sample = Self.makeInterleavedSampleBuffer(from: buffer, presentationTime: pts) else {
             // Bad/empty buffer: drop it (matches the WAV path's hot-path tolerance).
-            return
+            return 0
         }
         totalInputFrames += Int64(buffer.frameLength)
 
         pending.append(sample)
         guard drainPending(into: input) else { throw M4AEncoderError.writeFailed }
+        return buffer.frameLength
     }
 
     /// Append as many pending buffers as the input will currently accept.

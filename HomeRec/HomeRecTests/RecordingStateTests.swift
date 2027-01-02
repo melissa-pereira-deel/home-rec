@@ -82,4 +82,12 @@ struct RecordingStateTests {
         #expect(RecoverySuggestion.openSettings.label == "Open settings")
         #expect(RecoverySuggestion.tryAgain.label == "Try again")
     }
+
+    /// It used to blame the permission or another app only, also when the
+    /// display had turned off, which ends every capture (BL-196).
+    @Test("A capture that macOS ended names the display, the lid and the permission")
+    func captureEndedByMacOS() {
+        #expect(RecorderError.streamFailed("no displays or windows to capture").message
+            == "Recording stopped because macOS ended the capture. This happens when the display turns off or the lid is closed, or when Screen Recording permission is turned off.")
+    }
 }

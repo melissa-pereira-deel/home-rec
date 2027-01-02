@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.2] - 2027-01-15
+
+### Recording fixes
+
+- If a recording takes unusually long to save, Home Rec now says so and tells you that you can quit. Before, it could stay on **Stopping…** or, after a failed recording, on **Starting…** until you quit.
+- Each recording now receives its sound separately. If some sound from one recording arrives late, it can't end up in the next one. This is a precaution: we know of no recording where it happened.
+- If a recording gets no sound at all, Home Rec now says so in every format and doesn't keep the empty file. Your recording before it stays in the window and menu bar. Before, an empty WAV or M4A took its place, and only FLAC told you. A silent recording is still kept.
+- If macOS never lets a recording start, Home Rec now says so after 30 seconds instead of staying on **Starting…**, and records nothing from then on, even if macOS lets it start later. If a start fails after some sound arrived, that sound is kept and the message says so. The message about a recording that couldn't be saved is now also right when its drive was disconnected or nothing was saved.
+- **Recover Recordings** no longer freezes Home Rec while it repairs a long recording, and needs far less memory for it. If it can't read any audio in a FLAC file, it now says so instead of removing the file from the list. Repairing a file now leaves at least 100 MB free on the drive, so that you can still record.
+- If a recording ends because the display turned off or the lid was closed, the message now says that this can be the reason. Before, it named only the permission or another app.
+- A recording that gets no sound no longer shows the waveform of a failed recording before it.
+
+### Updates
+
+- Home Rec now uses Sparkle 2.11.2 to install its updates. It includes security fixes made since the version used before. You update Home Rec the same way as always.
+
+### Capture menu and accessibility
+
+- The microphone menu remembers a disconnected device’s name. The window tells you when it’s unavailable.
+- The ••• menu opens under its button, including when opened from the keyboard or VoiceOver.
+- During a recording, VoiceOver can read whether sound is reaching the recorder in the window and menu bar popover.
+
 ## [1.3.1] - 2027-01-01
 
 ### Recording fixes

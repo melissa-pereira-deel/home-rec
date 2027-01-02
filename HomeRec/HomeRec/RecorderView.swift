@@ -24,7 +24,7 @@ struct RecorderView: View {
             systemImage: viewModel.canRecord
                 ? (viewModel.isRecording ? "stop.circle.fill" : "record.circle")
                 : nil,
-            emphasis: viewModel.canRecord ? .primary : .primaryNeutral,
+            emphasis: viewModel.longWaitMessage != nil ? .blocked : (viewModel.canRecord ? .primary : .primaryNeutral),
             size: .large
         ) {
             if viewModel.installLocationBlocksRecording {
@@ -35,6 +35,7 @@ struct RecorderView: View {
         }
         .frame(width: 220)
         .keyboardShortcut("r", modifiers: .command)
+        .disabled(viewModel.longWaitMessage != nil)
     }
 
     var body: some View {
@@ -112,6 +113,7 @@ struct RecorderView: View {
                     )
                 )
                 .frame(height: 60)
+                .overlay(InputLevelElement(monitor: viewModel.inputLevel))
             }
 
             // Permission guidance (inline, above button).
@@ -128,6 +130,12 @@ struct RecorderView: View {
             if viewModel.installLocationBlocksRecording, let message = viewModel.installNotice {
                 // Verbatim from InstallLocation.explanation — one sentence, one
                 // source, every surface (see the comment there).
+                Text(message)
+                    .font(.custom("Inter-Regular", size: 13, relativeTo: .body))
+                    .foregroundColor(.secondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if let message = viewModel.longWaitMessage {
                 Text(message)
                     .font(.custom("Inter-Regular", size: 13, relativeTo: .body))
                     .foregroundColor(.secondary)
@@ -152,7 +160,8 @@ struct RecorderView: View {
 
             // Keep the destination close to the transport control.
             VStack(spacing: 12) {
-                if !viewModel.installLocationBlocksRecording && viewModel.permissionStatus != .granted {
+                if !viewModel.installLocationBlocksRecording && viewModel.permissionStatus != .granted
+                    && viewModel.longWaitMessage == nil {
                     PermissionActions(size: .large)
                 } else {
                     mainButton

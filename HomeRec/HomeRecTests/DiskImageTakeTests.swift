@@ -44,7 +44,7 @@ struct DiskImageTakeTests {
                 store.save(url, drag: first)
                 let original = try #require(scanner.scan().first)
                 let recovery = RecoveryViewModel(scanner: scanner, recoveredStore: recovered)
-                recovery.recover(original)
+                await recovery.recover(original)
                 try #require(recovery.recordings.isEmpty && recovered.load().count == 1)
                 try await disk.swapForNewFAT32()
                 let second = try write(2, date.addingTimeInterval(3600))
@@ -214,7 +214,7 @@ struct DiskImageTakeTests {
     /// drive; what must survive on the Mac is the app: one message, the file let
     /// go of, and a next take that records.
     @Test("Pulling the drive out during a take ends it with one message, and the next take records",
-          .timeLimit(.minutes(3)),
+          .hangLimit,
           arguments: [DiskImage.FileSystem.exFAT, .fat32, .hfsPlus], AudioFormat.available)
     func pulledOutDuringTake(fileSystem: DiskImage.FileSystem, format: AudioFormat) async throws {
         try await DiskImage.withVolume(fileSystem) { disk in
@@ -244,7 +244,7 @@ struct DiskImageTakeTests {
                 }
                 // Required, because starting again waits for this and would hang.
                 try #require(app.viewModel.allowsProcessTermination, "the take never finished closing")
-                #expect(messages.count == 1 && couldNotSave.contains(messages[0]), "\(messages)")
+                #expect(messages == [RecorderError.driveDisconnected("").message])
 
                 // To the Mac's own disk while the drive is away, then to the drive.
                 let elsewhere = FileManager.default.temporaryDirectory
@@ -266,7 +266,98 @@ struct DiskImageTakeTests {
                 await waitUntil("Stop to end", timeout: .seconds(30)) { app.viewModel.allowsProcessTermination }
                 try #require(app.viewModel.allowsProcessTermination, "Stop never ended")
                 await stop.value
-                #expect(messages.count == 1 && couldNotSave.contains(messages[0]), "after Stop: \(messages)")
+                #expect(messages == [RecorderError.driveDisconnected("").message], "after Stop")
+            }
+        }
+    }
+
+    @Test("On each kind of drive, a take with no sound goes, and nothing else goes with it",
+          arguments: [DiskImage.FileSystem.exFAT, .fat32, .hfsPlus])
+    func emptyTakes(on fileSystem: DiskImage.FileSystem) async throws {
+        try await DiskImage.withVolume(fileSystem) { disk in
+            try await withDefaults { defaults in
+                let app = App(savingTo: disk.volume, remembering: defaults)
+                try await finishedTake(.wav, in: app, remembering: defaults)
+                let earlier = try #require(app.viewModel.recordingDrag)
+                let before = try contents(of: disk)
+                @MainActor func expectEarlier(_ format: AudioFormat) {
+                    #expect(app.viewModel.errorMessage == RecorderError.noAudioCaptured.message)
+                    #expect(app.viewModel.recordingDrag == earlier, "\(format)")
+                    #expect(earlier.canStartDrag(), "\(format)")
+                    #expect(LastRecordingStore(defaults: defaults).load()?.drag == earlier, "\(format)")
+                }
+
+                for format in AudioFormat.available {
+                    _ = try await app.start(format)
+                    try #require(try contents(of: disk).count == before.count + 1)
+                    await app.viewModel.stopRecording()
+                    #expect(try contents(of: disk) == before, "\(format): the empty file stayed")
+                    expectEarlier(format)
+
+                    // Another file at its path, made at once: on FAT32 it can
+                    // have the same creation time. Empty too, or with something.
+                    for other in [Data(), Data("somebody else's".utf8)] {
+                        for isRenamed in [true, false] {
+                            let url = try await app.start(format)
+                            let renamed = disk.volume.appendingPathComponent("renamed.\(format)")
+                            if isRenamed {
+                                try FileManager.default.moveItem(at: url, to: renamed)
+                            } else {
+                                try FileManager.default.removeItem(at: url)
+                            }
+                            try other.write(to: url)
+                            await app.viewModel.stopRecording()
+                            #expect(try Data(contentsOf: url) == other, "\(format): removed another file")
+                            #expect(FileManager.default.fileExists(atPath: renamed.path) == isRenamed)
+                            expectEarlier(format)
+                            try FileManager.default.removeItem(at: url)
+                            if isRenamed { try FileManager.default.removeItem(at: renamed) }
+                        }
+                    }
+                }
+                // Nothing of those takes may keep the drive in use.
+                try await disk.eject()
+            }
+        }
+    }
+
+    @Test("Stop after the drive was pulled out of a take with no sound removes nothing, and the earlier one comes back",
+          .hangLimit,
+          arguments: [DiskImage.FileSystem.exFAT, .fat32, .hfsPlus], AudioFormat.available)
+    func pulledOutOfEmptyTake(fileSystem: DiskImage.FileSystem, format: AudioFormat) async throws {
+        try await DiskImage.withVolume(fileSystem) { disk in
+            try await withDefaults { defaults in
+                let drives = NotificationCenter()
+                let app = App(
+                    savingTo: disk.volume, remembering: defaults,
+                    files: checkingMounts(of: disk), driveNotifications: drives
+                )
+                let earlier = try await app.start(.wav)
+                app.play()
+                await app.viewModel.stopRecording()
+                let drag = try #require(app.viewModel.recordingDrag)
+
+                let url = try await app.start(format)
+                try await disk.pullOut()
+                // On the Mac's own disk now, at the path the take had.
+                let other = Data("somebody else's".utf8)
+                try other.write(to: url)
+                let stop = Task { await app.viewModel.stopRecording() }
+                await waitUntil("Stop to end", timeout: .seconds(30)) { app.viewModel.allowsProcessTermination }
+                try #require(app.viewModel.allowsProcessTermination, "Stop never ended")
+                await stop.value
+
+                #expect(app.viewModel.errorMessage == RecorderError.noAudioCaptured.message)
+                #expect(try Data(contentsOf: url) == other)
+                #expect(app.viewModel.lastRecordingURL == nil, "its drive is away")
+                #expect(LastRecordingStore(defaults: defaults).saved?.path == earlier.path)
+
+                try FileManager.default.removeItem(at: url)
+                try await disk.attach()
+                drives.post(name: NSWorkspace.didMountNotification, object: nil)
+                await waitUntil("the row to come back") { app.viewModel.lastRecordingURL != nil }
+                #expect(app.viewModel.recordingDrag == drag)
+                #expect(app.viewModel.recordingDrag?.canStartDrag() == true)
             }
         }
     }
@@ -274,7 +365,7 @@ struct DiskImageTakeTests {
     /// Small USB sticks fill up. The part of the take that fitted must play once
     /// there is room again, through Recover Recordings if it is offered there.
     @Test("A drive that fills up during a take ends it with one message, and what fitted plays",
-          .timeLimit(.minutes(3)),
+          .hangLimit,
           arguments: [DiskImage.FileSystem.exFAT, .fat32, .hfsPlus, .apfs], AudioFormat.available)
     func fillsUpDuringTake(fileSystem: DiskImage.FileSystem, format: AudioFormat) async throws {
         try await DiskImage.withVolume(fileSystem, megabytes: 160) { disk in
@@ -307,11 +398,12 @@ struct DiskImageTakeTests {
                 )
                 recovery.refresh()
                 if format == .flac {
-                    // Its repair needs room for one copy: refused, harmlessly, on
-                    // the full drive, and done with half as much again free.
+                    // Its repair needs room for one copy, and leaves what a new
+                    // recording needs: refused, harmlessly, on the full drive, and
+                    // done with that much free and half a copy to spare.
                     let take = try #require(recovery.recordings.first { $0.url.lastPathComponent == url.lastPathComponent })
                     let before = try Data(contentsOf: url)
-                    recovery.recover(take)
+                    await recovery.recover(take)
                     #expect(recovery.errorMessage?.contains("free disk space") == true, "\(recovery.errorMessage ?? "no message")")
                     #expect(try Data(contentsOf: url) == before)
                     #expect(try FileManager.default.contentsOfDirectory(atPath: disk.volume.path)
@@ -321,17 +413,17 @@ struct DiskImageTakeTests {
                     // A full APFS drive can't even shorten a file, only delete one.
                     if fileSystem != .apfs {
                         let handle = try FileHandle(forWritingTo: filler)
-                        try handle.truncate(atOffset: handle.seekToEnd() - UInt64(before.count * 3 / 2))
+                        try handle.truncate(atOffset: handle.seekToEnd() - UInt64(before.count * 3 / 2) - UInt64(DiskSpace.minimumBytesToRecord))
                         try handle.synchronize()
                         try handle.close()
-                        recovery.recover(take)
+                        await recovery.recover(take)
                         #expect(recovery.errorMessage == nil)
                     }
                 }
                 try FileManager.default.removeItem(at: filler)
                 recovery.refresh()
                 let offered = recovery.recordings.first { $0.url.lastPathComponent == url.lastPathComponent }
-                if let offered { recovery.recover(offered) }
+                if let offered { await recovery.recover(offered) }
                 let audio = try AVAudioFile(forReading: url)
                 let seconds = Double(audio.length) / audio.fileFormat.sampleRate
                 #expect(seconds > 6, "only \(seconds) s of the 8.5 s recorded before the drive filled up")
@@ -359,7 +451,7 @@ struct DiskImageTakeTests {
                 let scanner = RecoveryScanner(saveLocation: MockSaveLocationProviding(directory: disk.volume))
                 let recovery = RecoveryViewModel(scanner: scanner, recoveredStore: recoveredStore)
                 recovery.refresh()
-                recovery.recover(try #require(recovery.recordings.first { $0.url.lastPathComponent == interrupted.lastPathComponent }))
+                await recovery.recover(try #require(recovery.recordings.first { $0.url.lastPathComponent == interrupted.lastPathComponent }))
                 #expect(recovery.recordings.isEmpty)
 
                 let app = App(savingTo: disk.volume, remembering: defaults, files: files)

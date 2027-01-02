@@ -159,6 +159,17 @@ class MenuBarController: NSObject {
     /// cache, which only a deliberate Per-App submenu open ever fills. That is
     /// what keeps a plain right-click free of permission prompts.
     private func currentContext() -> OverflowContext {
+        Self.context(for: viewModel, apps: appListCache.apps, updaterIsUsable: updater.isUsable)
+    }
+
+    /// Static so a test can build the context exactly as the menu does, without
+    /// a status item or an updater. The disconnected microphone's name was lost
+    /// *here*, where a hand-made context could not show it (BL-152).
+    static func context(
+        for viewModel: RecorderViewModel,
+        apps: [RunningAppInfo]?,
+        updaterIsUsable: Bool
+    ) -> OverflowContext {
         let selected = viewModel.audioSource.selectedSource
         var selectedAppName: String?
         if case .app(let bundleID) = selected {
@@ -169,19 +180,19 @@ class MenuBarController: NSObject {
         let devices = viewModel.audioSource.availableInputDevices()
         var selectedMicName: String?
         if case .mic(let uid) = selected {
-            selectedMicName = devices.first { $0.uid == uid }?.name
+            selectedMicName = devices.first { $0.uid == uid }?.name ?? viewModel.audioSource.knownInputDeviceName(forUID: uid)
         }
 
         return OverflowContext(
             selectedSource: selected,
             allowsCaptureSourceChange: viewModel.state.allowsCaptureSourceChange,
             permissionGranted: viewModel.permissionStatus == .granted,
-            apps: appListCache.apps,
+            apps: apps,
             selectedAppName: selectedAppName,
             inputDevices: devices,
             selectedMicName: selectedMicName,
             allowsUpdateInstall: viewModel.allowsProcessTermination,
-            updaterIsUsable: updater.isUsable,
+            updaterIsUsable: updaterIsUsable,
             installLocation: viewModel.installLocation
         )
     }
